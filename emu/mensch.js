@@ -244,6 +244,10 @@ class Machine {
       case 0xBF: this.setA(this.load(this.ea("longX"), wA)); break;
       case 0xA7: this.setA(this.load(this.ea("dpIndL"), wA)); break;
       case 0xA3: this.setA(this.load(this.ea("srS"), wA)); break;
+      case 0xB1: this.setA(this.load(this.ea("dpIndY"), wA)); break;
+      case 0xB7: this.setA(this.load(this.ea("dpIndLY"), wA)); break;
+      case 0xA1: this.setA(this.load(this.ea("dpIndX"), wA)); break;
+      case 0xB3: this.setA(this.load(this.ea("srSIndY"), wA)); break;
       case 0xA2: this.setXY("x", this.load(this.ea("immX"), wX)); break;
       case 0xA6: this.setXY("x", this.load(this.ea("dp"), wX)); break;
       case 0xB6: this.setXY("x", this.load(this.ea("dpY"), wX)); break;
@@ -260,6 +264,11 @@ class Machine {
       case 0x9D: this.store(this.ea("absX"), this.getA(), wA); break;
       case 0x99: this.store(this.ea("absY"), this.getA(), wA); break;
       case 0x8F: this.store(this.ea("long"), this.getA(), wA); break;
+      case 0x91: this.store(this.ea("dpIndY"), this.getA(), wA); break;
+      case 0x97: this.store(this.ea("dpIndLY"), this.getA(), wA); break;
+      case 0x81: this.store(this.ea("dpIndX"), this.getA(), wA); break;
+      case 0x87: this.store(this.ea("dpIndL"), this.getA(), wA); break;
+      case 0x83: this.store(this.ea("srSIndY"), this.getA(), wA); break;
       case 0x86: this.store(this.ea("dp"), this.getXY("x"), wX); break;
       case 0x8E: this.store(this.ea("abs"), this.getXY("x"), wX); break;
       case 0x96: this.store(this.ea("dpY"), this.getXY("x"), wX); break;
@@ -386,7 +395,7 @@ class Machine {
       case 0x20: { const a = this.fetch16(); this.push16(this.pc); this.pc = a; break; }
       case 0x22: { const a = this.fetch24(); this.push8(this.pbr); this.push16(this.pc); this.pbr = a >> 16; this.pc = a & 0xFFFF; break; }
       case 0xFC: { const p = this.fetch16(); this.push16(this.pc); this.pc = this.read16((p + this.getXY("x")) & 0xFFFF); break; }
-      case 0x60: this.pc = (this.pull16() + 1) & 0xFFFF; break;
+      case 0x60: this.pc = this.pull16(); break;   // JSR pushes post-operand PC here
       case 0x6B: { const a = this.pull16(); this.pbr = this.pull8(); this.pc = a; break; }
       case 0x40: { this.p = this.pull8() & ~0x100; this.pc = this.pull16(); this.pbr = this.pull8(); break; }
       case 0x80: branch(true); break;
