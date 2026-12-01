@@ -43,3 +43,23 @@ checked against the datasheets in `docs/` (§26b).
   width (real 65816 semantics).
 - Regression: `tests/t00boot.js` (byte-exact banner + `/>` prompt +
   CR → fresh prompt).
+
+## D3 — Banner color variant applied (2026-12-01)
+
+- Symptom: §11 banner printed plain monochrome; the defined SGR mapping was missing.
+- Root cause: Rev A default was monochrome; the color variant is a one-string change (§11).
+- Fix: banner rows wrapped in SGR 33 / 1;33 / 33;43 per the §11 band mapping, SGR 0 before the sign-on block; golden regenerated (579 B).
+- Note: the hand assembler's comment stripper broke on `;` inside SGR strings — fixed to strip comments only outside string literals.
+- Regression: tests/t00boot.js.
+
+## D4 — Phase 1 kernel core runs on the emulator (2026-12-01)
+
+- Symptom: kernel image (ca65/ld65 host build) crashed into `halt` on the first scheduler switch.
+- Root cause (chain): PCB accesses used raw slot numbers as byte offsets (needed slot*$30); 1-byte PCB fields (state/dbr/pbr) stored in 16-bit mode clobbered the next field; frame_build stored SP pointing AT the lowest frame byte instead of one below (pull reads S+1); save_ctx stored the JSR return address in the saved SP (moved the SP save inline after the RTS); COP frame offsets were off by one (P=7,s, PC=8,s, PBR=10,s after A/X/Y are pushed); the COP dispatch return address stayed on the stack in the yield/exit switch path (dropped with one 16-bit PLA); `a:`-prefixed kernel-DP constants addressed $00xx instead of KDP+$xx in task context.
+- Fix: all of the above in src/kernel/kmain.asm; emulator gained the (dp),y/(dp,X)/[dp]/(sr,S),y load/store opcodes and a corrected RTS (JSR pushes post-operand PC).
+- Regression: tests/t01sched.js (tick count, per-task dispatch counts, no halt).
+
+## D5 — Phase 1 scope note (2026-12-01)
+
+- Done this session: host build via cc65 (tools/host/build.sh -> build/kernel.bin), COP dispatch with parity ENOSYS (§15), 100 Hz tick + round-robin context switch (§10), PROC_GETPID/YIELD/EXIT/WAIT + MEM_INFO, 32x48B PCB pool.
+- Still open for Phase 1 exit: IPC_RENDZ/NOTE, OFT + fd layer + pipes, CH376 block driver + block cache, hd6fs v3 + mkfs, and the §26c scripts t01race/t01cut/t01soak/t01maxmask (need the fs and image loading).

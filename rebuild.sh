@@ -15,12 +15,18 @@ for f in \
   src/include/ch376.inc \
   src/kernel/boot.asm \
   src/kernel/boot.bin \
+  src/kernel/kmain.asm \
+  src/kernel/kernel.cfg \
+  tools/host/build.sh \
   tests/t00boot.js \
+  tests/t01sched.js \
   tests/input/t00boot.txt \
   tests/golden/t00boot.console.txt
 do
   [ -f "$f" ] || { echo "rebuild: missing $f"; exit 1; }
 done
+
+tools/host/build.sh || exit 1   # host toolchain: build/kernel.bin
 
 for t in tests/t*.js; do
   node "$t" || exit 1

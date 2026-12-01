@@ -73,12 +73,14 @@ halt:   BRA halt
 ; ---- banner: canvas §11 logo (5 rows, 76 cols) + sign-on block -------
 ;      console line ending is CRLF (ledger D1). NUL-terminated.
         * = $E100
+; §11 color variant (one-string change): logo bands SGR 33 / 1;33 / 33;43,
+; then SGR 0 before the sign-on block. Sign-on stays plain.
 banner:
-        .text "  _____   ____        /   __  __   _____    _   _     ____    _____   _   _\r\n"
-        .text " / ____| |  _ \\      /   |  \\/  | |  ___|  | \\ | |   / ___|  / ____| | | | |\r\n"
-        .text " | |     | |_) |    /    | |\\/| | | |_     |  \\| |   \\___ \\  | |     | |_| |\r\n"
-        .text " | |___  |  __/    /     | |  | | | |___   | |\\  |    ___) | | |___  |  _  |\r\n"
-        .text " \\_____| |_|     /       |_|  |_| |_____|  |_| \\_|   |____/  \\_____| |_| |_|\r\n"
+        .text "\e[33m  _____   ____        /   __  __   _____    _   _     ____    _____   _   _\r\n"
+        .text "\e[33m / ____| |  _ \\      /   |  \\/  | |  ___|  | \\ | |   / ___|  / ____| | | | |\r\n"
+        .text "\e[1;33m | |     | |_) |    /    | |\\/| | | |_     |  \\| |   \\___ \\  | |     | |_| |\r\n"
+        .text "\e[33;43m | |___  |  __/    /     | |  | | | |___   | |\\  |    ___) | | |___  |  _  |\r\n"
+        .text "\e[33;43m \\_____| |_|     /       |_|  |_| |_____|  |_| \\_|   |____/  \\_____| |_| |_|\r\n\e[0m"
         .text "    CP/MENSCH REV A -- MICROCOMPUTER DISK OPERATING SYSTEM\r\n"
         .text "    65816 @ 3.6864 MHZ   1 MB RAM   64 TASKS   100 HZ TICK\r\n"
         .text "    SD: MOUNTED (hd6fs v3)\r\n"
