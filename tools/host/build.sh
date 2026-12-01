@@ -10,7 +10,7 @@ CC65_HOME="${CC65_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/cc65}"
 if [ ! -x "$CC65_HOME/bin/ld65" ]; then
   rm -rf "$CC65_HOME"
   git clone --depth 1 https://github.com/cc65/cc65.git "$CC65_HOME"
-  make -C "$CC65_HOME" -j"$(nproc 2>/dev/null || echo 4)" bin/ca65 bin/ld65
+  make -C "$CC65_HOME" -j"$(nproc 2>/dev/null || echo 4)" ca65 ld65
 fi
 
 CA65="$CC65_HOME/bin/ca65"
