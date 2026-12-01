@@ -1,0 +1,17 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "vibe/*"]
+  pull_request:
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: rebuild + acceptance tests (canvas 26a/26c)
+        run: ./rebuild.sh
