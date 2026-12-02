@@ -31,3 +31,9 @@ IER_TX_EN = $02     ; UNV
 
 ; CSR baud select codes @ 3.6864 MHz FCLK (canvas §10i/§26b)
 CSR_9600_8N1 = $1F  ; UNV
+
+; Emulator IRQ-source register (canvas 18 poll-order replica): the JS
+; emulator writes the source bitmask here before entering VEC_IRQ so the
+; kernel's poll chain can dispatch without ambiguity.
+;   bit 0 = system tick, bit 1 = UART0 RX, bit 2 = CH376 INT# (P56)
+IRQ_STAT = $00DF0B  ; emulator-only (26a poll-order replica)
