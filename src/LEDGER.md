@@ -63,3 +63,10 @@ checked against the datasheets in `docs/` (§26b).
 
 - Done this session: host build via cc65 (tools/host/build.sh -> build/kernel.bin), COP dispatch with parity ENOSYS (§15), 100 Hz tick + round-robin context switch (§10), PROC_GETPID/YIELD/EXIT/WAIT + MEM_INFO, 32x48B PCB pool.
 - Still open for Phase 1 exit: IPC_RENDZ/NOTE, OFT + fd layer + pipes, CH376 block driver + block cache, hd6fs v3 + mkfs, and the §26c scripts t01race/t01cut/t01soak/t01maxmask (need the fs and image loading).
+
+## D6 — Phase 2 Step 0: prerequisite check, Phase 1 syscall surface verified (2026-12-02)
+
+- Symptom: Phase 2 (shell + base utilities, canvas §13/§28) builds on the Phase 1 exit services; D5 still listed them as open, so Step 0 of the Phase 2 plan verified the actual tree before any shell work.
+- Root cause: none — verification step; D5's open list is stale relative to the merged Phase 1 kernel.
+- Verified: `./rebuild.sh` green (t00boot + t01sched PASS byte-exact; fsck clean on the 8192-block sd.img). KJTAB in `src/kernel/kmain.asm` dispatches the full §10d surface with handler bodies present: PROC 0-12 (k_new with the o65 loader resolving `/bin/<name>.x65`, WAIT, EXIT, YIELD, SLEEP, RFORK, GETPID), IPC 20/22 (RENDZ/NOTE), MEM 40-44 (SBRK/SHRINK/MEM_INFO), IO 60-78 (OPEN/CLOSE/READ/WRITE/SEEK/CTL/DUP/PIPE/CHDIR/GETWD). hd6fs v3, write-through LRU block cache, and the CH376 request-queue driver are in the kernel; boot spawns `/bin/sh.x65`; `tools/host/build.sh` packs applets and `/etc/rc.cmd` into the SD image.
+- Regression: `./rebuild.sh` (tests/t00boot.js, tests/t01sched.js, mksd fsck).
