@@ -320,7 +320,7 @@ class Machine {
       case 0x97: this.store(this.ea("dpIndLY"), this.getA(), wA); break;
       case 0x81: this.store(this.ea("dpIndX"), this.getA(), wA); break;
       case 0x87: this.store(this.ea("dpIndL"), this.getA(), wA); break;
-      case 0x83: this.store(this.ea("srSIndY"), this.getA(), wA); break;
+      case 0x83: this.store(this.ea("srS"), this.getA(), wA); break;
       case 0x86: this.store(this.ea("dp"), this.getXY("x"), wX); break;
       case 0x8E: this.store(this.ea("abs"), this.getXY("x"), wX); break;
       case 0x96: this.store(this.ea("dpY"), this.getXY("x"), wX); break;

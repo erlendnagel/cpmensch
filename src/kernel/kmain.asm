@@ -13,6 +13,19 @@
         .include "w65c265s.inc"
         .include "ch376.inc"
 
+; The emulator models 0xA3/0x83 as direct sr,S (no ,Y), and this code uses
+; "N,s" as absolute stack offsets everywhere. lds/sts keep Y=0 at the site so
+; the access is also correct on real 65816 (sr,S),Y hardware. Y is NOT
+; restored; every expansion site must not need Y afterwards.
+        .macro lds n
+        ldy #0
+        lda n,s
+        .endmacro
+        .macro sts n
+        ldy #0
+        sta n,s
+        .endmacro
+
 ; ---- layout (canvas 10 bank-0 allocation + kernel data window) ----
 KDP       = $0200               ; kernel direct page
 PCB_POOL  = $0300               ; 32 x 48 B
@@ -139,6 +152,7 @@ K_TMP3     = $19
 K_TMP4     = $1B
 K_TMP5     = $1D
 K_CDBR     = $1E                 ; caller DBR saved by k_cop (handlers run with DBR=0)
+K_ATMP     = $1F                 ; arg A saved by k_cop (dp, D = caller DP)
 K_BM_SLOT  = $21                ; u32
 K_BM_DP    = $25                ; u32
 K_BM_OFT   = $29                ; u64
@@ -159,6 +173,8 @@ K_CACHE_LRU  = $4F
 K_PIPE_FREE  = $51
 K_CONH       = $53
 K_CONTAIL    = $55
+K_CDP        = $68              ; caller DP page (bank-0 addr), saved by k_cop
+K_FDP        = $6A              ; callerDP+FDTBL, set by k_cop
 K_LBA        = $60              ; u32 SD lba
 K_DST        = $64              ; u16 bank-0 destination
 K_OP         = $66
@@ -200,6 +216,9 @@ k_reset:
         tcs
         lda #KDP
         tcd
+        sta a:KDP+K_CDP
+        lda #KDP+FDTBL
+        sta a:KDP+K_FDP
         jsr uart0_init
         jsr print_banner
         jsr sched_init
@@ -395,6 +414,7 @@ spawn_task:
         pha                     ; entry (bm_set_slot clobbers A)
         lda K_SLOT
         jsr bm_set_slot         ; mark slot used (1 = used)
+        jsr bm_set_dp           ; DP page index == slot (frame_build invariant)
         pla
         jsr frame_build
         jsr slot_off
@@ -434,7 +454,7 @@ spawn_idle:
         rts
 
 ; ================= context switch =================
-save_ctx:                       ; A/X/Y/DBR pushed on the task stack, D = task DP
+save_ctx:                       ; A/X/Y/DBR pushed on the task stack, D = task DP, DBR = 0
         tdc
         sta a:KDP+K_SAVEDP
         lda #KDP
@@ -443,9 +463,9 @@ save_ctx:                       ; A/X/Y/DBR pushed on the task stack, D = task D
         lda a:KDP+K_SAVEDP
         sta a:PCB_POOL+P_DP,x
         sep #$20
-        lda 2,s                 ; DBR (frame: ret(2),DBR,X,Y,A,P,PC,PBR)
+        lds 0                 ; DBR (save_ctx frame: DBR 0, ret 1-2, X 4-5, Y 6-7, A 8-9, PBR 13)
         sta a:PCB_POOL+P_DBR,x
-        lda 12,s                ; PBR
+        lds 13                ; PBR
         sta a:PCB_POOL+P_PBR,x
         rep #$30
         rts
@@ -454,9 +474,9 @@ switch_out:
         ldx K_CUR
         lda a:PCB_POOL+P_SP,x
         tcs
-        plb                     ; DBR
-        lda a:PCB_POOL+P_DP,x
+        lda a:PCB_POOL+P_DP,x   ; DBR still 0 here: abs is DBR-relative (ledger D11)
         tcd
+        plb                     ; DBR = task's bank
         plx
         ply
         pla
@@ -491,14 +511,19 @@ rq_pick:                        ; queue head -> RUN; empty queue -> idle slot 0
         bne rp_head
         ldx #0
         bra rp_set
-rp_head:tax
+rp_head:tax                     ; X = old head; unlink it via the tail (ring is circular)
         lda a:PCB_POOL+P_NEXT,x
-        sta K_RQ_HEAD
+        sta K_RQ_HEAD           ; new head
         cpx K_RQ_HEAD
-        bne rp_set
-        lda #$FFFF
+        bne rp_unlink
+        lda #$FFFF              ; single node: queue empty
         sta K_RQ_HEAD
         sta K_RQ_TAIL
+        bra rp_set
+rp_unlink:
+        ldy K_RQ_TAIL
+        lda K_RQ_HEAD
+        sta a:PCB_POOL+P_NEXT,y ; tail -> new head (drops old head)
 rp_set: stx K_CUR
         sep #$20
         lda #S_RUN
@@ -520,7 +545,18 @@ k_block:
         tsc
         ldx K_CUR
         sta a:PCB_POOL+P_SP,x
-        jsr rq_pick
+        sep #$20
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_RUN
+        bne kb_nolink           ; state still RUN = yield: stay in the run queue
+        lda #S_READY
+        sta a:PCB_POOL+P_STATE,x
+        rep #$30
+        jsr rq_link_tail        ; X = K_CUR
+        bra kb_go
+kb_nolink:
+        rep #$30
+kb_go:  jsr rq_pick
         jmp switch_out
 k_block_at:
         pla
@@ -532,10 +568,10 @@ k_block_at:
         lda a:PCB_POOL+P_SP,x
         sta K_TMP
         ldy #9
-        lda K_TMP3
-        sta (K_TMP),y           ; frame PC lo
+        lda #cop_resume
+        sta (K_TMP),y           ; frame PC lo (stub: DBR=0, D=KDP, jmp K_TMP3)
         iny
-        lda K_TMP3+1
+        lda #cop_resume>>8
         sta (K_TMP),y           ; frame PC hi
         jsr rq_pick
         jmp switch_out
@@ -576,6 +612,11 @@ k_irq:
         phy
         phx
         phb
+        sep #$20
+        lda #0
+        pha
+        plb                     ; DBR = 0 (balanced 8-bit push/pop): kernel abs refs -> bank 0
+        rep #$30
         jsr save_ctx
         tsc
         ldx K_CUR
@@ -647,27 +688,42 @@ kt_out: rts
 k_cop:
         rep #$30                ; first stack-modifying instruction
         sei
+        sta f:KDP+K_ATMP        ; arg A -> bank-0 cell (long abs: dp store would hit caller DP)
         phb                     ; save caller DBR, run handler with DBR=0 (kernel abs refs)
         sep #$20
         pla
-        sta K_CDBR
+        pha                     ; keep caller DBR (8-bit) across the DBR switch
         lda #0
         pha
-        plb
+        plb                     ; DBR = 0 (abs stores below land in bank 0)
+        pla
+        sta a:KDP+K_CDBR        ; caller DBR -> bank-0 cell $021E
         rep #$30
-        pha                     ; push order pha/phy/phx so that at handler entry
-        phy                     ; (after the dispatch return addr) the frame is
-        phx                     ; ret 0-1, X 2-3, Y 4-5, A 6-7, P 8, PC 9-10, PBR 11
+        lda f:KDP+K_ATMP        ; arg A (long abs)
+        pha                     ; frame push A
+        tdc                     ; D = caller DP still
+        sta a:KDP+K_CDP         ; save caller DP page (abs, DBR=0 -> bank 0)
+        clc
+        adc #FDTBL
+        sta a:KDP+K_FDP         ; caller fd-table pointer
+        lda #KDP
+        tcd                     ; handlers run with D = KDP (kernel dp cells)
+        phy
+        phx                     ; (after the dispatch return addr) the frame is
+                                ; ret 0-1, X 2-3, Y 4-5, A 6-7, P 8, PC 9-10, PBR 11
         sep #$20
-        lda 10,s                ; frame PBR
+        lds 10                ; frame PBR
         sta KSIG+2
         rep #$30
-        lda 8,s                 ; return PC (16-bit)
+        lds 8                 ; return PC (16-bit)
         dec a
         sta KSIG
         sep #$20
         lda [KSIG]              ; signature byte at PBR:(retPC-1)
         sta KSIG+3
+        rep #$30
+        stz KSIG+4              ; zero high byte (cell pair read 16-bit below)
+        lda KSIG+3
         tax
         lsr a                   ; C = 1 for odd signatures
         bcc cop_dispatch
@@ -679,8 +735,9 @@ cop_dispatch:
         lda KJTAB,x
         sta JTVEC               ; 16-bit load/store moves the whole handler address
         lda #cop_ret
-        pha                     ; handler return addr; arg lo bytes land at 3,5,7,s
-        lda 3,s
+        pha                     ; handler return addr; frame: ret 0-1, X 2-3, Y 4-5, A 6-7
+        ldy #0                  ; (sr,S),Y needs Y=0; arg A loaded last so the
+        lda 3,s                 ; handler still enters with Y = arg Y
         tax                     ; arg X
         lda 5,s
         tay                     ; arg Y
@@ -693,16 +750,43 @@ kop_enosys:
         sec
 kop_exit:
         bcc ke_ok
-        sta ERRNO_DP            ; D = caller DP here; C=1 => errno != 0 (16)
+        ldy #0
+        sta (K_CDP),y           ; errno -> caller DP $00 (C=1 => errno != 0)
 ke_ok:  plx
         ply
-        pla
         sep #$20
-        lda K_CDBR
+        lds 3                 ; stacked P (kop_exit frame: X 1-2, Y 3-4, A 5-6, P 7; after plx/ply: P 3)
+        bcc ke_clr
+        ora #1
+        bra ke_st
+ke_clr: and #$FE
+ke_st:  sts 3                 ; propagate handler C into stacked P
+        rep #$30
+        lda a:KDP+K_CDP         ; 16-bit: full DP page (sep above made A 8-bit)
+        tcd                     ; restore caller DP for the task
+        sep #$20
+        lda a:KDP+K_CDBR        ; abs (DBR=0): bank byte, 8-bit load is enough
         pha
         plb                     ; restore caller DBR
         rep #$30
+        pla                     ; A = handler result (pulled last, unclobbered)
         rti
+
+; cop_resume: entered via rti from switch_out after k_block_at.
+; PBR=0, DBR=task bank, D=task DP here; handlers need DBR=0, D=KDP.
+cop_resume:
+        phb
+        lda #0
+        pha
+        plb                     ; DBR = 0
+        lda #KDP
+        tcd                     ; D = KDP
+        lda K_TMP3
+        sta JTVEC
+        lda K_TMP3+1
+        sta JTVEC+1
+        jmp (JTVEC)
+
 
 KJTAB:  .word k_new, k_wait, k_exit, k_yield        ; 0,2,4,6
         .word k_sleep, k_rfork, k_getpid, kop_enosys ; 8,10,12,14
@@ -720,9 +804,9 @@ KJTAB:  .word k_new, k_wait, k_exit, k_yield        ; 0,2,4,6
 k_getpid:                       ; sig 12: A = pid, Y = ppid
         ldx K_CUR
         lda a:PCB_POOL+P_PID,x
-        sta 6,s
+        sts 7
         lda a:PCB_POOL+P_PPID,x
-        sta 4,s
+        sts 5
         clc
         rts
 
@@ -902,7 +986,7 @@ kw_retry:
         jsr child_scan          ; X = dead child slot offset, C=1 none
         bcc kw_reap
         jsr child_exists
-        bcc kw_echild
+        bcs kw_echild
         ldx K_CUR
         lda K_P0
         sta a:PCB_POOL+P_WCHAN,x
@@ -914,9 +998,9 @@ kw_retry:
         sta K_TMP3
         jmp k_block_at
 kw_reap:lda a:PCB_POOL+P_PID,x
-        sta 6,s                 ; A = reaped pid
+        sts 7                 ; A = reaped pid
         lda a:PCB_POOL+P_EXIT,x
-        sta 4,s                 ; Y = exit status
+        sts 5                 ; Y = exit status
         jsr child_free
         clc
         rts
@@ -936,10 +1020,10 @@ cs_l:   jsr slot_off
         rep #$30
         bne cs_next
         ldx K_CUR
-        lda a:PCB_POOL+P_PPID,x
+        lda a:PCB_POOL+P_PID,x
         sta K_TMP
         jsr slot_off
-        lda a:PCB_POOL+P_PID,x
+        lda a:PCB_POOL+P_PPID,x
         cmp K_TMP               ; child ppid == our pid?
         bne cs_next
         lda K_P0
@@ -966,10 +1050,10 @@ ce_l:   jsr slot_off
         lda a:PCB_POOL+P_STATE,x
         beq ce_next
         ldx K_CUR
-        lda a:PCB_POOL+P_PPID,x
+        lda a:PCB_POOL+P_PID,x
         sta K_TMP
         jsr slot_off
-        lda a:PCB_POOL+P_PID,x
+        lda a:PCB_POOL+P_PPID,x
         cmp K_TMP
         bne ce_next
         clc
@@ -1056,7 +1140,7 @@ ks_resume:                       ; woken (full sleep or early note): A = 0 remai
         sbc #11
         tcs                     ; COP frame back on stack top
         lda #0
-        sta 6,s                 ; frame A = 0
+        sts 7                 ; frame A = 0
         clc
         jmp switch_out          ; K_CUR = self: re-pops frame, RTI to user
 
@@ -1159,6 +1243,36 @@ bm_set_slot:
         and #$00FF              ; byte table: keep lo byte only (ledger D11/D13)
         ora a:KDP+K_BM_SLOT,x   ; 16-bit RMW preserves the neighbouring bitmap byte
         sta a:KDP+K_BM_SLOT,x
+        rts
+bm_set_dp:
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax
+        pla
+        and #$07
+        tay
+        lda bitmask,y
+        and #$00FF              ; byte table: keep lo byte only (ledger D11/D13)
+        ora a:KDP+K_BM_DP,x     ; 16-bit RMW preserves the neighbouring bitmap byte
+        sta a:KDP+K_BM_DP,x
+        rts
+; alloc_dp: A = slot -> A = DP page (slot*$100+DP_POOL), K_BM_DP bit set
+alloc_dp:
+        pha
+        jsr bm_set_dp
+        pla
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #DP_POOL
         rts
 ; dp_alloc: -> K_P3 = DP page address, C=1 none
 dp_alloc:
@@ -1352,9 +1466,9 @@ brfix0_1:
         bcc brfix0_2
         jmp rf_again
 brfix0_2:
-        jsr dp_alloc
-        bcc brfix0_3
-        jmp rf_again
+        lda K_SLOT
+        jsr alloc_dp            ; DP page index == slot (frame_build invariant)
+        sta K_P3
 brfix0_3:
         lda K_SLOT
         sta K_TMP4              ; child slot
@@ -1599,7 +1713,7 @@ rf_cs_d:txa
         lda K_NEXT_PID
         sec
         sbc #1                  ; child pid (we incremented after storing)
-        sta 6,s                 ; parent A = child pid
+        sts 7                 ; parent A = child pid
         clc
         rts
 rf_inval:
@@ -1655,7 +1769,7 @@ k_new:
         jsr load_image
         bcs kn_err
         lda K_P8
-        sta 6,s                 ; A = pid
+        sts 7                 ; A = pid
         clc
         rts
 kn_enoent:
@@ -1668,8 +1782,11 @@ kn_err: lda K_P9
 
 ; build_bin_path: name at (K_P0),y -> PATHBUF = "/bin/<name>.x65"
 build_bin_path:
-        lda #PATHBUF
+        sep #$20                ; byte-wise string copy
+        lda #<PATHBUF
         sta K_TMP
+        lda #>PATHBUF
+        sta K_TMP+1
         ldx #0
 bb_p:   lda path_pre,x
         beq bb_n
@@ -1684,16 +1801,17 @@ bb_n:   ldy #0
 bb_c:   cpy #8
         bcs bb_x
         lda (K_P0),y
+        beq bb_x
         cmp #' '
         beq bb_x
-        ldy #0
-        sta (K_TMP),y
-        inc K_TMP
-        bne bb_c2
-        inc K_TMP+1
-bb_c2:  iny
+        sta (K_TMP),y           ; dest = K_TMP+y (K_TMP stays put; y advances)
+        iny
         bra bb_c
-bb_x:   ldx #0
+bb_x:   tya                     ; advance K_TMP past the copied name
+        clc
+        adc K_TMP
+        sta K_TMP
+        ldx #0
 bb_s:   lda path_suf,x
         beq bb_z
         ldy #0
@@ -1706,6 +1824,7 @@ bb_s2:  inx
 bb_z:   ldy #0
         lda #0
         sta (K_TMP),y
+        rep #$30
         clc
         rts
 path_pre: .byte "/bin/",0
@@ -1833,9 +1952,8 @@ li_tlv_done:
 brfix0_16:
         lda K_SLOT
         sta K_TMP3              ; slot number (K_L* clobbered by fs_read, ledger D12)
-        jsr dp_alloc
-        bcc brfix0_17
-        jmp li_eagain
+        jsr alloc_dp            ; A = dp page = slot*$100+DP_POOL (frame_build invariant)
+        sta K_P3
 brfix0_17:
         lda K_P3
         sta K_TMP4              ; dp page
@@ -1983,6 +2101,14 @@ li_fd:  tya
         sta (K_TMP),y
         ldy #4
         sta (K_TMP),y
+        ; cwd = "/" at DP $60 (16-bit store writes '/',0)
+        lda K_L6
+        clc
+        adc #$60
+        sta K_TMP
+        ldy #0
+        lda #'/'
+        sta (K_TMP),y
         ; con OFT refcount += 3 (memory counter: oft_ref_inc clobbers X)
         lda #3
         sta K_P0
@@ -2018,9 +2144,62 @@ li_cr:  lda #0
         clc
         adc #$12
         sta K_TMP
-        lda K_L8
+        lda #$00E0
         ldy #0
-        sta (K_TMP),y           ; DP+$12 = argv
+        sta (K_TMP),y           ; DP+$12 = argv table offset in child DP ($E0)
+        ; --- argv copy: K_L8 = argv table offset (caller-DP-relative, u16 string
+        ; offsets), K_L9 = argc. Strings land at child DP $70.., table at $E0.. ---
+        ldx K_CUR
+        lda a:PCB_POOL+P_DP,x
+        sta K_P0                ; caller DP base (bank 0)
+        lda K_L8
+        clc
+        adc K_P0
+        sta K_P2                ; src argv table (bank-0 address)
+        lda #$0070
+        sta K_P1                ; child string cursor
+        ldy #0
+li_av:  cpy K_L9
+        bcs li_av_d
+        sty K_P4                ; save arg index (y gets reused as string index)
+        tya
+        asl a
+        clc
+        adc K_P2
+        stx K_TMP               ; K_TMP = src table entry addr (bank 0)
+        ldy #0
+        lda (K_TMP),y           ; src string DP offset (u16)
+        clc
+        adc K_P0
+        sta K_TMP2              ; src string bank-0 address
+        lda K_L6
+        clc
+        adc #$00E0
+        sta K_TMP
+        lda K_P4
+        asl a
+        clc
+        adc K_TMP
+        stx K_TMP               ; K_TMP = child table entry addr (bank 0)
+        ldy #0
+        lda K_P1
+        sta (K_TMP),y           ; child table[argi] = child string offset
+        lda K_P1
+        sta K_TMP               ; dest cursor
+        ldy #0
+li_avc: lda (K_TMP2),y
+        sta (K_TMP),y
+        beq li_avn
+        inc K_TMP2
+        inc K_TMP
+        iny
+        bne li_avc
+li_avn: lda K_TMP
+        sta K_P1
+        ldy K_P4
+        iny
+        bra li_av
+li_av_d:
         ; --- start frame: entry PC, bank, X=argv, Y=argc, A=0 ---
         ; K_L7 is the heap-zero counter here; the slot lives in K_TMP3 (brfix0_16).
         ; K_L3 (entry) was clobbered by fs_read (ledger D12): reload from STAGE
@@ -2039,8 +2218,8 @@ li_cr:  lda #0
         lda a:PCB_POOL+P_SP,x
         sta K_TMP
         ldy #2
-        lda K_L8
-        sta (K_TMP),y           ; frame X = argv
+        lda #$00E0
+        sta (K_TMP),y           ; frame X = argv table (child DP $E0)
         ldy #4
         lda K_L9
         sta (K_TMP),y           ; frame Y = argc
@@ -2110,9 +2289,9 @@ kr_go:  lda a:PCB_POOL+P_WARG,x
         sta a:PCB_POOL+P_WDELTA,x ; peer P_WDELTA = my pid
         jsr wake_slot
         lda K_P2
-        sta 6,s                 ; A = peer value
+        sts 7                 ; A = peer value
         lda K_P3
-        sta 4,s                 ; Y = peer pid
+        sts 5                 ; Y = peer pid
         clc
         rts
 kr_block:
@@ -2139,9 +2318,9 @@ kr_resume:                       ; peer delivered value/pid in our PCB
         tcs
         ldx K_CUR
         lda a:PCB_POOL+P_WARG,x
-        sta 6,s                 ; A = peer value
+        sts 7                 ; A = peer value
         lda a:PCB_POOL+P_WDELTA,x
-        sta 4,s                 ; Y = peer pid
+        sts 5                 ; Y = peer pid
         clc
         jmp switch_out
 
@@ -2256,11 +2435,13 @@ ks_mk:  lda K_P1
 ks_query:
         jsr ks_top
         lda K_P3
-        sta 4,s                 ; Y = old top lo
+        sts 5                 ; Y = old top lo
+        ldy #2
         lda K_P3
-        sta $02                 ; DP T0 = top lo (canvas 17 transfer cells)
+        sta (K_CDP),y           ; caller DP T0 = top lo (canvas 17 transfer cells)
+        ldy #4
         lda K_P4
-        sta $04                 ; DP T1 = top hi
+        sta (K_CDP),y           ; caller DP T1 = top hi
         clc
         rts
 ks_nomem:
@@ -4074,11 +4255,11 @@ fu_notdir:
 
 ; ================= IO layer (canvas 10d/10a) =================
 ; get_dbr: A = caller DBR (handler runs with caller's DBR active)
-get_dbr:
-        phb
+get_dbr:                        ; -> A = caller's DBR (handlers run with DBR=0)
+        rep #$30
+        lda #0
         sep #$20
-        pla
-        and #$00FF
+        lda K_CDBR              ; dp: D = KDP in handlers
         rep #$30
         rts
 
@@ -4087,19 +4268,19 @@ fd_to_oft:
         cmp #16
         bcs f2o_bad
         asl a
-        clc
-        adc #FDTBL
-        tay
-        lda $00,y
+        tay                     ; y = 2*fd
+        lda (K_FDP),y           ; caller fd table (D = caller DP)
         cmp #$00FF
         beq f2o_bad
         and #$00FF
         sta K_TMP
         asl a
         asl a
+        asl a                   ; idx*8
         sta K_TMP2
         lda K_TMP
         asl a
+        asl a                   ; idx*4
         clc
         adc K_TMP2              ; idx*12
         tax
@@ -4113,7 +4294,7 @@ fd_alloc:
         ldy #0
 fa_l:   cpy #32
         bcs fa_full
-        lda FDTBL,y
+        lda (K_FDP),y
         cmp #$00FF
         beq fa_found
         iny
@@ -4130,11 +4311,9 @@ fa_full:sec
 fd_set:
         pha
         asl a
-        clc
-        adc #FDTBL
         tay
         txa
-        sta $00,y
+        sta (K_FDP),y
         pla
         rts
 
@@ -4176,9 +4355,11 @@ oa_free:pla                     ; idx
         sta K_TMP
         asl a
         asl a
+        asl a                   ; idx*8
         sta K_TMP2
         lda K_TMP
         asl a
+        asl a                   ; idx*4
         clc
         adc K_TMP2              ; idx*12
         tax
@@ -4290,7 +4471,7 @@ brfix0_35:
         ldx K_L2
         jsr fd_set
         pla
-        sta 6,s
+        sts 7
         clc
         rts
 ko_fs:  jsr fs_lookup_path
@@ -4334,7 +4515,7 @@ brfix0_37:
         ldx K_L2
         jsr fd_set
         pla
-        sta 6,s
+        sts 7
         clc
         rts
 ko_maybe_create:
@@ -4372,7 +4553,7 @@ ko_maybe_create:
         ldx K_L2
         jsr fd_set
         pla
-        sta 6,s
+        sts 7
         clc
         rts
 ko_enoent:
@@ -4409,11 +4590,9 @@ k_close:
         stx K_L1
         lda K_L0
         asl a
-        clc
-        adc #FDTBL
         tay
         lda #$00FF
-        sta $00,y               ; D = caller DP
+        sta (K_FDP),y           ; caller fd table
         ldx K_TMP
         jsr oft_ref_dec
         clc
@@ -4423,9 +4602,12 @@ kc_bad: lda #EBADF
         rts
 
 ; k_read (64): A = fd, X = buf, Y = len -> A = bytes read
+        .res $50                ; pad over the 0xDF00-0xDF1F internal-I/O window (ledger D10)
 k_read:
+        pha                     ; save arg A = fd
         lda #k_read
         sta K_TMP3              ; resume label (handlers re-run on wake)
+        pla
         sta K_L0
         stx K_L1
         sty K_L2
@@ -4478,7 +4660,7 @@ kr_file:
         adc #0
         sta a:OFT_POOL+O_POS+2,x
         lda K_L2
-        sta 6,s
+        sts 7
         clc
         rts
 kr_dev: ldx K_L3
@@ -4512,14 +4694,14 @@ kr_sd_n:sta K_P0
         ldx K_L3
         inc a:OFT_POOL+O_POS,x
         lda K_P0
-        sta 6,s
+        sts 7
         clc
         rts
 kr_eio: lda #EIO
         sec
         rts
 kr_nul: lda #0
-        sta 6,s
+        sts 7
         clc
         rts
 kr_con: ; console read from CONRING; block if empty
@@ -4527,7 +4709,8 @@ kr_con: ; console read from CONRING; block if empty
         cmp K_CONTAIL
         bne kr_con_have
         ; empty: block unless nonblocking
-        lda $01                 ; DP flags bit 0 = stdin nonblocking
+        ldy #1
+        lda (K_CDP),y           ; caller DP flags bit 0 = stdin nonblocking
         and #$01
         bne kr_eagain
         ldx K_CUR
@@ -4571,7 +4754,7 @@ kr_con_n:sta K_P0               ; n
         adc K_P0
         sta K_CONH
         lda K_P0
-        sta 6,s
+        sts 7
         clc
         rts
 kr_eagain:
@@ -4628,7 +4811,7 @@ kr_pipe:
         sta a:PCB_POOL+P_WLEN,x
         jmp k_block_at
 krp_eof: lda #0
-        sta 6,s
+        sts 7
         clc
         rts
 krp_have:
@@ -4700,7 +4883,7 @@ krp_ld: ; advance head, wake writers
         sta (K_TMP),y
         jsr wake_pipe_writers
         lda K_P0
-        sta 6,s
+        sts 7
         clc
         rts
 
@@ -4739,7 +4922,9 @@ k_write:
         lda K_L1+1
         sta KSIG+1
         lda K_CDBR
+        and #$00FF              ; byte cell; 16-bit load would read into K_ATMP
         sta KSIG+2
+        lda K_L0                ; restore fd (the KSIG setup clobbered A)
         jsr fd_to_oft
         bcs kw_badf
         stx K_L3
@@ -4788,7 +4973,7 @@ kw_file:
         adc #0
         sta a:OFT_POOL+O_POS+2,x
         lda K_L2
-        sta 6,s
+        sts 7
         clc
         rts
 kw_dev: ldx K_L3
@@ -4833,14 +5018,14 @@ kw_sd_n:sta K_P0
         ldx K_L3
         inc a:OFT_POOL+O_POS,x
         lda K_P0
-        sta 6,s
+        sts 7
         clc
         rts
 kw_eio: lda #EIO
         sec
         rts
 kw_nul: lda K_L2
-        sta 6,s
+        sts 7
         clc
         rts
 kw_con: ; write bytes to console (polled)
@@ -4853,7 +5038,7 @@ kwc_l:  cpy K_L2
         iny
         bra kwc_l
 kwc_d:  lda K_L2
-        sta 6,s
+        sts 7
         clc
         rts
 kw_pipe:
@@ -4943,7 +5128,7 @@ kwp_ld: ; advance tail, wake readers
         sta (K_TMP),y
         jsr wake_pipe_readers
         lda K_P0
-        sta 6,s
+        sts 7
         clc
         rts
 kwp_block:
@@ -5058,7 +5243,7 @@ kc2_badf:
 kc_getdev:
         ldx K_L3
         lda a:OFT_POOL+O_INO,x
-        sta 6,s
+        sts 7
         clc
         rts
 kc_rewind:
@@ -5092,10 +5277,14 @@ kc_readdir:
         lda #DIRBUF
         sta K_P7
         jsr fs_read
-        ; copy DIRBUF -> DP $08 (32 B)
+        ; copy DIRBUF -> caller DP $08 (32 B)
+        lda a:KDP+K_CDP
+        clc
+        adc #$08
+        sta K_TMP
         ldy #0
 kc_rdc:lda a:DIRBUF,y
-        sta $08,y
+        sta (K_TMP),y
         iny
         cpy #32
         bne kc_rdc
@@ -5107,16 +5296,17 @@ kc_rdc:lda a:DIRBUF,y
         sta a:OFT_POOL+O_POS,x
         ; A = ino (DIRBUF+2)
         lda a:DIRBUF+2
-        sta 6,s
+        sts 7
         clc
         rts
 kc_rd_end:
         lda #0
-        sta 6,s
+        sts 7
         clc
         rts
 kc_unlink:
-        lda $02
+        ldy #2
+        lda (K_CDP),y
         sta K_P0
         jsr copy_path_in
         bcs kc_ntl
@@ -5125,7 +5315,8 @@ kc_unlink:
         clc
         rts
 kc_mkdir:
-        lda $02
+        ldy #2
+        lda (K_CDP),y
         sta K_P0
         jsr copy_path_in
         bcs kc_ntl
@@ -5134,7 +5325,8 @@ kc_mkdir:
         clc
         rts
 kc_rmdir:
-        lda $02
+        ldy #2
+        lda (K_CDP),y
         sta K_P0
         jsr copy_path_in
         bcs kc_ntl
@@ -5178,7 +5370,7 @@ kd_set: lda K_L3
         ldx K_L2
         jsr oft_ref_inc
         lda K_L3
-        sta 6,s
+        sts 7
         clc
         rts
 kd_low: jsr fd_alloc
@@ -5258,7 +5450,7 @@ kpp_found:
         jsr fd_set
         pla
         pha
-        sta 6,s                 ; A = read fd
+        sts 7                 ; A = read fd
         jsr fd_alloc
         bcs kpp_emfile
         tay
@@ -5267,7 +5459,7 @@ kpp_found:
         tya
         jsr fd_set
         pla
-        sta 4,s                 ; Y = write fd
+        sts 5                 ; Y = write fd
         pla
         clc
         rts
@@ -5298,9 +5490,13 @@ k_chdir:
         lda K_P3
         sta a:PCB_POOL+P_CWD,x
         ; store path string into DP $60
+        lda a:KDP+K_CDP
+        clc
+        adc #$60
+        sta K_TMP
         ldy #0
 kcd_s:  lda a:PATHBUF,y
-        sta $60,y
+        sta (K_TMP),y
         beq kcd_d
         iny
         cpy #127
@@ -5322,8 +5518,12 @@ kcd_notdir:
 ; k_getwd (78): X = buf -> A = cwd ino, path copied
 k_getwd:
         stx K_P0
+        lda a:KDP+K_CDP
+        clc
+        adc #$60
+        sta K_TMP               ; caller DP $60 (cwd path)
         ldy #0
-kgw_l:  lda $60,y
+kgw_l:  lda (K_TMP),y
         sta (K_P0),y
         beq kgw_d
         iny
@@ -5331,7 +5531,7 @@ kgw_l:  lda $60,y
         bne kgw_l
 kgw_d:  ldx K_CUR
         lda a:PCB_POOL+P_CWD,x
-        sta 6,s
+        sts 7
         clc
         rts
 
@@ -5413,36 +5613,13 @@ bs_d:   rep #$30
         rts
 bs_go:  jsr load_image
         rts
-bootpath: .byte "/bin/main.x65",0
+bootpath: .byte "/bin/sh.x65",0
 
 idle_loop:
         ldx #0
         jsr log_slot
-        lda a:KDP+K_CONH
-        cmp a:KDP+K_CONTAIL
-        beq idle_loop
-        lda a:KDP+K_CONH
-        clc
-        adc #CONRING
-        sta K_TMP
-        ldy #0
-        lda (K_TMP),y
-        and #$00FF
-        inc a:KDP+K_CONH
-        cmp #$0D
-        beq idle_cr
-        jsr putc
+        cop #$06                ; PROC_YIELD: console RX belongs to the shell now
         bra idle_loop
-idle_cr:
-        lda #$0A
-        jsr putc
-        ldx #0
-idle_p: lda prompt,x
-        and #$00FF
-        beq idle_loop
-        jsr putc
-        inx
-        bra idle_p
 
 task1:  ldx #1
         bra demo

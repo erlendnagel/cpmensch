@@ -88,8 +88,7 @@ class HD6FS:
             if iptr == 0:
                 iptr = self.alloc_chunk()
                 self._wr_inode_field(ino, iptr_off, struct.pack("<I", iptr + 1))
-                self.img[(iptr + 1) * BS:(iptr + 2) * BS] = bytes(BS)  # zero the indirect block (ptr off by one)
-                iptr += 1
+                self.img[iptr * BS:(iptr + 1) * BS] = bytes(BS)  # zero the indirect block (ptr stored off by one)
             else:
                 iptr -= 1
             self.img[iptr * BS + 4 * (file_block - 3):iptr * BS + 4 * (file_block - 3) + 4] = struct.pack("<I", fs_block + 1)
@@ -187,9 +186,20 @@ def build(out_path, size_kb, files):
         if ent[0] and ent[4:4 + ent[0]] == b"bin":
             bin_ino = struct.unpack("<H", ent[2:4])[0]
     assert bin_ino
+    def dir_ino_of(d):
+        data = fs.dirbuf.get(root, b"")
+        for off in range(0, len(data), DIRENT_SZ):
+            ent = data[off:off + DIRENT_SZ]
+            if ent[0] and ent[4:4 + ent[0]] == d.encode():
+                return struct.unpack("<H", ent[2:4])[0]
+        raise ValueError("no such dir: " + d)
     for spec in files:
         name, path = spec.split("=", 1)
-        fs.new_file(name + ".x65", bin_ino, open(path, "rb").read())
+        if "/" in name:
+            d, base = name.split("/", 1)
+            fs.new_file(base, dir_ino_of(d), open(path, "rb").read())
+        else:
+            fs.new_file(name + ".x65", bin_ino, open(path, "rb").read())
     img = fs.serialize()
     open(out_path, "wb").write(img)
     print(f"mksd: {out_path} {blocks} blocks, {len(img)} bytes")
