@@ -1,4 +1,4 @@
-# MENSCH-OS Board — PCB Draft (rev A)
+# MENSCH-OS Board — PCB (rev A)
 
 A single-board computer around the **W65C265S** for a preemptive-multitasking 65816 OS:
 
