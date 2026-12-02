@@ -62,30 +62,75 @@ class UART0 {
 }
 
 class CH376 {
-  constructor(K) {
+  constructor(K, sdImage) {
     this.K = K;
+    this.sd = sdImage || null;   // Uint8Array raw SD image (block I/O target)
     this.status = 0;
     this.intLine = false;     // INT# -> P56 (active low)
     this.awaitArg = null;     // command expecting argument byte(s)
     this.lbaLeft = 0;
+    this.lba = 0;
     this.echo = 0;
+    this.ioBuf = null;        // sector buffer in flight (read: source, write: dest)
+    this.ioIdx = 0;
   }
   readCmd() { const s = this.status; this.status = 0; this.intLine = false; return s; }
   writeCmd(v) {
     const K = this.K;
-    if (this.lbaLeft > 0) { this.lbaLeft--; return; }        // LBA arg bytes
-    if (this.awaitArg !== null) { this.echo = (~this.awaitArg) & 0xFF; this.awaitArg = null; this.setStatus(K.USB_INT_SUCCESS); return; }
+    if (this.lbaLeft > 0) {                 // LBA u32, low byte first
+      this.lba |= (v & 0xFF) << (8 * (4 - this.lbaLeft));
+      this.lbaLeft--;
+      if (this.lbaLeft === 0) this.lbaReady();
+      return;
+    }
+    if (this.awaitArg !== null) {
+      if (this.awaitArg !== 0) this.echo = (~this.awaitArg) & 0xFF;   // arg echo only for CHECK_EXIST
+      this.awaitArg = null;
+      this.setStatus(K.USB_INT_SUCCESS);
+      return;
+    }
     switch (v) {
       case K.CMD_CHECK_EXIST: this.awaitArg = 0xAA; break;
-      case K.CMD_SET_USB_MODE: case K.CMD_DISK_CONNECT: case K.CMD_DISK_MOUNT:
+      case K.CMD_SET_USB_MODE: this.awaitArg = 0; break;   // mode byte follows on the cmd port
+      case K.CMD_DISK_CONNECT: case K.CMD_DISK_MOUNT:
         this.setStatus(K.USB_INT_SUCCESS); break;
-      case K.CMD_DISK_READ: this.lbaLeft = 4; this.setStatus(K.USB_INT_DISK_READ); break;
-      case K.CMD_DISK_WRITE: this.lbaLeft = 4; this.setStatus(K.USB_INT_DISK_WRITE); break;
+      case K.CMD_DISK_READ: this.lba = 0; this.lbaLeft = 4; this.op = "read"; break;
+      case K.CMD_DISK_WRITE: this.lba = 0; this.lbaLeft = 4; this.op = "write"; break;
+      case K.CMD_RD_USB_DATA0: break;       // data port streams the sector
+      case K.CMD_WR_REQ_DATA: break;        // data port receives the sector
       default: this.setStatus(0xFF); break;                    // unknown: error path (§10h)
     }
   }
+  lbaReady() {
+    const K = this.K;
+    if (!this.sd) { this.setStatus(0xFF); return; }
+    if (this.op === "read") {
+      this.ioBuf = this.sd.subarray(this.lba * 512, this.lba * 512 + 512);
+      this.ioIdx = 0;
+      this.setStatus(K.USB_INT_DISK_READ);
+    } else {
+      this.ioBuf = new Uint8Array(512);
+      this.ioIdx = 0;
+      this.setStatus(K.USB_INT_DISK_WRITE);
+    }
+  }
   setStatus(s) { this.status = s; this.intLine = true; }
-  readData() { return this.echo; }
+  readData() {
+    if (this.op === "read" && this.ioBuf && this.ioIdx < 512) {
+      if (++this.ioIdx === 512) this.setStatus(this.K.USB_INT_SUCCESS);
+      return this.ioBuf[this.ioIdx - 1];
+    }
+    return this.echo;
+  }
+  writeData(v) {
+    if (this.op === "write" && this.ioBuf && this.ioIdx < 512) {
+      this.ioBuf[this.ioIdx++] = v & 0xFF;
+      if (this.ioIdx === 512) {
+        this.sd.set(this.ioBuf, this.lba * 512);
+        this.setStatus(this.K.USB_INT_SUCCESS);
+      }
+    }
+  }
 }
 
 /* ---------- machine: bus + CPU ------------------------------------------ */
@@ -93,14 +138,15 @@ const C = 0x01, Z = 0x02, I = 0x04, D = 0x08, XF = 0x10, M = 0x20, V = 0x40, N =
 const CYCLES_PER_TICK = 36864;   // 3.6864 MHz / 100 Hz (§18: T1 = tick)
 
 class Machine {
-  constructor(K) {
+  constructor(K, sdImage) {
     this.K = K;
     this.mem = new Uint8Array(0x1000000);      // CS5B: $000000-$0FFFFF linear SRAM
     this.iram = new Uint8Array(0x200);         // internal 512 B SRAM, bank 0 $0000-$01FF
     this.flash = new Uint8Array(0x20000);       // 39SF010A 128Kx8
     this.flashPage = 0;                          // FA15/FA16 latch (host-set in Phase 0, ledger D1)
     this.uart = new UART0(K);
-    this.ch = new CH376(K);
+    this.sdImage = sdImage || null;              // raw SD image backing CH376 (--sd)
+    this.ch = new CH376(K, this.sdImage);
     this.cycles = 0;
     this.tickCount = 0;
     this.a = 0; this.x = 0; this.y = 0; this.s = 0x01FF;
@@ -108,17 +154,21 @@ class Machine {
     this.halted = false;
     this.onCOP = null;                            // host hook for COP (Phase 1+)
     this.onBRK = null;
+    this.irqStat = 0;                             // IRQ_STAT register (canvas 18 replica)
+    this.maskedCycles = 0;                        // cycles spent with I=1 (MAXMASKED, 15)
+    this.maskedBase = 0;
+    this.maxMasked = 0;
   }
 
-  loadFlashPage0(buf) { this.flash.set(buf.subarray(0, 0x2000), 0); }
+  loadFlashPage0(buf) { this.flash.set(buf.subarray(0, 0x4000), 0); }
 
   /* ----- bus (§2 map) ----- */
   read(a) {
     a &= 0xFFFFFF;
     const bank = a >> 16, off = a & 0xFFFF;
     if (bank === 0 && off < 0x200) return this.iram[off];
-    if (bank === 0 && off >= 0xDF00 && off < 0xE000) return this.ioRead(off);
-    if (bank === 0 && off >= 0xE000) return this.flash[(this.flashPage << 13) + (off - 0xE000)];
+    if (bank === 0 && off >= 0xDF00 && off < 0xDF20) return this.ioRead(off); // internal I/O + CH376 only; rest of the page is flash window (ledger D10)
+    if (bank === 0 && off >= 0xC000) return this.flash[(this.flashPage << 14) + (off - 0xC000)];
     if (a < 0x100000) return this.mem[a];
     return 0xFF;                                  // CS6B/CS7B unpopulated: open bus
   }
@@ -126,14 +176,15 @@ class Machine {
     a &= 0xFFFFFF; v &= 0xFF;
     const bank = a >> 16, off = a & 0xFFFF;
     if (bank === 0 && off < 0x200) { this.iram[off] = v; return; }
-    if (bank === 0 && off >= 0xDF00 && off < 0xE000) { this.ioWrite(off, v); return; }
-    if (bank === 0 && off >= 0xE000) return;      // flash: read-only in emulator
+    if (bank === 0 && off >= 0xDF00 && off < 0xDF20) { this.ioWrite(off, v); return; }
+    if (bank === 0 && off >= 0xC000) return;      // flash: read-only in emulator
     if (a < 0x100000) { this.mem[a] = v; return; }
   }
   ioRead(off) {
     const K = this.K;
     if (off === K.U0_CSR || off === K.U0_TXD || off === K.U0_RXD || off === K.U0_STS || off === K.U0_IER)
       return this.uart.read(off);
+    if (off === K.IRQ_STAT) return this.irqStat;
     if (off === K.CH_CMD) return this.ch.readCmd();
     if (off === K.CH_DATA) return this.ch.readData();
     return 0xFF;
@@ -142,6 +193,7 @@ class Machine {
     const K = this.K;
     if (off === K.U0_CSR || off === K.U0_TXD || off === K.U0_IER) { this.uart.write(off, v); return; }
     if (off === K.CH_CMD) { this.ch.writeCmd(v); return; }
+    if (off === K.CH_DATA) { this.ch.writeData(v); return; }
   }
   read16(a) { return this.read(a) | (this.read(a + 1) << 8); }
   read24(a) { return this.read(a) | (this.read(a + 1) << 8) | (this.read(a + 2) << 16); }
@@ -182,14 +234,14 @@ class Machine {
       case "dp": return { a: this.d + this.fetch8() };
       case "dpX": return { a: this.d + ((this.fetch8() + this.getXY("x")) & 0xFFFF) };
       case "dpY": return { a: this.d + ((this.fetch8() + this.getXY("y")) & 0xFFFF) };
-      case "dpInd": { const p = this.d + this.fetch8(); return { a: this.read16(p) }; }
-      case "dpIndX": { const p = this.d + ((this.fetch8() + this.getXY("x")) & 0xFFFF); return { a: this.read16(p) }; }
-      case "dpIndY": { const p = this.d + this.fetch8(); return { a: this.read16(p) + this.getXY("y") }; }
+      case "dpInd": { const p = this.d + this.fetch8(); return { a: (this.dbr << 16) | this.read16(p) }; }
+      case "dpIndX": { const p = this.d + ((this.fetch8() + this.getXY("x")) & 0xFFFF); return { a: (this.dbr << 16) | this.read16(p) }; }
+      case "dpIndY": { const p = this.d + this.fetch8(); return { a: ((this.dbr << 16) | this.read16(p)) + this.getXY("y") }; }
       case "dpIndL": { const p = this.d + this.fetch8(); return { a: this.read24(p) }; }
       case "dpIndLY": { const p = this.d + this.fetch8(); return { a: this.read24(p) + this.getXY("y") }; }
-      case "abs": return { a: this.fetch16() };
-      case "absX": return { a: (this.fetch16() + this.getXY("x")) & 0xFFFFFF };
-      case "absY": return { a: (this.fetch16() + this.getXY("y")) & 0xFFFFFF };
+      case "abs": return { a: (this.dbr << 16) | this.fetch16() };
+      case "absX": return { a: ((this.dbr << 16) | this.fetch16()) + this.getXY("x") };
+      case "absY": return { a: ((this.dbr << 16) | this.fetch16()) + this.getXY("y") };
       case "long": return { a: this.fetch24() };
       case "longX": return { a: (this.fetch24() + this.getXY("x")) & 0xFFFFFF };
       case "srS": return { a: (this.s + this.fetch8()) & 0xFFFF };
@@ -344,6 +396,7 @@ class Machine {
       case 0xEE: { const e = this.ea("abs"); this.store(e, this.load(e, wA) + 1, wA); this.setNZ(this.load(e, wA), wA === 1 ? 0xFF : 0xFFFF); break; }
       case 0xD6: { const e = this.ea("dpX"); this.store(e, this.load(e, wA) - 1, wA); this.setNZ(this.load(e, wA), wA === 1 ? 0xFF : 0xFFFF); break; }
       case 0xDE: { const e = this.ea("absX"); this.store(e, this.load(e, wA) - 1, wA); this.setNZ(this.load(e, wA), wA === 1 ? 0xFF : 0xFFFF); break; }
+      case 0xFE: { const e = this.ea("absX"); this.store(e, this.load(e, wA) + 1, wA); this.setNZ(this.load(e, wA), wA === 1 ? 0xFF : 0xFFFF); break; }
       case 0xC6: { const e = this.ea("dp"); this.store(e, this.load(e, wA) - 1, wA); this.setNZ(this.load(e, wA), wA === 1 ? 0xFF : 0xFFFF); break; }
       case 0xCE: { const e = this.ea("abs"); this.store(e, this.load(e, wA) - 1, wA); this.setNZ(this.load(e, wA), wA === 1 ? 0xFF : 0xFFFF); break; }
       case 0x0A: this.setA(shift(this, "asl", this.getA())); break;
@@ -374,18 +427,18 @@ class Machine {
       case 0xEB: { const t = this.a & 0xFF; this.a = ((this.a >> 8) & 0xFF) | (t << 8); this.setNZ(this.a & 0xFF, 0xFF); break; }
       case 0xFB: this.p &= ~0x100; this.p |= 0; break;   // XCE: emulator is native-only (e stays 0)
       /* --- stack --- */
-      case 0x48: this.push16(this.getA()); break;
+      case 0x48: if (M & this.p) this.push8(this.a & 0xFF); else this.push16(this.a & 0xFFFF); break;
       case 0x08: this.push8(this.p); break;
       case 0x8B: this.push8(this.dbr); break;
       case 0x0B: this.push16(this.d); break;
-      case 0xDA: this.push16(this.getXY("x")); break;
-      case 0x5A: this.push16(this.getXY("y")); break;
-      case 0x68: this.setA(this.pull16()); break;
+      case 0xDA: if (XF & this.p) this.push8(this.x & 0xFF); else this.push16(this.x & 0xFFFF); break;
+      case 0x5A: if (XF & this.p) this.push8(this.y & 0xFF); else this.push16(this.y & 0xFFFF); break;
+      case 0x68: this.setA(M & this.p ? this.pull8() : this.pull16()); break;
       case 0x28: this.p = this.pull8() & ~0x100; break;
       case 0xAB: this.dbr = this.pull8(); break;
       case 0x2B: this.d = this.pull16(); break;
-      case 0xFA: this.setXY("x", this.pull16()); break;
-      case 0x7A: this.setXY("y", this.pull16()); break;
+      case 0xFA: this.setXY("x", XF & this.p ? this.pull8() : this.pull16()); break;
+      case 0x7A: this.setXY("y", XF & this.p ? this.pull8() : this.pull16()); break;
       case 0xF4: this.push16(this.fetch16()); break;
       /* --- jumps/branches --- */
       case 0x4C: this.pc = this.fetch16(); break;
@@ -444,6 +497,10 @@ class Machine {
         throw new Error(`unimplemented opcode $${op.toString(16).padStart(2, "0")} at $${((this.pbr << 16) | pc0).toString(16).padStart(6, "0")}`);
     }
     this.cycles += 2;   // rough per-instruction cost; tick math only needs order of magnitude in Phase 0
+    if (this.p & I) {                           // MAXMASKED instrumentation (canvas 15)
+      this.maskedCycles += 2;
+      if (this.maskedCycles - this.maskedBase > this.maxMasked) this.maxMasked = this.maskedCycles - this.maskedBase;
+    } else this.maskedBase = this.maskedCycles;
     this.pollIRQ();
   }
 
@@ -452,11 +509,12 @@ class Machine {
     if (this.p & I) return;
     if (this.cycles >= (this.tickCount + 1) * CYCLES_PER_TICK) {
       this.tickCount++;
+      this.irqStat = 1;
       this.irq(this.K.VEC_IRQ);
       return;
     }
-    if ((this.uart.ier & this.K.IER_RX_EN) && this.uart.rxBuf.length) { this.irq(this.K.VEC_IRQ); return; }
-    if (this.ch.intLine) { this.irq(this.K.VEC_IRQ); return; }
+    if ((this.uart.ier & this.K.IER_RX_EN) && this.uart.rxBuf.length) { this.irqStat = 2; this.irq(this.K.VEC_IRQ); return; }
+    if (this.ch.intLine) { this.irqStat = 4; this.irq(this.K.VEC_IRQ); return; }
   }
 
   run(maxSteps, idleStop) {
@@ -489,7 +547,7 @@ function main() {
   for (let i = 0; i < args.length; i += 2) opt[args[i].replace(/^--/, "")] = args[i + 1];
   const repoRoot = path.join(__dirname, "..");
   const K = loadIncludes(repoRoot);
-  const m = new Machine(K);
+  const m = new Machine(K, opt.sd ? new Uint8Array(fs.readFileSync(path.resolve(opt.sd))) : null);
   if (opt.image) m.loadFlashPage0(fs.readFileSync(path.resolve(opt.image)));
   if (opt.input) m.uart.inject(fs.readFileSync(path.resolve(opt.input)));
   m.reset();
@@ -497,6 +555,7 @@ function main() {
   const out = Buffer.from(m.uart.console);
   if (opt.out) fs.writeFileSync(path.resolve(opt.out), out);
   else process.stdout.write(out);
+  if (opt["dump-sd"] && m.sdImage) fs.writeFileSync(path.resolve(opt["dump-sd"]), Buffer.from(m.sdImage));
   if (opt.trace) process.stderr.write(`\n[${steps} steps, halted=${m.halted}]\n`);
 }
 

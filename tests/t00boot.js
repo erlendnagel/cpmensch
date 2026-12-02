@@ -16,7 +16,7 @@ const m = new Machine(K);
 m.loadFlashPage0(fs.readFileSync(path.join(root, "src", "kernel", "boot.bin")));
 m.uart.inject(fs.readFileSync(path.join(__dirname, "input", "t00boot.txt")));
 m.reset();
-const steps = m.run(1000000, 5000);
+const steps = m.run(1000000, 20000);   // Phase 1 kernel: banner prints under the 100 Hz tick; allow a full quiet window
 
 const got = Buffer.from(m.uart.console);
 const want = fs.readFileSync(path.join(__dirname, "golden", "t00boot.console.txt"));

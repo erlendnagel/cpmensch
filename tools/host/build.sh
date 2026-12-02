@@ -19,4 +19,20 @@ LD65="$CC65_HOME/bin/ld65"
 mkdir -p build
 "$CA65" -t none -I src/include -o build/kmain.o src/kernel/kmain.asm
 "$LD65" -C src/kernel/kernel.cfg -o build/kernel.bin build/kmain.o
+cp build/kernel.bin src/kernel/boot.bin
 echo "build: build/kernel.bin ($(wc -c < build/kernel.bin) bytes)"
+
+# applets: flat binaries at $020000 wrapped as o65 .x65 (canvas 10b), then
+# packed into the hd6fs v3 SD image as /bin/<name>.x65 plus /bin/main.x65
+# (MAIN selects the boot applet, default hello).
+MAIN="${MAIN:-hello}"
+APPLETS=""
+for a in src/applets/*.asm; do
+  n="$(basename "$a" .asm)"
+  "$CA65" -t none -I src/include -o "build/$n.o" "$a"
+  "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
+  python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
+  APPLETS="$APPLETS $n=build/$n.x65"
+done
+python3 tools/host/mksd.py build/sd.img 4096 $APPLETS "main=build/$MAIN.x65"
+python3 tools/host/mksd.py --fsck build/sd.img

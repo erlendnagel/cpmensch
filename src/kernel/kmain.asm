@@ -1,8 +1,11 @@
-; CP/Mensch Phase 1 kernel core (canvas §10/§13/§15/§18) — host-built with
-; cc65 ca65/ld65 (tools/host/build.sh) into a flat flash-page-0 image.
-; Scope of this increment: boot -> uart0_init -> banner -> scheduler with
-; tick preemption + COP dispatch + PROC_GETPID/YIELD/EXIT/WAIT + MEM_INFO.
-; IPC, OFT/fd layer, CH376 block driver and hd6fs follow in later sessions.
+; CP/Mensch Phase 1 kernel core (canvas 10/10d/10e/10f/10g/10h/10i/13/15/16/17/18)
+; host-built with cc65 ca65/ld65 (tools/host/build.sh) into flat flash page 0.
+; Phase 1 complete: scheduler/tick 100 Hz + sleep delta list, COP dispatch with
+; parity ENOSYS, PROC 0-12 (NEW o65 loader /bin, WAIT, EXIT, YIELD, SLEEP,
+; RFORK, GETPID), IPC RENDZ/NOTE, MEM bitmap regions (SBRK/SHRINK/INFO),
+; OFT + fd layer + IO 60-78, UART0 con, CH376 block driver + request queue +
+; write-through LRU block cache, hd6fs v3 (mount/lookup/create/read/write/
+; unlink/mkdir/rmdir/readdir), pipes, /dev/con /dev/nul /dev/sd0.
         .setcpu "65816"
         .p816
         .smart  on
@@ -10,16 +13,27 @@
         .include "w65c265s.inc"
         .include "ch376.inc"
 
-; ---- layout (canvas §10 bank-0 allocation) ----
+; ---- layout (canvas 10 bank-0 allocation + kernel data window) ----
 KDP       = $0200               ; kernel direct page
 PCB_POOL  = $0300               ; 32 x 48 B
-DP_POOL   = $2000               ; 32 x 256 B
-STK_POOL  = $4000               ; 32 x $200
+OFT_POOL  = $0900               ; 64 x 12 B
 SCHEDLOG  = $0C00               ; 256 B dispatch log (test-visible)
 CNT       = $0E00               ; 32 B per-slot dispatch counters
+MEMBIT    = $1000               ; task-region bitmap, 1008 bits (1 KB granularity)
+SBUF      = $1080               ; mounted superblock copy, 64 B
+SDQ       = $1100               ; SD request queue, 8 entries x 8 B
+PIPETAB   = $1400               ; 4 pipes x 4 B (head/tail into PIPERINGS)
+PATHBUF   = $1700               ; 128 B kernel path buffer
+STAGE     = $1800               ; 64 B loader staging
+INOBUF    = $1900               ; 64 B inode buffer
+ZEROBUF   = $1A00               ; 512 B zeros (MVN source)
+CONRING   = $1C00               ; 64 B console RX ring
+CACHE_HDR = $8000               ; 8 x 8 B cache headers (lba u32, valid, dirty, lru)
+CACHE_DAT = $9000               ; 8 x 512 B cache data
+PIPERINGS = $A000               ; 4 x 256 B pipe rings
 LOGMAX    = 200
 
-; PCB offsets (canvas §10)
+; PCB offsets (canvas 10)
 P_STATE = $00
 P_PID   = $01
 P_PPID  = $03
@@ -32,6 +46,12 @@ P_EXIT  = $0D
 P_QUAN  = $0F
 P_NEXT  = $11
 P_CWD   = $20
+P_RBASE = $22                   ; region base, in 1 KB blocks
+P_RLEN  = $24                   ; region length, in 1 KB blocks
+P_WDELTA= $26                   ; sleep wake tick / rendz tag
+P_WARG  = $28                   ; blocked IO buffer (DBR-off)
+P_WLEN  = $2A                   ; blocked IO length
+P_RLINK = $2C                   ; rendz list link (slot offset)
 PCB_SZ  = $30
 
 S_NEW = 0
@@ -40,20 +60,68 @@ S_RUN = 2
 S_WAIT = 3
 S_DEAD = 4
 
-QUANTUM_TICKS = 5               ; canvas §10: 50 ms per rotation @100 Hz
+; OFT entry (canvas 10)
+O_REF  = $00
+O_TYPE = $01
+O_MODE = $02
+O_POS  = $03                    ; u32
+O_INO  = $07                    ; u16
+O_FLAGS= $09
+O_LINK = $0A
+OFT_SZ = $0C
+T_FILE = 1
+T_DIR  = 2
+T_DEV  = 3
+T_PIPE = 4
 
-; errno (canvas §16: classic 16-bit numbers)
-ENOENT = 2
-ECHILD = 10
-EAGAIN = 11
-ENOMEM = 12
-EINVAL = 22
-ENOSYS = 38
+QUANTUM_TICKS = 5               ; canvas 10: 50 ms per rotation @100 Hz
 
-ERRNO_DP = $1E                  ; errno cell in the caller's DP (canvas §15)
+; errno (canvas 16)
+EPERM=1
+ENOENT=2
+ESRCH=3
+EIO=5
+E2BIG=7
+ENOEXEC=8
+EBADF=9
+ECHILD=10
+EAGAIN=11
+ENOMEM=12
+EACCES=13
+EEXIST=17
+ENOTDIR=20
+EISDIR=21
+EINVAL=22
+ENFILE=23
+EMFILE=24
+ENOSPC=28
+ESPIPE=29
+EPIPE=32
+ENAMETOOLONG=36
+ENOSYS=40
 
-; ---- kernel DP cells (offsets within KDP=$0200; all 16-bit cells so no
-; ---- 16-bit access ever straddles a neighbour; empty queue = $FFFF)
+ERRNO_DP = $00                  ; errno cell in the caller's DP (canvas 17)
+FDTBL    = $40                  ; fd table in the task DP (canvas 17)
+
+; wchan values
+WCHAN_SD    = $0001
+WCHAN_SLEEP = $0002
+WCHAN_WAIT  = $0003
+WCHAN_CON   = $0004
+WCHAN_PIPE_RD = $4000           ; | pipe id
+WCHAN_PIPE_WR = $6000           ; | pipe id
+WCHAN_RENDZ   = $8000           ; | tag
+
+; open flags
+O_RDONLY=$0001
+O_WRONLY=$0002
+O_RDWR=$0004
+O_CREAT=$0100
+O_TRUNC=$0200
+O_APPEND=$0400
+O_NONBLOCK=$0800
+
+; ---- kernel DP cells (offsets within KDP=$0200; 16-bit cells) ----
 K_CUR      = $00
 K_SAVEDP   = $02
 K_NEXT_PID = $04
@@ -65,7 +133,60 @@ K_RQ_TAIL  = $0E
 K_SLOTS    = $10
 K_SLOT     = $12
 KSIG       = $14
+JTVEC      = $07F0               ; bank-0 scratch: COP dispatch vector (jmp (abs) is absolute-only)
 K_TMP2     = $17
+K_TMP3     = $19
+K_TMP4     = $1B
+K_TMP5     = $1D
+K_CDBR     = $1E                 ; caller DBR saved by k_cop (handlers run with DBR=0)
+K_BM_SLOT  = $21                ; u32
+K_BM_DP    = $25                ; u32
+K_BM_OFT   = $29                ; u64
+K_SDQ_HEAD = $31
+K_SDQ_TAIL = $33
+K_SDQ_BUSY = $35
+K_SLEEP_HEAD = $37
+K_RENDZ_HEAD = $3B
+K_FS_MOUNTED = $3D
+K_FS_ROOT    = $3F
+K_SB_BLOCKS  = $43
+K_SB_BITMAP  = $45
+K_SB_BITMAPN = $47
+K_SB_ISTART  = $49
+K_SB_ICOUNT  = $4B
+K_SB_DSTART  = $4D
+K_CACHE_LRU  = $4F
+K_PIPE_FREE  = $51
+K_CONH       = $53
+K_CONTAIL    = $55
+K_LBA        = $60              ; u32 SD lba
+K_DST        = $64              ; u16 bank-0 destination
+K_OP         = $66
+K_P0  = $70
+K_P1  = $72
+K_P2  = $74
+K_P3  = $76
+K_P4  = $78
+K_P5  = $7A
+K_P6  = $7C
+K_P7  = $7E
+K_P8  = $80
+K_P9  = $82
+K_P10 = $84
+K_P11 = $86
+K_L0  = $88                 ; handler-local cells, never touched by helpers
+K_L1  = $8A
+K_L2  = $8C
+K_L3  = $8E
+K_L4  = $90
+K_L5  = $92
+K_L6  = $94
+K_L7  = $96
+K_L8  = $98
+K_L9  = $9A
+K_CADDR = $9C               ; cache_get output: cache data offset (bank 0)
+K_PTR  = $A0                ; 3-byte source pointer for copy24
+K_PTR2 = $A4                ; 3-byte dest pointer for copy24
 
         .segment "CODE"
 
@@ -76,12 +197,28 @@ k_reset:
         xce                     ; native mode
         rep #$30
         lda #$01FF
-        tcs                     ; kernel stack at internal RAM top
+        tcs
         lda #KDP
         tcd
         jsr uart0_init
         jsr print_banner
         jsr sched_init
+        ; console OFT entry 0 = /dev/con (pre-bound into every task's fd 0-2)
+        sep #$20
+        stz a:OFT_POOL+O_REF
+        lda #T_DEV
+        sta a:OFT_POOL+O_TYPE
+        lda #O_RDWR
+        sta a:OFT_POOL+O_MODE
+        stz a:OFT_POOL+O_POS
+        stz a:OFT_POOL+O_POS+1
+        stz a:OFT_POOL+O_POS+2
+        stz a:OFT_POOL+O_POS+3
+        stz a:OFT_POOL+O_INO
+        stz a:OFT_POOL+O_INO+1
+        lda #1
+        sta a:KDP+K_BM_OFT
+        rep #$30
         jsr spawn_idle
         ldx #1
         lda #task1
@@ -89,11 +226,27 @@ k_reset:
         ldx #2
         lda #task2
         jsr spawn_task
+        jsr sd_init             ; boot-time poll mount (canvas 10h caveat 4)
+        bcs k_no_sd
+        jsr fs_mount
+        bcs k_no_sd
+        bra k_sd_ok
+k_no_sd:
+        lda #0
+        sta a:KDP+K_FS_MOUNTED
+        bra k_boot_task
+k_sd_ok:
+        lda #1
+        sta a:KDP+K_FS_MOUNTED
+k_boot_task:
+        jsr boot_spawn          ; PROC_NEW equivalent for /bin/main.x65
+        lda #$FFFF
+        sta K_CUR               ; no current task yet
         lda #QUANTUM_TICKS
-        sta PCB_POOL+P_QUAN     ; slot 0 = RUN
-        stz K_CUR
-        cli                     ; tick IRQ live from here
-        jmp switch_out          ; enter the scheduler as slot 0
+        sta PCB_POOL+P_QUAN     ; slot 0 quantum
+        cli                     ; tick + CH376 + UART RX IRQs live from here
+        jsr rq_pick
+        jmp switch_out
 
 ; ================= scheduler =================
 sched_init:
@@ -103,6 +256,31 @@ si_clr: sta a:PCB_POOL,x
         inx
         cpx #32*PCB_SZ
         bne si_clr
+        ; clear OFT pool
+        ldx #0
+si_oft: sta a:OFT_POOL,x
+        inx
+        cpx #64*OFT_SZ
+        bne si_oft
+        ; bitmaps: slots/DP all free, OFT all free, region bitmap all free
+        lda #$0001              ; slot/DP bitmaps: 1 = used; slot 0 + DP page 0 reserved
+        sta a:KDP+K_BM_SLOT
+        sta a:KDP+K_BM_SLOT+2
+        sta a:KDP+K_BM_DP
+        sta a:KDP+K_BM_DP+2
+        ldx #0
+        lda #0                  ; OFT bitmap: 1 = used (entry 0 set by k_reset)
+si_bm:  sta a:KDP+K_BM_OFT,x
+        inx
+        inx
+        cpx #8
+        bne si_bm
+        lda #0
+        ldx #MEMBIT
+si_mb:  sta a:0,x
+        inx
+        cpx #MEMBIT+126
+        bne si_mb
         stz K_CUR
         lda #1
         sta K_NEXT_PID
@@ -114,11 +292,20 @@ si_clr: sta a:PCB_POOL,x
         lda #$FFFF
         sta K_RQ_HEAD
         sta K_RQ_TAIL
+        sta K_SLEEP_HEAD
+        sta K_RENDZ_HEAD
         stz K_SLOTS
+        stz a:KDP+K_SDQ_HEAD
+        stz a:KDP+K_SDQ_TAIL
+        stz a:KDP+K_SDQ_BUSY
+        stz a:KDP+K_CONH
+        stz a:KDP+K_CONTAIL
+        stz a:KDP+K_PIPE_FREE
+        stz a:KDP+K_FS_MOUNTED
         rts
 
-; frame_build: K_SLOT = slot, A = entry. Builds the 11-byte frame at
-; stack top-11: [DBR][X:2][Y:2][A:2][P][PCL][PCH][PBR], sets PCB sp/dp/dbr/pbr.
+; frame_build: K_SLOT = slot, A = entry PC (16-bit), K_TMP3 = PBR/DBR bank byte.
+; Builds the 11-byte frame at stack top-11, sets PCB sp/dp/dbr/pbr.
 frame_build:
         pha
         lda K_SLOT
@@ -129,15 +316,18 @@ frame_build:
         asl a
         asl a
         asl a
-        asl a
         asl a                   ; slot * $200
         clc
-        adc #STK_POOL+$200-11   ; full 16-bit add
-        sta K_TMP               ; 16-bit store covers K_TMP+1 too
+        adc #STK_POOL+$200-11
+        sta K_TMP
         ldy #0
+        sep #$20
+        lda K_TMP3
+        sta (K_TMP),y           ; +0 = DBR = image bank (applets address data DBR-relative)
+        rep #$30
         lda #0
-fb_z:   sta (K_TMP),y           ; DBR,X,Y,A = 0
-        iny
+fb_z:   iny
+        sta (K_TMP),y           ; +1..+6 = X,Y,A = 0
         cpy #7
         bne fb_z
         sta (K_TMP),y           ; +7 = P = $00 (native, 16-bit A/X, I=0)
@@ -148,12 +338,12 @@ fb_z:   sta (K_TMP),y           ; DBR,X,Y,A = 0
         xba
         sta (K_TMP),y           ; +9 = PCH
         iny
-        lda #0
-        sta (K_TMP),y           ; +10 = PBR = 0
+        lda K_TMP3
+        sta (K_TMP),y           ; +10 = PBR
         jsr slot_off
         lda K_TMP
         sec
-        sbc #1                  ; SP points one below the lowest frame byte
+        sbc #1
         sta a:PCB_POOL+P_SP,x
         lda K_TMP+1
         sbc #0
@@ -169,15 +359,18 @@ fb_z:   sta (K_TMP),y           ; DBR,X,Y,A = 0
         asl a                   ; slot * $100
         clc
         adc #DP_POOL
-        sta a:PCB_POOL+P_DP,x   ; 16-bit store covers +1
+        sta a:PCB_POOL+P_DP,x
         sep #$20
-        stz a:PCB_POOL+P_DBR,x
-        stz a:PCB_POOL+P_PBR,x
+        lda K_TMP3
+        sta a:PCB_POOL+P_DBR,x
+        sta a:PCB_POOL+P_PBR,x
         rep #$30
         rts
 
-; slot_off: K_SLOT -> X = K_SLOT * PCB_SZ (PCB accesses are byte offsets;
-; queue links and K_CUR hold offsets, not raw slot numbers)
+STK_POOL = $4000
+DP_POOL  = $2000
+
+; slot_off: K_SLOT -> X = K_SLOT * PCB_SZ
 slot_off:
         lda K_SLOT
         asl a
@@ -196,9 +389,13 @@ slot_off:
         tax
         rts
 
-; spawn_task: X = slot, A = entry. READY, linked at queue tail.
+; spawn_task: X = slot, A = entry, K_TMP3 = bank. READY, linked at queue tail.
 spawn_task:
         stx K_SLOT
+        pha                     ; entry (bm_set_slot clobbers A)
+        lda K_SLOT
+        jsr bm_set_slot         ; mark slot used (1 = used)
+        pla
         jsr frame_build
         jsr slot_off
         lda K_NEXT_PID
@@ -209,10 +406,8 @@ spawn_task:
 sp_noinc:
         stz a:PCB_POOL+P_PPID,x
         sep #$20
-        sep #$20
         lda #S_READY
         sta a:PCB_POOL+P_STATE,x
-        rep #$30
         rep #$30
         lda #QUANTUM_TICKS
         sta a:PCB_POOL+P_QUAN,x
@@ -222,23 +417,26 @@ sp_noinc:
 
 spawn_idle:
         stz K_SLOT
+        stz K_TMP3
         lda #idle_loop
         jsr frame_build
         ldx #0
         sep #$20
-        lda #S_RUN
+        lda #S_READY
         sta a:PCB_POOL+P_STATE,x
         rep #$30
         lda K_NEXT_PID
-        sta a:PCB_POOL+P_PID,x   ; init slot takes pid 1
+        sta a:PCB_POOL+P_PID,x
         inc K_NEXT_PID
+        lda #QUANTUM_TICKS
+        sta a:PCB_POOL+P_QUAN,x
+        jsr rq_link_tail
         rts
 
 ; ================= context switch =================
-; save_ctx: A/X/Y already pushed on the task stack (16-bit), D = task DP.
-save_ctx:                       ; A/X/Y/DBR already pushed on the task stack
+save_ctx:                       ; A/X/Y/DBR pushed on the task stack, D = task DP
         tdc
-        sta a:KDP+K_SAVEDP      ; absolute: D is still the task DP here
+        sta a:KDP+K_SAVEDP
         lda #KDP
         tcd
         ldx K_CUR
@@ -252,7 +450,6 @@ save_ctx:                       ; A/X/Y/DBR already pushed on the task stack
         rep #$30
         rts
 
-; switch_out: dispatch the task in K_CUR via its saved frame.
 switch_out:
         ldx K_CUR
         lda a:PCB_POOL+P_SP,x
@@ -265,8 +462,7 @@ switch_out:
         pla
         rti
 
-; rq_link_tail: X = slot
-rq_link_tail:
+rq_link_tail:                   ; X = slot offset
         lda K_RQ_TAIL
         cmp #$FFFF
         bne lt_has
@@ -281,42 +477,99 @@ lt_done:
         sta a:PCB_POOL+P_NEXT,x
         rts
 
-; rq_rotate: CUR -> READY at tail, then pick head.
-rq_rotate:
+rq_rotate:                      ; CUR -> READY at tail, then pick head
         ldx K_CUR
-        sep #$20
         sep #$20
         lda #S_READY
         sta a:PCB_POOL+P_STATE,x
         rep #$30
-        rep #$30
         jsr rq_link_tail
         ; fall through
-; rq_pick: queue head -> RUN, K_CUR = head. Empty queue: keep CUR.
-rq_pick:
+rq_pick:                        ; queue head -> RUN; empty queue -> idle slot 0
         lda K_RQ_HEAD
         cmp #$FFFF
-        beq rp_keep
-        tax
+        bne rp_head
+        ldx #0
+        bra rp_set
+rp_head:tax
         lda a:PCB_POOL+P_NEXT,x
         sta K_RQ_HEAD
         cpx K_RQ_HEAD
         bne rp_set
-        lda #$FFFF              ; was the only entry
+        lda #$FFFF
         sta K_RQ_HEAD
         sta K_RQ_TAIL
 rp_set: stx K_CUR
         sep #$20
-        sep #$20
         lda #S_RUN
         sta a:PCB_POOL+P_STATE,x
         rep #$30
+        lda #QUANTUM_TICKS
+        sta a:PCB_POOL+P_QUAN,x
+        rts
+
+; k_block: blocking-syscall tail; resumes in USER code after the COP.
+; k_block_at: same, but the saved frame's PC is patched to K_TMP3, so the
+;   handler resumes at that label with the COP frame back on the stack top
+;   minus 11 bytes (resume code: tsc/sec/sbc #11/tcs, then jmp kop_exit).
+; Both entered with the JSR (KJTAB,x) ret at 0-1,S. State/wchan set by caller.
+k_block:
+        pla                     ; drop KJTAB dispatch ret
+        phb
+        jsr save_ctx
+        tsc
+        ldx K_CUR
+        sta a:PCB_POOL+P_SP,x
+        jsr rq_pick
+        jmp switch_out
+k_block_at:
+        pla
+        phb
+        jsr save_ctx
+        tsc
+        ldx K_CUR
+        sta a:PCB_POOL+P_SP,x
+        lda a:PCB_POOL+P_SP,x
+        sta K_TMP
+        ldy #9
+        lda K_TMP3
+        sta (K_TMP),y           ; frame PC lo
+        iny
+        lda K_TMP3+1
+        sta (K_TMP),y           ; frame PC hi
+        jsr rq_pick
+        jmp switch_out
+
+; wake_slot: X = slot offset: WAIT -> READY at tail with fresh quantum
+wake_slot:
+        sep #$20
+        lda #S_READY
+        sta a:PCB_POOL+P_STATE,x
         rep #$30
         lda #QUANTUM_TICKS
         sta a:PCB_POOL+P_QUAN,x
-rp_keep: rts
+        jsr rq_link_tail
+        rts
 
-; ================= IRQ (canvas §18 poll chain; Phase 1: tick only) =====
+; patch_frame: X = slot offset; A/Y/P in K_P0/K_P1/K_P2 patch the blocked
+; task's saved frame (A at sp+6, Y at sp+4, P at sp+8)
+patch_frame:
+        lda a:PCB_POOL+P_SP,x
+        sta K_TMP
+        ldy #6
+        lda K_P0
+        sta (K_TMP),y           ; A
+        ldy #4
+        lda K_P1
+        sta (K_TMP),y           ; Y
+        ldy #8
+        lda (K_TMP),y
+        and #$FFFE              ; C = 0
+        sta (K_TMP),y           ; P
+        rts
+
+; ================= IRQ poll chain (canvas 18) =================
+; IRQ_STAT bits: 1 = tick, 2 = UART0 RX, 4 = CH376 INT#. Handle all set.
 k_irq:
         rep #$30
         pha
@@ -324,53 +577,131 @@ k_irq:
         phx
         phb
         jsr save_ctx
-        tsc                     ; inline: JSR ret addr already popped
+        tsc
         ldx K_CUR
         sta a:PCB_POOL+P_SP,x
+        lda a:IRQ_STAT
+        and #$0001
+        beq irq_no_tick
+        jsr ktick
+irq_no_tick:
+        lda a:IRQ_STAT
+        and #$0002
+        beq irq_no_uart
+        jsr uart0_rx_isr
+irq_no_uart:
+        lda a:IRQ_STAT
+        and #$0004
+        beq irq_no_ch
+        jsr sd_isr
+irq_no_ch:
+        lda K_CUR
+        cmp #$FFFF
+        bne irq_switch
+        plb                     ; boot not yet dispatched (K_CUR=$FFFF): run handlers,
+        plx                     ; then just return to the interrupted boot code
+        ply
+        pla
+        rti
+irq_switch:
+        jmp switch_out
+
+; ktick: sleep list service, then quantum rotation (canvas 10)
+ktick:
         inc K_TICKS
-        bne irq_tk
+        bne kt_sl
         inc K_TICKS+1
-irq_tk: dec a:PCB_POOL+P_QUAN,x
-        bne irq_out
+kt_sl:  lda K_SLEEP_HEAD
+        cmp #$FFFF
+        beq kt_sl_done
+        lda K_TICKS
+        ldx K_SLEEP_HEAD
+        cmp a:PCB_POOL+P_WDELTA,x
+        bcc kt_sl_done          ; not yet due (u16 wrap accepted, 10.9 min)
+kt_wake:
+        lda a:PCB_POOL+P_RLINK,x
+        sta K_SLEEP_HEAD
+        jsr wake_slot
+        lda K_SLEEP_HEAD
+        cmp #$FFFF
+        beq kt_sl_done
+        tax
+        lda K_TICKS
+        cmp a:PCB_POOL+P_WDELTA,x
+        bcs kt_wake
+kt_sl_done:
+        lda K_CUR
+        cmp #$FFFF
+        beq kt_out              ; boot not yet dispatched: no quantum to count down
+        ldx K_CUR
+        dec a:PCB_POOL+P_QUAN,x
+        bne kt_out
         lda #QUANTUM_TICKS
         sta a:PCB_POOL+P_QUAN,x
         jsr rq_rotate
-irq_out:
-        jmp switch_out
+kt_out: rts
 
-; ================= COP dispatch (canvas §15) =================
+; ================= COP dispatch (canvas 15) =================
+; Frame at handler entry (JSR ret at 0-1,S): X 2-3, Y 4-5, A 6-7, P 8,
+; PC 9-10, PBR 11. Handlers write results: A -> 6,S, Y -> 4,S, X -> 2,S.
 k_cop:
         rep #$30                ; first stack-modifying instruction
         sei
-        pha
-        phy
-        phx
+        phb                     ; save caller DBR, run handler with DBR=0 (kernel abs refs)
         sep #$20
-        lda 10,s                ; frame PBR (X,Y,A pushed: P=7, PC=8..9, PBR=10)
+        pla
+        sta K_CDBR
+        lda #0
+        pha
+        plb
+        rep #$30
+        pha                     ; push order pha/phy/phx so that at handler entry
+        phy                     ; (after the dispatch return addr) the frame is
+        phx                     ; ret 0-1, X 2-3, Y 4-5, A 6-7, P 8, PC 9-10, PBR 11
+        sep #$20
+        lda 10,s                ; frame PBR
         sta KSIG+2
         rep #$30
         lda 8,s                 ; return PC (16-bit)
         dec a
         sta KSIG
         sep #$20
-        lda [KSIG]              ; signature byte at PBR:(retPC-1), 8-bit
-        tax                     ; zero-extends into 16-bit X (canvas §15 VERIFY)
+        lda [KSIG]              ; signature byte at PBR:(retPC-1)
+        sta KSIG+3
+        tax
         lsr a                   ; C = 1 for odd signatures
         bcc cop_dispatch
-        jmp kop_enosys          ; odd signature -> ENOSYS (parity rule)
+        jmp kop_enosys
 cop_dispatch:
         rep #$30
-        jsr (KJTAB,x)
+        lda KSIG+3
+        tax                     ; X = sig (byte offset into KJTAB: entries are words, sigs even)
+        lda KJTAB,x
+        sta JTVEC               ; 16-bit load/store moves the whole handler address
+        lda #cop_ret
+        pha                     ; handler return addr; arg lo bytes land at 3,5,7,s
+        lda 3,s
+        tax                     ; arg X
+        lda 5,s
+        tay                     ; arg Y
+        lda 7,s                 ; arg A (load last: nothing may clobber it now)
+        jmp (JTVEC)
+cop_ret:
         bra kop_exit
 kop_enosys:
         lda #ENOSYS
         sec
 kop_exit:
         bcc ke_ok
-        sta ERRNO_DP            ; D = caller DP here; C=1 => errno != 0 (§16)
+        sta ERRNO_DP            ; D = caller DP here; C=1 => errno != 0 (16)
 ke_ok:  plx
         ply
         pla
+        sep #$20
+        lda K_CDBR
+        pha
+        plb                     ; restore caller DBR
+        rep #$30
         rti
 
 KJTAB:  .word k_new, k_wait, k_exit, k_yield        ; 0,2,4,6
@@ -380,80 +711,1604 @@ KJTAB:  .word k_new, k_wait, k_exit, k_yield        ; 0,2,4,6
         .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 28-38
         .word k_sbrk, k_shrink, k_meminfo, kop_enosys ; 40,42,44,46
         .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 48-58
-        .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 60-70
-        .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 72-82
+        .word k_open, k_close, k_read, k_write, k_seek, k_ctl, k_dup, k_pipe ; 60-74
+        .word k_chdir, k_getwd, kop_enosys, kop_enosys ; 76-82
         .word kop_enosys, kop_enosys                 ; 84,86
 
 ; ---- PROC handlers ----
+; args arrive in A/X/Y registers; results go to the COP frame (6,S A, 4,S Y)
 k_getpid:                       ; sig 12: A = pid, Y = ppid
         ldx K_CUR
         lda a:PCB_POOL+P_PID,x
-        ldy a:PCB_POOL+P_PPID,x
+        sta 6,s
+        lda a:PCB_POOL+P_PPID,x
+        sta 4,s
         clc
         rts
 
-k_yield:                        ; sig 6: rotate now, fresh quantum
-        pla                     ; drop the KJTAB dispatch ret (2 B = one 16-bit pull)
-        phb
-        jsr save_ctx
-        tsc
-        ldx K_CUR
-        sta a:PCB_POOL+P_SP,x
-        ldx K_CUR
+k_yield:                        ; sig 6
         lda #QUANTUM_TICKS
+        ldx K_CUR
         sta a:PCB_POOL+P_QUAN,x
-        jsr rq_rotate
-        jmp switch_out
+        jmp k_block
 
 k_exit:                         ; sig 4: A = status; never returns
-        pla
-        phb
-        jsr save_ctx
-        tsc
+        sta K_P0                ; exit status
         ldx K_CUR
-        sta a:PCB_POOL+P_SP,x
-        ldx K_CUR
-        lda 5,s                 ; saved A = exit status
+        lda K_P0
         sta a:PCB_POOL+P_EXIT,x
-        sep #$20
         sep #$20
         lda #S_DEAD
         sta a:PCB_POOL+P_STATE,x
         rep #$30
-        rep #$30
         dec K_SLOTS
-        jsr rq_pick             ; dead task is not re-linked
-        jmp switch_out
+        jsr exit_sweep          ; free region + drop fd refcounts
+        ldx K_CUR
+        lda a:PCB_POOL+P_PPID,x
+        beq ke_no_wake          ; ppid 0: no waiter by definition (RFNOWAIT)
+        sta K_P1
+        jsr find_by_pid         ; X = parent slot offset, C=1 none
+        bcs ke_no_wake
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_WAIT
+        bne ke_no_wake
+        lda a:PCB_POOL+P_WCHAN,x
+        beq ke_wake             ; wchan 0 = any child
+        ldy K_CUR
+        cmp a:PCB_POOL+P_PID,y
+        bne ke_no_wake
+ke_wake:jsr wake_slot          ; parent rescans on resume (canvas 10)
+ke_no_wake:
+        jmp k_block             ; never returns to the caller
 
-k_wait:                         ; sig 2: no children in this increment
+; exit_sweep: free region bitmap, drop all fd refcounts (K_CUR = exiting)
+exit_sweep:
+        ldx K_CUR
+        lda a:PCB_POOL+P_RBASE,x
+        sta K_P0
+        lda a:PCB_POOL+P_RLEN,x
+        sta K_P1
+        beq es_fds
+es_l2:  lda K_P0
+        jsr bm_clear
+        inc K_P0
+        dec K_P1
+        bne es_l2
+es_fds: ldx K_CUR
+        lda a:PCB_POOL+P_DP,x
+        sta K_P3                ; task DP page (bank 0)
+        ldy #0
+es_fd:  lda K_P3
+        clc
+        adc #FDTBL
+        sta K_TMP
+        tya
+        asl a
+        clc
+        adc K_TMP
+        sta K_TMP
+        phy
+        ldy #0
+        lda (K_TMP),y
+        ply
+        cmp #$00FF
+        beq es_next
+        and #$00FF
+        tax
+        jsr oft_ref_dec
+es_next:iny
+        cpy #16
+        bne es_fd
+        rts
+
+; bm_set/bm_clear: A = block number (1 KB region block), MEMBIT bitmap
+bm_set:
+        pha
+        and #$FFF8
+        ; bit = blk; byte = MEMBIT + blk/8; mask = 1<<(blk%8)
+        pla
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax                     ; blk/8
+        pla
+        and #$0007
+        tay
+        lda bitmask,y
+        and #$00FF              ; byte table: kill hi byte if M=0 (ledger D11)
+        ora a:MEMBIT,x
+        sta a:MEMBIT,x
+        rts
+bm_clear:
+        pha
+        and #$FFF8
+        pla
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax
+        pla
+        and #$0007
+        tay
+        lda bitmask,y
+        eor #$FFFF
+        and #$00FF
+        and a:MEMBIT,x
+        sta a:MEMBIT,x
+        rts
+bitmask: .byte $01,$02,$04,$08,$10,$20,$40,$80
+
+; find_by_pid: K_P1 = pid -> X = slot offset, C=1 if none
+find_by_pid:
+        lda #0
+        sta K_SLOT
+fbp_l:  jsr slot_off
+        lda a:PCB_POOL+P_PID,x
+        cmp K_P1
+        beq fbp_found
+        inc K_SLOT
+        lda K_SLOT
+        cmp #32
+        bne fbp_l
+        sec
+        rts
+fbp_found:
+        clc
+        rts
+
+; slot_off_x: X = slot offset from slot number in X (clobbers K_SLOT)
+slot_off_x:
+        stx K_SLOT
+        jsr slot_off
+        rts
+
+; oft_ref_dec: X = OFT index (0..63); refcount--, free bitmap bit at 0
+oft_ref_dec:
+        stx K_TMP2
+        txa
+        asl a
+        asl a                   ; *4
+        sta K_TMP
+        txa
+        asl a                   ; *8
+        clc
+        adc K_TMP               ; *12 = byte offset
+        tax
+        sep #$20
+        dec a:OFT_POOL+O_REF,x
+        rep #$30
+        bne ord_done
+        lda K_TMP2
+        lsr a
+        lsr a
+        lsr a
+        tax                     ; byte within K_BM_OFT
+        lda K_TMP2
+        and #$0007
+        tay
+        lda bitmask,y
+        eor #$FFFF
+        and #$00FF
+        and a:KDP+K_BM_OFT,x
+        sta a:KDP+K_BM_OFT,x
+ord_done:
+        rts
+
+k_wait:                         ; sig 2: A = pid (0 = any); block until dead child
+        sta K_P0
+kw_retry:
+        jsr child_scan          ; X = dead child slot offset, C=1 none
+        bcc kw_reap
+        jsr child_exists
+        bcc kw_echild
+        ldx K_CUR
+        lda K_P0
+        sta a:PCB_POOL+P_WCHAN,x
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        rep #$30
+        lda #kw_retry
+        sta K_TMP3
+        jmp k_block_at
+kw_reap:lda a:PCB_POOL+P_PID,x
+        sta 6,s                 ; A = reaped pid
+        lda a:PCB_POOL+P_EXIT,x
+        sta 4,s                 ; Y = exit status
+        jsr child_free
+        clc
+        rts
+kw_echild:
         lda #ECHILD
         sec
         rts
 
-; stubs until the fs/IPC phases land
-k_new:    lda #ENOSYS
-          sec
-          rts
-k_sleep:  lda #ENOSYS
-          sec
-          rts
-k_rfork:  lda #ENOSYS
-          sec
-          rts
-k_rendz:  lda #ENOSYS
-          sec
-          rts
-k_note:   lda #ENOSYS
-          sec
-          rts
-k_sbrk:   lda #ENOSYS
-          sec
-          rts
-k_shrink: lda #ENOSYS
-          sec
-          rts
+; child_scan: K_P0 = pid (0=any) -> X = slot offset of DEAD child, C=1 none
+child_scan:
+        lda #0
+        sta K_SLOT
+cs_l:   jsr slot_off
+        sep #$20
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_DEAD
+        rep #$30
+        bne cs_next
+        ldx K_CUR
+        lda a:PCB_POOL+P_PPID,x
+        sta K_TMP
+        jsr slot_off
+        lda a:PCB_POOL+P_PID,x
+        cmp K_TMP               ; child ppid == our pid?
+        bne cs_next
+        lda K_P0
+        beq cs_found
+        ldx K_SLOT
+        jsr slot_off
+        lda a:PCB_POOL+P_PID,x
+        cmp K_P0
+        beq cs_found
+cs_next:inc K_SLOT
+        lda K_SLOT
+        cmp #32
+        bne cs_l
+        sec
+        rts
+cs_found:clc
+        rts
 
-k_meminfo:                      ; sig 44: X = buffer (DBR-relative)
+; child_exists: C=0 if any live child of K_CUR
+child_exists:
+        lda #0
+        sta K_SLOT
+ce_l:   jsr slot_off
+        lda a:PCB_POOL+P_STATE,x
+        beq ce_next
+        ldx K_CUR
+        lda a:PCB_POOL+P_PPID,x
+        sta K_TMP
+        jsr slot_off
+        lda a:PCB_POOL+P_PID,x
+        cmp K_TMP
+        bne ce_next
+        clc
+        rts
+ce_next:inc K_SLOT
+        lda K_SLOT
+        cmp #32
+        bne ce_l
+        sec
+        rts
+
+; child_free: X = slot offset: free slot bitmap, DP bitmap
+child_free:
+        lda a:PCB_POOL+P_DP,x
+        sec
+        sbc #DP_POOL
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; /256 = DP page index
+        pha
+        and #$0007
+        tay
+        pla
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax
+        pla
+        and #$0007
+        tay
+        lda bitmask,y
+        eor #$FFFF
+        and #$00FF
+        and a:KDP+K_BM_DP,x
+        sta a:KDP+K_BM_DP,x
+        txa
+        pha
+        lda K_SLOT
+        and #$0007
+        tay
+        lda bitmask,y
+        eor #$FFFF
+        and #$00FF
+        pla
+        tax
+        and a:KDP+K_BM_SLOT,x
+        sta a:KDP+K_BM_SLOT,x
+        lda #S_NEW
+        sep #$20
+        sta a:PCB_POOL+P_STATE,x
+        rep #$30
+        rts
+
+k_sleep:                        ; sig 8: A = ticks (0 = yield)
+        bne brfix0_0
+        jmp k_yield
+brfix0_0:
+        clc
+        adc K_TICKS
+        sta K_P0                ; wake tick (u16)
+        ldx K_CUR
+        lda K_P0
+        sta a:PCB_POOL+P_WDELTA,x
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        lda #WCHAN_SLEEP
+        sta a:PCB_POOL+P_WCHAN,x
+        sta a:PCB_POOL+P_WCHAN+1,x
+        rep #$30
+        jsr sq_insert
+        lda #ks_resume
+        sta K_TMP3
+        jmp k_block_at
+ks_resume:                       ; woken (full sleep or early note): A = 0 remaining
+        tsc
+        sec
+        sbc #11
+        tcs                     ; COP frame back on stack top
+        lda #0
+        sta 6,s                 ; frame A = 0
+        clc
+        jmp switch_out          ; K_CUR = self: re-pops frame, RTI to user
+
+; sq_insert: current slot (K_CUR) into the sleep list, sorted by P_WDELTA
+sq_insert:
+        ldx K_CUR
+        lda a:PCB_POOL+P_WDELTA,x
+        sta K_P0
+        lda K_SLEEP_HEAD
+        cmp #$FFFF
+        bne sq_w
+        stx K_SLEEP_HEAD
+        lda #$FFFF
+        sta a:PCB_POOL+P_RLINK,x
+        rts
+sq_w:   lda #$FFFF
+        sta K_TMP               ; prev = none
+        lda K_SLEEP_HEAD
+        sta K_TMP2              ; cur
+sq_l:   ldx K_TMP2
+        lda a:PCB_POOL+P_WDELTA,x
+        cmp K_P0
+        bcc sq_adv
+        ldx K_CUR
+        lda K_TMP2
+        sta a:PCB_POOL+P_RLINK,x    ; new->link = cur
+        lda K_TMP
+        cmp #$FFFF
+        bne sq_p2
+        lda K_CUR
+        sta K_SLEEP_HEAD            ; new head
+        rts
+sq_p2:  ldy K_TMP
+        lda K_CUR
+        sta a:PCB_POOL+P_RLINK,y    ; prev->link = new
+        rts
+sq_adv: lda K_TMP2
+        sta K_TMP
+        ldx K_TMP2
+        lda a:PCB_POOL+P_RLINK,x
+        cmp #$FFFF
+        beq sq_app
+        sta K_TMP2
+        bra sq_l
+sq_app: ldx K_CUR
+        lda #$FFFF
+        sta a:PCB_POOL+P_RLINK,x
+        ldy K_TMP
+        txa
+        sta a:PCB_POOL+P_RLINK,y
+        rts
+
+; ---- slot / DP allocators ----
+; slot_alloc: -> K_SLOT = slot, X = slot offset, C=1 if none
+slot_alloc:
+        lda #0
+sa_l:   jsr bm_test_slot
+        bcs sa_next
+        sta K_SLOT
+        jsr bm_set_slot
+        jsr slot_off
+        clc
+        rts
+sa_next:inc a
+        cmp #32
+        bne sa_l
+        sec
+        rts
+bm_test_slot:                   ; A = slot -> C=1 if used; preserves A
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax
+        pla
+        pha
+        and #$07
+        tay
+        lda bitmask,y
+        and #$00FF              ; bitmask is a byte table; kill hi byte (M may be 0, ledger D11)
+        and a:KDP+K_BM_SLOT,x   ; Z = (bit clear)
+        beq bts_free            ; branch on Z before pla clobbers flags
+        pla
+        sec                     ; bit set = used
+        rts
+bts_free:
+        pla
+        clc
+        rts
+bm_set_slot:
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax
+        pla
+        and #$07
+        tay
+        lda bitmask,y
+        and #$00FF              ; byte table: keep lo byte only (ledger D11/D13)
+        ora a:KDP+K_BM_SLOT,x   ; 16-bit RMW preserves the neighbouring bitmap byte
+        sta a:KDP+K_BM_SLOT,x
+        rts
+; dp_alloc: -> K_P3 = DP page address, C=1 none
+dp_alloc:
+        lda #0
+        sta K_TMP               ; candidate (16-bit cell, stack-free: ledger D12/13)
+da_l:   lda K_TMP
+        cmp #32
+        bcs da_full
+        lsr a
+        lsr a
+        lsr a
+        tax                     ; bitmap byte
+        lda K_TMP
+        and #$07
+        tay                     ; bit
+        lda bitmask,y
+        and #$00FF              ; byte table: kill hi byte if M=0 (ledger D11)
+        and a:KDP+K_BM_DP,x
+        bne da_busy             ; bit set = in use
+        lda K_TMP
+        lsr a
+        lsr a
+        lsr a
+        tax
+        lda K_TMP
+        and #$07
+        tay
+        lda bitmask,y
+        and #$00FF              ; byte table: keep lo byte only (ledger D11/D13)
+        ora a:KDP+K_BM_DP,x
+        sta a:KDP+K_BM_DP,x
+        lda K_TMP
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; *256
+        clc
+        adc #DP_POOL
+        sta K_P3
+        clc
+        rts
+da_busy:
+        inc K_TMP
+        bra da_l
+da_full:
+        sec
+        rts
+
+; region_alloc64: allocate one 64 KB region (64 consecutive 1 KB blocks,
+; 64 KB-aligned). -> K_P5 = base address (24-bit: K_P7 bank, K_P6 off), C=1
+region_alloc64:                 ; -> K_P4 = base block, K_P7 = bank, C=1 if none
+        lda #64                 ; first candidate block
+        sta K_TMP
+ra_l:   lda K_TMP
+        cmp #1008
+        bcs ra_full
+        lda #0
+        sta K_TMP2              ; i
+ra_c:   lda K_TMP
+        clc
+        adc K_TMP2
+        jsr bm_test
+        bcs ra_next             ; used
+        inc K_TMP2
+        lda K_TMP2
+        cmp #64
+        bne ra_c
+        ; found: mark [K_TMP, K_TMP+64)
+        lda #0
+        sta K_TMP2
+ra_m:   lda K_TMP
+        clc
+        adc K_TMP2
+        jsr bm_set
+        inc K_TMP2
+        lda K_TMP2
+        cmp #64
+        bne ra_m
+        lda K_TMP
+        sta K_P4                ; base block
+        ; base addr = block << 10; bank = block >> 6
+        asl a
+        asl a
+        sta K_P6
+        lda K_P4
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        sta K_P7
+        clc
+        rts
+ra_next:
+        lda K_TMP
+        clc
+        adc #64
+        sta K_TMP
+        bra ra_l
+ra_full:
+        sec
+        rts
+; bm_test/bm_set on MEMBIT: A = block -> C=1 if used
+bm_test:
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax
+        pla
+        and #$07
+        tay
+        lda bitmask,y
+        and a:MEMBIT,x
+        beq bt_free
+        sec
+        rts
+bt_free:clc
+        rts
+
+; blk2addr: A = 1 KB block number -> K_P1 = bank, K_P2 = 16-bit offset
+blk2addr:
+        pha
+        asl a
+        asl a                   ; block << 10, low 16 bits
+        sta K_P2
+        pla
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; block >> 6 = bank
+        sta K_P1
+        rts
+
+; copy24: K_P0 = count (0 = 65536), K_P1 = src bank, K_P2 = src off,
+;          K_P3 = dst bank, K_P4 = dst off. Clobbers A/X/Y, K_TMP/K_TMP2.
+copy24:
+        rep #$30                ; 16-bit A/X; X = byte counter (0 = 65536, do-while)
+        lda K_P0
+        tax
+        sep #$20                ; 8-bit A: exact byte copy, explicit pointer bytes (ledger D11)
+        lda K_P2
+        sta K_PTR
+        lda K_P2+1
+        sta K_PTR+1
+        lda K_P1
+        sta K_PTR+2
+        lda K_P4
+        sta K_PTR2
+        lda K_P4+1
+        sta K_PTR2+1
+        lda K_P3
+        sta K_PTR2+2
+        ldy #0
+c24_l:  lda [K_PTR]
+        sta [K_PTR2]
+        inc K_PTR
+        bne c24_a
+        inc K_PTR+1
+        bne c24_a
+        inc K_PTR+2
+c24_a:  inc K_PTR2
+        bne c24_b
+        inc K_PTR2+1
+        bne c24_b
+        inc K_PTR2+2
+c24_b:  dex
+        bne c24_l
+c24_d:  rep #$30
+        rts
+
+; ================= PROC_RFORK (sig 10) =================
+RFMEM=$0001
+RFCFDG=$0002
+RFNOWAIT=$0004
+k_rfork:                        ; Y = flags; parent A = child pid, child A = 0
+        tya
+        and #$FFF8
+        beq brfix0_1
+        jmp rf_inval
+brfix0_1:
+        sty K_L0                ; flags
+        jsr slot_alloc
+        bcc brfix0_2
+        jmp rf_again
+brfix0_2:
+        jsr dp_alloc
+        bcc brfix0_3
+        jmp rf_again
+brfix0_3:
+        lda K_SLOT
+        sta K_TMP4              ; child slot
+        jsr slot_off
+        stx K_TMP5              ; child offset
+        ; ppid / pid
+        lda K_L0
+        and #RFNOWAIT
+        bne rf_wn0
+        ldx K_CUR
+        lda a:PCB_POOL+P_PID,x
+        bra rf_pp
+rf_wn0: lda #0
+rf_pp:  ldy K_TMP5
+        sta a:PCB_POOL+P_PPID,y
+        lda K_NEXT_PID
+        sta a:PCB_POOL+P_PID,y
+        inc K_NEXT_PID
+        bne rf_ni
+        inc K_NEXT_PID+1
+rf_ni:  ; cwd + dp
+        ldx K_CUR
+        lda a:PCB_POOL+P_CWD,x
+        ldy K_TMP5
+        sta a:PCB_POOL+P_CWD,y
+        lda K_P3
+        sta a:PCB_POOL+P_DP,y
+        ; memory + banks
+        lda K_L0
+        and #RFMEM
+        bne rf_share
+        jsr region_alloc64      ; K_P4 = base block, K_P7 = bank
+        bcc brfix0_4
+        jmp rf_again
+brfix0_4:
+        lda K_P4
+        ldy K_TMP5
+        sta a:PCB_POOL+P_RBASE,y
+        lda #64
+        sta a:PCB_POOL+P_RLEN,y
+        sep #$20
+        lda K_P7
+        sta a:PCB_POOL+P_DBR,y
+        sta a:PCB_POOL+P_PBR,y
+        rep #$30
+        ; copy parent region content into child region
+        ldx K_CUR
+        lda a:PCB_POOL+P_RBASE,x
+        jsr blk2addr            ; K_P1 = src bank, K_P2 = src off
+        lda K_P1
+        sta K_L1
+        lda K_P2
+        sta K_L2
+        lda K_P4                ; child base block
+        jsr blk2addr
+        lda K_P1
+        sta K_P3                ; dst bank
+        lda K_P2
+        sta K_P4                ; dst off
+        lda K_L1
+        sta K_P1                ; src bank
+        lda K_L2
+        sta K_P2                ; src off
+        ldx K_CUR
+        lda a:PCB_POOL+P_RLEN,x
+        jsr cnt_sh10
+        sta K_P0                ; count (0 = 65536)
+        jsr copy24
+        bra rf_dpcopy
+rf_share:
+        ldx K_CUR
+        lda a:PCB_POOL+P_RBASE,x
+        ldy K_TMP5
+        sta a:PCB_POOL+P_RBASE,y
+        lda a:PCB_POOL+P_RLEN,x
+        sta a:PCB_POOL+P_RLEN,y
+        sep #$20
+        lda a:PCB_POOL+P_DBR,x
+        ldy K_TMP5
+        sta a:PCB_POOL+P_DBR,y
+        lda a:PCB_POOL+P_PBR,x
+        sta a:PCB_POOL+P_PBR,y
+        rep #$30
+rf_dpcopy:
+        ; copy DP page: parent DP -> child DP (K_P3), 256 B, bank 0
+        ldx K_CUR
+        lda a:PCB_POOL+P_DP,x
+        sta K_P2                ; src off
+        lda #0
+        sta K_P1                ; src bank
+        lda K_P3
+        sta K_P4                ; dst off
+        sta K_P3
+        lda #0
+        sta K_P3
+        lda #256
+        sta K_P0
+        jsr copy24
+        ; fd refcounts: child cells were copied; refcount each open OFT entry
+        ldx K_CUR
+        lda a:PCB_POOL+P_DP,x
+        sta K_TMP
+        ldy #0
+rf_fdl: cpy #16
+        bcs rf_fdone
+        lda K_TMP
+        clc
+        adc #FDTBL
+        sta K_TMP2
+        tya
+        asl a
+        clc
+        adc K_TMP2
+        sta K_TMP2
+        phy
+        ldy #0
+        lda (K_TMP2),y
+        ply
+        cmp #$00FF
+        beq rf_fn
+        and #$00FF
+        tax
+        jsr oft_ref_inc
+rf_fn:  iny
+        bra rf_fdl
+rf_fdone:
+        lda K_L0
+        and #RFCFDG
+        beq rf_stk
+        ; RFCFDG: zero child fd cells (refcounts were taken above; drop them)
+        ldy K_TMP5
+        lda a:PCB_POOL+P_DP,y
+        sta K_TMP
+        ldy #0
+rf_fz:  cpy #16
+        bcs rf_stk
+        tya
+        asl a
+        clc
+        adc #FDTBL
+        clc
+        adc K_TMP
+        sta K_TMP2
+        phy
+        ldy #0
+        lda (K_TMP2),y
+        cmp #$00FF
+        beq rf_fz2
+        and #$00FF
+        tax
+        jsr oft_ref_dec
+rf_fz2: phy
+        ldy #0
+        lda #$00FF
+        sta (K_TMP2),y
+        ply
+        iny
+        bra rf_fz
+rf_stk:  ; copy stack frame: [S .. parent_top) -> child slice; patch A=0,Y=0
+        ; parent top = STK_POOL + curslot*$200 + $200
+        ldx K_CUR
+        lda a:PCB_POOL+P_SP,x
+        sta K_P4                ; parent saved sp (frame base)
+        ; count = top - S  (S at handler entry includes jsr ret; copy from S)
+        tsc
+        sta K_P5
+        lda #STK_POOL+$200
+        sec
+        sbc K_P5
+        ; add curslot*$200
+        ldx K_CUR
+        ; curslot = K_CUR / 48 ... easier: K_CUR is offset; slot = offset/$30
+        lda K_CUR
+        ; offset / $30: use loop
+        ldx #0
+rf_cs:  cmp #48
+        bcc rf_cs_d
+        sec
+        sbc #48
+        inx
+        bra rf_cs
+rf_cs_d:txa
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; slot * $200
+        clc
+        adc #STK_POOL+$200
+        sec
+        sbc K_P5
+        sta K_P0                ; count
+        ; src = S (bank 0, off K_P5), dst = child_top - count
+        lda #0
+        sta K_P1                ; src bank
+        lda K_P5
+        sta K_P2                ; src off
+        lda K_TMP4
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; child slot * $200
+        clc
+        adc #STK_POOL+$200
+        sec
+        sbc K_P0
+        sta K_P4                ; dst off
+        sta K_TMP2              ; child sp
+        lda #0
+        sta K_P3                ; dst bank
+        jsr copy24
+        ; patch child frame: A (sp+6) = 0, Y (sp+4) = 0
+        lda K_TMP2
+        sta K_TMP
+        ldy #6
+        lda #0
+        sta (K_TMP),y
+        ldy #4
+        sta (K_TMP),y
+        ; PCB sp
+        ldy K_TMP5
+        lda K_TMP2
+        sta a:PCB_POOL+P_SP,y
+        sep #$20
+        lda #S_READY
+        sta a:PCB_POOL+P_STATE,y
+        rep #$30
+        lda #QUANTUM_TICKS
+        sta a:PCB_POOL+P_QUAN,y
+        inc K_SLOTS
+        ldx K_TMP5
+        jsr rq_link_tail
+        lda K_NEXT_PID
+        sec
+        sbc #1                  ; child pid (we incremented after storing)
+        sta 6,s                 ; parent A = child pid
+        clc
+        rts
+rf_inval:
+        lda #EINVAL
+        sec
+        rts
+rf_again:
+        lda #EAGAIN
+        sec
+        rts
+
+; cnt_sh10: A = blocks -> A = blocks << 10 (low 16 bits)
+cnt_sh10:
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        rts
+
+; oft_ref_inc: X = OFT index
+oft_ref_inc:
+        stx K_TMP2
+        txa
+        asl a
+        asl a
+        sta K_TMP
+        txa
+        asl a
+        clc
+        adc K_TMP               ; *12
+        tax
+        sep #$20
+        inc a:OFT_POOL+O_REF,x
+        rep #$30
+        rts
+
+; ================= PROC_NEW (sig 0) + o65 loader (canvas 10b/19) =================
+; A = name (DBR-off, 8-char), X = argv, Y = argc -> A = pid
+k_new:
+        sta K_P0
+        stx K_L8                ; argv
+        sty K_L9                ; argc
+        jsr build_bin_path
+        bcs kn_err
+        jsr fs_lookup_path      ; K_P3 = ino, C=1
+        bcs kn_enoent
+        jsr load_image
+        bcs kn_err
+        lda K_P8
+        sta 6,s                 ; A = pid
+        clc
+        rts
+kn_enoent:
+        lda #ENOENT
+        sec
+        rts
+kn_err: lda K_P9
+        sec
+        rts
+
+; build_bin_path: name at (K_P0),y -> PATHBUF = "/bin/<name>.x65"
+build_bin_path:
+        lda #PATHBUF
+        sta K_TMP
+        ldx #0
+bb_p:   lda path_pre,x
+        beq bb_n
+        ldy #0
+        sta (K_TMP),y
+        inc K_TMP
+        bne bb_p2
+        inc K_TMP+1
+bb_p2:  inx
+        bra bb_p
+bb_n:   ldy #0
+bb_c:   cpy #8
+        bcs bb_x
+        lda (K_P0),y
+        cmp #' '
+        beq bb_x
+        ldy #0
+        sta (K_TMP),y
+        inc K_TMP
+        bne bb_c2
+        inc K_TMP+1
+bb_c2:  iny
+        bra bb_c
+bb_x:   ldx #0
+bb_s:   lda path_suf,x
+        beq bb_z
+        ldy #0
+        sta (K_TMP),y
+        inc K_TMP
+        bne bb_s2
+        inc K_TMP+1
+bb_s2:  inx
+        bra bb_s
+bb_z:   ldy #0
+        lda #0
+        sta (K_TMP),y
+        clc
+        rts
+path_pre: .byte "/bin/",0
+path_suf: .byte ".x65",0
+
+; load_image: K_P3 = ino -> K_L9 = pid, C=1 (K_P9 = errno)
+load_image:
+        lda K_P3
+        sta K_L8                ; ino (fs_read clobbers K_L0, ledger D12)
+        ; read 32-byte header into STAGE
+        lda #0
+        sta K_P4
+        lda #32
+        sta K_P5
+        lda #0
+        sta K_P6
+        lda #STAGE
+        sta K_P7
+        jsr fs_read             ; returns bytes read in K_L2 (no carry signaling)
+brfix0_5:
+        sep #$20                ; header fields are bytes (ledger D11)
+        ; validate magic $01,$00,"o65"
+        lda a:STAGE
+        cmp #$01
+        beq brfix0_6
+        jmp li_enoexec
+brfix0_6:
+        lda a:STAGE+1
+        beq brfix0_7
+        jmp li_enoexec
+brfix0_7:
+        lda a:STAGE+2
+        cmp #$6F
+        beq brfix0_8
+        jmp li_enoexec
+brfix0_8:
+        lda a:STAGE+3
+        cmp #$36
+        beq brfix0_9
+        jmp li_enoexec
+brfix0_9:
+        lda a:STAGE+4
+        cmp #$35
+        beq brfix0_10
+        jmp li_enoexec
+brfix0_10:
+        ; mode word: require CPU65816(15), simple(11), bsszero(9); reject obj(12), bit13
+        lda a:STAGE+7
+        tay
+        and #$10
+        beq brfix0_11
+        jmp li_enoexec
+brfix0_11:
+        tya
+        and #$08
+        bne brfix0_12
+        jmp li_enoexec
+brfix0_12:
+        tya
+        and #$02
+        bne brfix0_13
+        jmp li_enoexec
+brfix0_13:
+        tya
+        and #$80
+        bne brfix0_14
+        jmp li_enoexec
+brfix0_14:
+        tya
+        and #$20
+        beq brfix0_15
+        jmp li_enoexec
+brfix0_15:
+        lda a:STAGE+6
+        and #$F0
+        beq bf0_0          ; CPU2 subtype must be native (0000)
+        jmp li_enoexec
+bf0_0:
+        rep #$30
+        ; tlen -> K_L1 (16-bit load/store: K_L cells are 2 B apart, ledger D13)
+        lda a:STAGE+$0A
+        sta K_L1
+        sep #$20
+        ; TLV at STAGE+26: type 1 = OS header (heap u16, entry u16)
+        lda #0
+        sta K_L2
+        sta K_L3
+        ldy #26
+li_tlv: lda a:STAGE,y
+        beq li_tlv_done
+        tax
+        iny
+        lda a:STAGE,y
+        cmp #1
+        bne li_tlv_skip
+        iny
+        lda a:STAGE,y
+        sta K_L2
+        iny
+        iny
+        lda a:STAGE,y
+        sta K_L3
+        iny
+        iny                     ; land on the $00 terminator like the beq path
+        bra li_tlv_done
+li_tlv_skip:
+        txa
+        clc
+        clc
+        adc K_TMP2
+        tay
+        bra li_tlv
+li_tlv_done:
+        rep #$30
+        ; text segment file offset = TLV terminator position + 1 (header is 26 B)
+        ; K_TMP5: K_TMP2 is clobbered by slot_off inside slot_alloc
+        tya
+        clc
+        adc #1
+        sta K_TMP5
+        ; allocate slot / dp / region
+        jsr slot_alloc
+        bcc brfix0_16
+        jmp li_eagain
+brfix0_16:
+        lda K_SLOT
+        sta K_TMP3              ; slot number (K_L* clobbered by fs_read, ledger D12)
+        jsr dp_alloc
+        bcc brfix0_17
+        jmp li_eagain
+brfix0_17:
+        lda K_P3
+        sta K_TMP4              ; dp page
+        jsr region_alloc64
+        bcc brfix0_18
+        jmp li_enomem
+brfix0_18:
+        lda K_P4
+        sta K_P9                ; base block
+        lda K_P7
+        sta K_P8                ; bank
+        ; read the text segment (not the o65 header/TLV) into region base
+        lda K_L8
+        sta K_P3
+        lda a:STAGE+$0A
+        sta K_P5                ; len = tlen (u16)
+        lda K_TMP5
+        sta K_P4                ; off lo = text segment file offset
+        lda K_P8
+        sta K_P6                ; dst bank
+        lda #0
+        sta K_P7                ; dst off = 0 (u16)
+        sep #$20
+        stz K_P4+1              ; off hi = 0 (8-bit store: 16-bit sta would hit K_P5 lo)
+        rep #$30
+        lda K_L8
+        sta K_P3
+        jsr fs_read             ; no carry signaling
+brfix0_19:
+        ; zero heap tail [tlen, tlen+heap) from ZEROBUF; re-read tlen/heap from
+        ; STAGE because fs_read clobbered K_L1/K_L2 (ledger D12)
+        lda a:STAGE+$0A
+        sta K_L6                ; cur off in region = tlen
+        lda a:STAGE+27
+        cmp #1
+        bne li_zh0
+        lda a:STAGE+28
+        bra li_zh1
+li_zh0: lda #0
+li_zh1: sta K_L7                ; remaining = heap
+li_zl:  lda K_L7
+        beq li_pcbfill
+        lda #512
+        cmp K_L7
+        bcs li_zn
+        lda K_L7
+li_zn:  sta K_P0                ; count n
+        lda #0
+        sta K_P1                ; src bank
+        lda #ZEROBUF
+        sta K_P2                ; src off
+        lda K_P8
+        sta K_P3                ; dst bank
+        lda K_L6
+        sta K_P4                ; dst off
+        jsr copy24
+        lda K_P0
+        clc
+        adc K_L6
+        sta K_L6
+        lda K_L7
+        sec
+        sbc K_P0
+        sta K_L7
+        bra li_zl
+li_pcbfill:
+        ; --- PCB ---
+        lda K_TMP3
+        sta K_SLOT
+        lda K_TMP4
+        sta K_L6                ; dp page
+        lda K_P9
+        sta K_L4                ; base block
+        lda K_P8
+        sta K_L5                ; bank
+        jsr slot_off
+        stx K_TMP5
+        lda K_NEXT_PID
+        sta a:PCB_POOL+P_PID,x
+        sta K_P8                ; pid out
+        inc K_NEXT_PID
+        bne li_ni
+        inc K_NEXT_PID+1
+li_ni:  ldx K_CUR
+        lda a:PCB_POOL+P_PID,x
+        ldy K_TMP5
+        sta a:PCB_POOL+P_PPID,y
+        ldx K_CUR
+        lda a:PCB_POOL+P_CWD,x
+        ldy K_TMP5
+        sta a:PCB_POOL+P_CWD,y
+        lda K_L4
+        ldy K_TMP5
+        sta a:PCB_POOL+P_RBASE,y
+        lda #64
+        sta a:PCB_POOL+P_RLEN,y
+        lda K_L6
+        sta a:PCB_POOL+P_DP,y
+        sep #$20
+        lda K_L5
+        sta a:PCB_POOL+P_DBR,y
+        sta a:PCB_POOL+P_PBR,y
+        lda #S_READY
+        sta a:PCB_POOL+P_STATE,y
+        rep #$30
+        lda #QUANTUM_TICKS
+        sta a:PCB_POOL+P_QUAN,y
+        inc K_SLOTS
+        ; --- DP page: zero, then identity + fd table ---
+        lda K_L6
+        sta K_TMP
+        sep #$30                ; 8-bit A and index: iny wraps at 256 (ledger D11)
+        ldy #0
+        lda #0
+li_dpz: sta (K_TMP),y
+        iny
+        bne li_dpz
+        rep #$30
+        ; fd cells (u16, $00FF = closed) at DP+$40..$5F
+        ldy #0
+li_fd:  tya
+        asl a
+        clc
+        adc K_L6
+        clc
+        adc #FDTBL
+        sta K_TMP2
+        phy
+        ldy #0
+        lda #$00FF
+        sta (K_TMP2),y
+        ply
+        iny
+        cpy #16
+        bne li_fd
+        ; fd 0/1/2 = con (OFT index 0)
+        lda K_L6
+        clc
+        adc #FDTBL
+        sta K_TMP
+        ldy #0
+        lda #0
+        sta (K_TMP),y
+        ldy #2
+        sta (K_TMP),y
+        ldy #4
+        sta (K_TMP),y
+        ; con OFT refcount += 3 (memory counter: oft_ref_inc clobbers X)
+        lda #3
+        sta K_P0
+li_cr:  lda #0
+        tax
+        jsr oft_ref_inc
+        dec K_P0
+        bne li_cr
+        ; pid/ppid/argc/argv cells (canvas 17)
+        lda K_L6
+        clc
+        adc #$0C
+        sta K_TMP
+        ldy #0
+        lda K_P8
+        sep #$20
+        sta (K_TMP),y           ; DP+$0C = pid lo
+        ldx K_CUR
+        lda a:PCB_POOL+P_PID,x
+        lda K_L6
+        clc
+        adc #$0D
+        sta K_TMP
+        sta (K_TMP),y           ; DP+$0D = ppid lo
+        lda K_L6
+        clc
+        adc #$10
+        sta K_TMP
+        lda K_L9
+        sta (K_TMP),y           ; DP+$10 = argc
+        rep #$30
+        lda K_L6
+        clc
+        adc #$12
+        sta K_TMP
+        lda K_L8
+        ldy #0
+        sta (K_TMP),y           ; DP+$12 = argv
+        ; --- start frame: entry PC, bank, X=argv, Y=argc, A=0 ---
+        ; K_L7 is the heap-zero counter here; the slot lives in K_TMP3 (brfix0_16).
+        ; K_L3 (entry) was clobbered by fs_read (ledger D12): reload from STAGE
+        ; (TLV type-1 payload: heap u16 at +28, entry u16 at +30)
+        lda a:STAGE+30
+        sta K_L3
+        lda a:STAGE+31
+        sta K_L3+1
+        lda K_TMP3
+        sta K_SLOT
+        lda K_L5
+        sta K_TMP3
+        lda K_L3
+        jsr frame_build         ; preserves K_SLOT/K_TMP3 (writes K_TMP only)
+        jsr slot_off
+        lda a:PCB_POOL+P_SP,x
+        sta K_TMP
+        ldy #2
+        lda K_L8
+        sta (K_TMP),y           ; frame X = argv
+        ldy #4
+        lda K_L9
+        sta (K_TMP),y           ; frame Y = argc
+        jsr rq_link_tail
+        clc
+        rts
+li_enoexec:
+        lda #ENOEXEC
+        sta K_P9
+        sec
+        rts
+li_eagain:
+        lda #EAGAIN
+        sta K_P9
+        sec
+        rts
+li_enomem:
+        lda #ENOMEM
+        sta K_P9
+        sec
+        rts
+li_eio: lda #EIO
+        sta K_P9
+        sec
+        rts
+
+; ================= IPC (canvas 10/10d) =================
+k_rendz:                        ; sig 20: A = tag, X = value
+        sta K_P0
+        stx K_P1
+        lda K_RENDZ_HEAD
+        cmp #$FFFF
+        beq kr_block
+        sta K_TMP               ; prev
+        tax                     ; cur
+kr_l:   lda a:PCB_POOL+P_WCHAN,x
+        and #$7FFF
+        cmp K_P0
+        beq kr_found
+        lda a:PCB_POOL+P_RLINK,x
+        cmp #$FFFF
+        beq kr_block
+        sta K_TMP
+        tax
+        bra kr_l
+kr_found:
+        lda K_TMP
+        cmp #$FFFF
+        bne kr_unp
+        lda a:PCB_POOL+P_RLINK,x
+        sta K_RENDZ_HEAD
+        bra kr_go
+kr_unp: lda a:PCB_POOL+P_RLINK,x
+        ldy K_TMP
+        sta a:PCB_POOL+P_RLINK,y
+kr_go:  lda a:PCB_POOL+P_WARG,x
+        sta K_P2                ; peer value (what they sent)
+        lda a:PCB_POOL+P_PID,x
+        sta K_P3                ; peer pid
+        ; deliver my value/pid into the peer's PCB for its resume
+        stx K_TMP2
+        lda K_P1
+        sta a:PCB_POOL+P_WARG,x  ; peer P_WARG = my value
+        ldx K_CUR
+        lda a:PCB_POOL+P_PID,x
+        ldx K_TMP2
+        sta a:PCB_POOL+P_WDELTA,x ; peer P_WDELTA = my pid
+        jsr wake_slot
+        lda K_P2
+        sta 6,s                 ; A = peer value
+        lda K_P3
+        sta 4,s                 ; Y = peer pid
+        clc
+        rts
+kr_block:
+        ldx K_CUR
+        lda K_P0
+        ora #$8000
+        sta a:PCB_POOL+P_WCHAN,x
+        lda K_P1
+        sta a:PCB_POOL+P_WARG,x
+        lda K_RENDZ_HEAD
+        sta a:PCB_POOL+P_RLINK,x
+        stx K_RENDZ_HEAD
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        rep #$30
+        lda #kr_resume
+        sta K_TMP3
+        jmp k_block_at
+kr_resume:                       ; peer delivered value/pid in our PCB
+        tsc
+        sec
+        sbc #11
+        tcs
+        ldx K_CUR
+        lda a:PCB_POOL+P_WARG,x
+        sta 6,s                 ; A = peer value
+        lda a:PCB_POOL+P_WDELTA,x
+        sta 4,s                 ; Y = peer pid
+        clc
+        jmp switch_out
+
+k_note:                         ; sig 22: A = pid, X = note value
+        sta K_P1
+        stx K_P2
+        jsr find_by_pid
+        bcs kn_esrch
+        stx K_TMP2
+        lda a:PCB_POOL+P_DP,x
+        clc
+        adc #$0E
+        sta K_TMP
+        ldy #0
+        sep #$20
+        lda #1
+        sta (K_TMP),y           ; note-pending = 1
+        lda K_P2
+        sta K_TMP
+        lda a:PCB_POOL+P_DP,x
+        clc
+        adc #$14
+        sta K_TMP
+        lda K_P2
+        sta (K_TMP),y           ; note value
+        rep #$30
+        ldx K_TMP2
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_WAIT
+        bne kn_ok
+        stx K_TMP2
+        lda #0
+        sta K_P0
+        sta K_P1
+        ldx K_TMP2
+        jsr patch_frame
+        jsr wake_slot
+kn_ok:  clc
+        rts
+kn_esrch:
+        lda #ESRCH
+        sec
+        rts
+
+; ================= MEM (canvas 10d/10e) =================
+; ks_top: -> K_P3 = top lo, K_P4 = top hi (top = (rbase+rlen) << 10)
+ks_top:
+        ldx K_CUR
+        lda a:PCB_POOL+P_RBASE,x
+        clc
+        adc a:PCB_POOL+P_RLEN,x
+        pha
+        asl a
+        asl a
+        sta K_P3
+        pla
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        sta K_P4
+        rts
+
+k_sbrk:                         ; sig 40: A = bytes (0 = query); Y = old top
+        beq ks_query
+        clc
+        adc #1023
+        pha
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        sta K_P0                ; need blocks
+        ldx K_CUR
+        lda a:PCB_POOL+P_RBASE,x
+        clc
+        adc a:PCB_POOL+P_RLEN,x
+        sta K_P1
+        lda K_P0
+        sta K_P2
+ks_ck:  lda K_P1
+        jsr bm_test
+        bcs ks_nomem
+        inc K_P1
+        dec K_P2
+        bne ks_ck
+        ldx K_CUR
+        lda a:PCB_POOL+P_RBASE,x
+        clc
+        adc a:PCB_POOL+P_RLEN,x
+        sta K_P1
+        lda K_P0
+        sta K_P2
+ks_mk:  lda K_P1
+        jsr bm_set
+        inc K_P1
+        dec K_P2
+        bne ks_mk
+        ldx K_CUR
+        lda a:PCB_POOL+P_RLEN,x
+        clc
+        adc K_P0
+        sta a:PCB_POOL+P_RLEN,x
+ks_query:
+        jsr ks_top
+        lda K_P3
+        sta 4,s                 ; Y = old top lo
+        lda K_P3
+        sta $02                 ; DP T0 = top lo (canvas 17 transfer cells)
+        lda K_P4
+        sta $04                 ; DP T1 = top hi
+        clc
+        rts
+ks_nomem:
+        lda #ENOMEM
+        sec
+        rts
+
+k_shrink:                       ; sig 42: A = bytes to release
+        clc
+        adc #1023
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        sta K_P0                ; release blocks
+        ldx K_CUR
+        lda a:PCB_POOL+P_RLEN,x
+        cmp K_P0
+        bcs kh_ok
+        sta K_P0                ; clamp to rlen
+kh_ok:  beq kh_done
+        lda a:PCB_POOL+P_RBASE,x
+        clc
+        adc a:PCB_POOL+P_RLEN,x
+        sec
+        sbc #1
+        sta K_P1                ; last block
+kh_l:   lda K_P1
+        jsr bm_clear
+        dec K_P1
+        dec K_P0
+        bne kh_l
+        ldx K_CUR
+        lda a:PCB_POOL+P_RLEN,x
+        sec
+        sbc K_P0
+        sta K_P0
+        sta a:PCB_POOL+P_RLEN,x
+kh_done:clc
+        rts
+
+k_meminfo:                      ; sig 44: X = buffer (DBR-off)
         stx K_TMP
         ldy #0
         lda K_SLOTS
@@ -464,25 +2319,3130 @@ k_meminfo:                      ; sig 44: X = buffer (DBR-relative)
         sbc K_SLOTS
         sta (K_TMP),y
         iny
-        lda K_NEXT_PID
+        ; free 1 KB region blocks (count clear bits in MEMBIT, 0..1007)
+        lda #0
+        sta K_P0
+        lda #0
+        sta K_P1
+km_f:   lda K_P1
+        cmp #1008
+        bcs km_fd
+        lda K_P1
+        jsr bm_test
+        bcs km_fn
+        inc K_P0
+km_fn:  inc K_P1
+        bra km_f
+km_fd:  lda K_P0
         sta (K_TMP),y
         iny
-        lda K_NEXT_PID+1
+        lda K_NEXT_PID
         sta (K_TMP),y
         iny
         lda K_TICKS
         sta (K_TMP),y
         iny
-        lda K_TICKS+1
+        ldx K_CUR
+        lda a:PCB_POOL+P_RBASE,x
         sta (K_TMP),y
+        iny
+        lda a:PCB_POOL+P_RLEN,x
+        sta (K_TMP),y
+        iny
         clc
         rts
 
-; ================= demo tasks =================
+; ================= CH376 block driver + request queue (canvas 10f/10h) =====
+; SDQ entry (8 B at SDQ+idx*8): +0 lba lo, +1 lba hi, +2 dst lo, +3 dst hi,
+;   +4 op (0=read,1=write), +5 owner slot
+sd_init:                        ; boot-time polling init; C=1 = no card
+        sep #$20                ; 8-bit port accesses (M/X discipline, ledger D11)
+        lda #CMD_SET_USB_MODE
+        sta a:CH_CMD
+        lda #$06
+        sta a:CH_CMD
+        jsr sd_poll
+        rep #$30
+        cmp #USB_INT_SUCCESS
+        bne sd_fail
+        sep #$20
+        lda #CMD_DISK_CONNECT
+        sta a:CH_CMD
+        jsr sd_poll
+        rep #$30
+        cmp #USB_INT_SUCCESS
+        bne sd_fail
+        sep #$20
+        lda #CMD_DISK_MOUNT
+        sta a:CH_CMD
+        jsr sd_poll
+        rep #$30
+        cmp #USB_INT_SUCCESS
+        bne sd_fail
+        clc
+        rts
+sd_fail:
+        sec
+        rts
+sd_poll:                        ; poll CH_CMD until status != 0 (boot only)
+        sep #$20
+        lda a:CH_CMD
+        beq sd_poll
+        and #$00FF
+        rep #$30
+        rts
+
+; sd_start: start the request at queue head (index K_SDQ_HEAD)
+sd_start:
+        lda K_SDQ_HEAD
+        asl a
+        asl a
+        asl a                   ; *8
+        tax                     ; X = entry offset in SDQ
+        lda a:SDQ+4,x
+        beq ss_read
+        lda #CMD_DISK_WRITE
+        bra ss_cmd
+ss_read:lda #CMD_DISK_READ
+ss_cmd: sta a:CH_CMD
+        sep #$20
+        lda a:SDQ,x
+        sta a:CH_CMD
+        lda a:SDQ+1,x
+        sta a:CH_CMD
+        lda #0
+        sta a:CH_CMD
+        sta a:CH_CMD
+        rep #$30
+        lda #1
+        sta K_SDQ_BUSY
+        rts
+
+; cur_slot: A = slot number of K_CUR (offset / 48)
+cur_slot:
+        lda K_CUR
+        ldx #0
+cs_l2:  cmp #48
+        bcc cs_d2
+        sec
+        sbc #48
+        inx
+        bra cs_l2
+cs_d2:  txa
+        rts
+
+; sd_request: K_LBA (u32) / K_DST (u16 bank 0) / K_OP (0 rd, 1 wr).
+; Enqueues, starts if idle, then blocks the caller on WCHAN_SD.
+sd_request:
+        lda K_SDQ_TAIL
+        asl a
+        asl a
+        asl a
+        tax
+        lda K_LBA
+        sta a:SDQ,x
+        lda K_LBA+2
+        sta a:SDQ+1,x
+        lda K_DST
+        sta a:SDQ+2,x
+        lda K_OP
+        sta a:SDQ+4,x
+        jsr cur_slot
+        sta a:SDQ+5,x
+        lda K_SDQ_TAIL
+        inc a
+        and #$07
+        sta K_SDQ_TAIL
+        lda K_SDQ_BUSY
+        bne sr_queued
+        jsr sd_start
+sr_queued:
+        ldx K_CUR
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        lda #WCHAN_SD
+        sta a:PCB_POOL+P_WCHAN,x
+        sta a:PCB_POOL+P_WCHAN+1,x
+        rep #$30
+        jmp k_block_at          ; caller set K_TMP3 = resume label
+
+; sd_read_block / sd_write_block: K_LBA, K_DST.
+; Phase 1: synchronous poll xfer (ledger D9) - the emulator's CH376 completes
+; instantly, and syscalls are SEI-masked so the async queue has no interleaving
+; to absorb here; the queue + P56 ISR path (sd_request/sd_isr/sd_complete)
+; remains for hardware latency.
+sd_read_block:
+        lda #0
+        sta K_OP
+        jmp sd_xfer_sync
+sd_write_block:
+        lda #1
+        sta K_OP
+        jmp sd_xfer_sync
+
+; sd_isr: CH376 INT# handler (canvas 10h). DP = kernel page.
+sd_isr:
+        sep #$20
+        lda a:CH_CMD            ; status, clears INT# (8-bit port)
+        cmp #USB_INT_DISK_READ
+        beq si_rd_chk
+        cmp #USB_INT_DISK_WRITE
+        beq si_wr_chk
+        cmp #USB_INT_SUCCESS
+        beq si_done_chk
+        rep #$30
+        jmp si_err
+si_stray:                       ; no async request in flight: just clear INT# and leave
+        rep #$30
+        rts
+si_done_chk:
+        lda a:KDP+K_SDQ_BUSY
+        beq si_stray
+        rep #$30
+        jmp si_done8
+si_rd_chk:                      ; data phase only valid for an in-flight async request;
+        lda a:KDP+K_SDQ_BUSY   ; a stray INT# after a sync xfer must not copy (bank-0 dst)
+        beq si_stray
+        rep #$30
+        jmp si_rd
+si_wr_chk:
+        lda a:KDP+K_SDQ_BUSY
+        beq si_stray
+        rep #$30
+        jmp si_wr
+si_done8:
+        rep #$30
+        bra si_done
+si_rd:  rep #$30
+        lda #CMD_RD_USB_DATA0
+        sta a:CH_CMD
+        ; copy 512 bytes CH_DATA -> request dst (bank 0)
+        phb
+        sep #$20
+        lda #0
+        pha
+        plb
+        rep #$30
+        lda K_SDQ_HEAD
+        asl a
+        asl a
+        asl a
+        tax
+        lda a:SDQ+2,x
+        sta K_TMP
+        ldy #0
+si_rl:  sep #$20
+        lda a:CH_DATA
+        rep #$30
+        sta (K_TMP),y
+        iny
+        cpy #512
+        bne si_rl
+        plb
+        rts                     ; next INT# (SUCCESS) completes
+si_wr:  rep #$30
+        lda #CMD_WR_REQ_DATA
+        sta a:CH_CMD
+        phb
+        sep #$20
+        lda #0
+        pha
+        plb
+        rep #$30
+        lda K_SDQ_HEAD
+        asl a
+        asl a
+        asl a
+        tax
+        lda a:SDQ+2,x
+        sta K_TMP
+        ldy #0
+si_wl:  lda (K_TMP),y
+        sep #$20
+        sta a:CH_DATA
+        rep #$30
+        iny
+        cpy #512
+        bne si_wl
+        plb
+        rts
+si_done:
+        jsr sd_complete
+        rts
+si_err: ; unknown status: complete with error (owner sees EIO via wchan wake)
+        lda a:KDP+K_SDQ_BUSY   ; stray status with no async request: nothing to complete
+        beq si_err_out
+        jsr sd_complete
+si_err_out:
+        rts
+
+; sd_complete: wake owner of head request, pop, start next if queued
+sd_complete:
+        lda K_SDQ_HEAD
+        asl a
+        asl a
+        asl a
+        tax
+        lda a:SDQ+5,x
+        pha                     ; owner slot
+        ; advance head
+        lda K_SDQ_HEAD
+        inc a
+        and #$07
+        sta K_SDQ_HEAD
+        stz K_SDQ_BUSY
+        pla
+        ; slot -> offset
+        sta K_SLOT
+        jsr slot_off
+        jsr wake_slot
+        lda K_SDQ_HEAD
+        cmp K_SDQ_TAIL
+        beq sc_idle
+        jsr sd_start
+sc_idle:rts
+
+; ================= block cache (canvas 10f): 8 entries, write-through, LRU ==
+; cache header (8 B at CACHE_HDR+i*8): +0 lba lo, +2 lba hi, +4 valid, +5 dirty,
+;   +6 lru lo, +7 lru hi.  Data at CACHE_DAT+i*512 (bank 0).
+; cache_get: K_LBA -> K_CADDR = data offset; may block (SD) with caller's
+;   K_TMP3 resume label; safe to re-run on resume (entry pre-marked).
+; (miss pre-marks the victim so a resume re-run hits)
+; cg_addr: Y = entry index -> K_CADDR = CACHE_DAT + i*512
+cg_addr:
+        tya
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; *512
+        clc
+        adc #CACHE_DAT
+        sta K_CADDR
+        rts
+
+cache_find:
+        ldy #0
+cf_l:   cpy #8
+        bcs cf_miss
+        tya
+        asl a
+        asl a
+        asl a
+        tax
+        lda a:CACHE_HDR+4,x
+        beq cf_next
+        lda a:CACHE_HDR,x
+        cmp K_LBA
+        bne cf_next
+        lda a:CACHE_HDR+2,x
+        cmp K_LBA+2
+        beq cf_hit
+cf_next:iny
+        bra cf_l
+cf_hit: inc K_CACHE_LRU
+        bne cf_h2
+        inc K_CACHE_LRU+1
+cf_h2:  lda K_CACHE_LRU
+        sta a:CACHE_HDR+6,x
+        lda K_CACHE_LRU+1
+        sta a:CACHE_HDR+7,x
+        tya
+        jsr cg_addr
+        clc
+        rts
+cf_miss:
+        ldy #0
+        lda #$FFFF
+        sta K_P0
+        sty K_P1
+cf_v:   cpy #8
+        bcs cf_vd
+        tya
+        asl a
+        asl a
+        asl a
+        tax
+        lda a:CACHE_HDR+6,x
+        cmp K_P0
+        bcs cf_vn
+        sta K_P0
+        sty K_P1
+cf_vn:  iny
+        bra cf_v
+cf_vd:  lda K_P1
+        tay
+        tya
+        asl a
+        asl a
+        asl a
+        tax
+        lda #1
+        sta a:CACHE_HDR+4,x
+        stz a:CACHE_HDR+5,x
+        lda K_LBA
+        sta a:CACHE_HDR,x
+        lda K_LBA+2
+        sta a:CACHE_HDR+2,x
+        inc K_CACHE_LRU
+        bne cf_m2
+        inc K_CACHE_LRU+1
+cf_m2:  lda K_CACHE_LRU
+        sta a:CACHE_HDR+6,x
+        lda K_CACHE_LRU+1
+        sta a:CACHE_HDR+7,x
+        tya
+        jsr cg_addr
+        sec
+        rts
+
+; cache_get: K_LBA -> K_CADDR; on miss reads the block via SD (may block)
+cache_get:
+        jsr cache_find
+        bcc cg_done
+        lda K_CADDR
+        sta K_DST
+        jsr sd_read_block       ; blocks with caller's K_TMP3 resume label
+cg_done:rts
+
+; cache_write: K_LBA, K_DST = src (bank 0): copy into cache, write SD through
+cache_write:
+        jsr cache_find
+        lda #512
+        sta K_P0
+        lda #0
+        sta K_P1
+        lda K_DST
+        sta K_P2
+        lda #0
+        sta K_P3
+        lda K_CADDR
+        sta K_P4
+        jsr copy24
+        lda K_CADDR
+        sta K_DST
+        jsr sd_write_block
+        rts
+
+; sd_xfer_sync: K_LBA, K_DST, K_OP; boot-time polling xfer (canvas 10h c4)
+sd_xfer_sync:
+        sep #$20
+        lda K_OP
+        beq sx_rd0
+        lda #CMD_DISK_WRITE
+        bra sx_c0
+sx_rd0: lda #CMD_DISK_READ
+sx_c0:  sta a:CH_CMD
+        lda K_LBA
+        sta a:CH_CMD
+        lda K_LBA+1
+        sta a:CH_CMD
+        lda K_LBA+2
+        sta a:CH_CMD
+        lda #0
+        sta a:CH_CMD
+        rep #$30
+sx_p:   sep #$20
+        lda a:CH_CMD
+        beq sx_p
+        cmp #USB_INT_DISK_READ
+        beq sx_rd
+        cmp #USB_INT_DISK_WRITE
+        beq sx_wr
+        cmp #USB_INT_SUCCESS
+        beq sx_ok8
+        rep #$30
+        sec
+        rts
+sx_ok8: rep #$30
+        clc
+        rts
+sx_rd:  sep #$20
+        lda #CMD_RD_USB_DATA0
+        sta a:CH_CMD
+        rep #$30
+        phb
+        sep #$20
+        lda #0
+        pha
+        plb
+        rep #$30
+        ldy #0
+sx_rl:  sep #$20
+        lda a:CH_DATA
+        rep #$30
+        sta (K_DST),y
+        iny
+        cpy #512
+        bne sx_rl
+        plb
+        bra sx_p2
+sx_wr:  sep #$20
+        lda #CMD_WR_REQ_DATA
+        sta a:CH_CMD
+        rep #$30
+        phb
+        sep #$20
+        lda #0
+        pha
+        plb
+        rep #$30
+        ldy #0
+sx_wl:  lda (K_DST),y
+        sep #$20
+        sta a:CH_DATA
+        rep #$30
+        iny
+        cpy #512
+        bne sx_wl
+        plb
+sx_p2:  sep #$20
+        lda a:CH_CMD
+        beq sx_p2
+        cmp #USB_INT_SUCCESS
+        beq sx_ok2
+        rep #$30
+        sec
+        rts
+sx_ok2: rep #$30
+        clc
+        rts
+
+; ================= hd6fs v3 (canvas 10g) =================
+DIRBUF  = $1940                 ; 32 B dirent staging
+COMPBUF = $1960                 ; 32 B path component
+
+; fs_mount: superblock in block 1 -> SBUF; validate; C=1 fail
+fs_mount:
+        jsr cache_init
+        lda #1
+        sta K_LBA
+        stz K_LBA+1
+        stz K_LBA+2
+        jsr cache_get
+        ; copy superblock fields to SBUF
+        lda #64
+        sta K_P0
+        lda #0
+        sta K_P1
+        lda K_CADDR
+        sta K_P2
+        lda #0
+        sta K_P3
+        lda #SBUF
+        sta K_P4
+        jsr copy24
+        sep #$20                ; magic/version are byte fields (ledger D11)
+        lda a:SBUF
+        cmp #$48                ; "HD6F" magic lo
+        bne fm_fail
+        lda a:SBUF+1
+        cmp #$36
+        bne fm_fail
+        lda a:SBUF+2
+        cmp #$44
+        bne fm_fail
+        lda a:SBUF+3
+        cmp #$46
+        bne fm_fail
+        lda a:SBUF+4
+        cmp #3
+        bne fm_fail
+        rep #$30
+        ; copy fields to KDP cells
+        lda a:SBUF+8
+        sta K_SB_BLOCKS
+        lda a:SBUF+10
+        sta K_SB_BLOCKS+1
+        lda a:SBUF+12
+        sta K_SB_BITMAP
+        lda a:SBUF+14
+        sta K_SB_BITMAP+1
+        lda a:SBUF+16
+        sta K_SB_BITMAPN
+        lda a:SBUF+18
+        sta K_SB_BITMAPN+1
+        lda a:SBUF+20
+        sta K_SB_ISTART
+        lda a:SBUF+22
+        sta K_SB_ISTART+1
+        lda a:SBUF+24
+        sta K_SB_ICOUNT
+        lda a:SBUF+26
+        sta K_SB_ICOUNT+1
+        lda a:SBUF+28
+        sta K_SB_DSTART
+        lda a:SBUF+30
+        sta K_SB_DSTART+1
+        lda #1
+        sta K_FS_ROOT
+        sta K_FS_MOUNTED
+        clc
+        rts
+fm_fail:
+        rep #$30
+        sec
+        rts
+
+cache_init:
+        ldx #0
+        lda #0
+ci_l:   sta a:CACHE_HDR+4,x     ; valid = 0
+        txa
+        clc
+        adc #8
+        tax
+        cpx #64
+        bne ci_l
+        stz K_CACHE_LRU
+        stz K_CACHE_LRU+1
+        rts
+
+; fs_inode_read: K_P3 = ino -> INOBUF (64 B)
+fs_inode_read:
+        lda K_P3
+        lsr a
+        lsr a
+        lsr a                   ; ino/8
+        clc
+        adc K_SB_ISTART
+        sta K_LBA
+        lda K_SB_ISTART+1
+        adc #0
+        sta K_LBA+2
+        jsr cache_get
+        ; copy 64 B from cache + (ino%8)*64 to INOBUF
+        lda K_P3
+        and #$07
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; *64
+        clc
+        adc K_CADDR
+        sta K_P2
+        lda #64
+        sta K_P0
+        lda #0
+        sta K_P1
+        lda #INOBUF
+        sta K_P4
+        lda #0
+        sta K_P3
+        jsr copy24
+        rts
+
+; fs_inode_write: INOBUF -> inode block of K_P3
+fs_inode_write:
+        lda K_P3
+        lsr a
+        lsr a
+        lsr a
+        clc
+        adc K_SB_ISTART
+        sta K_LBA
+        lda K_SB_ISTART+1
+        adc #0
+        sta K_LBA+2
+        jsr cache_get
+        lda K_P3
+        and #$07
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_DST
+        lda #INOBUF
+        sta K_P2
+        ; copy INOBUF -> cache entry, then write block through
+        lda #64
+        sta K_P0
+        lda #0
+        sta K_P1
+        lda #INOBUF
+        sta K_P2
+        lda #0
+        sta K_P3
+        lda K_DST
+        sta K_P4
+        jsr copy24
+        lda K_DST
+        sta K_DST
+        jsr sd_write_block
+        rts
+
+; fs_size: K_P3 = ino -> K_P4 = size lo, K_P5 = size hi
+fs_size:
+        jsr fs_inode_read
+        lda a:INOBUF+4
+        sta K_P4
+        lda a:INOBUF+5
+        sta K_P5
+        rts
+
+; fs_get_ptr: INOBUF loaded, A = file block -> K_P6 = fs block (0 = hole)
+fs_get_ptr:
+        sta K_P7
+        cmp #3
+        bcs fgp_ind
+        lda K_P7
+        asl a
+        asl a
+        clc
+        adc #8
+        tax
+        lda a:INOBUF,x
+        sta K_P6                ; ptr fits 16 bits (images < 32 MB); ledger D13
+        beq fgp_hole
+fgp_d:  sec
+        lda K_P6
+        sbc #1
+        sta K_P6
+        rts
+fgp_hole:
+        stz K_P6
+        rts
+fgp_ind:
+        ; single indirect: iptr at INOBUF+20
+        lda a:INOBUF+20
+        sta K_P0
+        beq fgp_hole2
+        ; ind block = iptr-1
+        sec
+        lda K_P0
+        sbc #1
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda K_P7
+        sec
+        sbc #3
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        sta K_P6
+        beq fgp_hole2
+fgp_d2: sec
+        lda K_P6
+        sbc #1
+        sta K_P6
+        rts
+fgp_hole2:
+        stz K_P6
+        rts
+
+; ---- fs free-space bitmap (4 KB granularity, 8 blocks per bit) ----
+; fs_alloc_chunk: -> K_P4 = first fs block of a free 4 KB chunk, C=1 ENOSPC
+fs_alloc_chunk:
+        lda K_SB_DSTART
+        lsr a
+        lsr a
+        lsr a                   ; first bit (chunk-aligned since dstart%8==0)
+        sta K_P0
+        lda K_SB_BLOCKS
+        lsr a
+        lsr a
+        lsr a
+        sta K_P1                ; last bit
+fac_l:  lda K_P0
+        cmp K_P1
+        bcs fac_full
+        ; test bit K_P0: byte = K_P0/8, mask = 1<<(K_P0%8)
+        lda K_P0
+        pha
+        lsr a
+        lsr a
+        lsr a
+        clc
+        adc K_SB_BITMAP
+        sta K_LBA
+        lda K_SB_BITMAP+1
+        adc #0
+        sta K_LBA+2
+        jsr cache_get
+        pla
+        and #$07
+        tay
+        lda bitmask,y
+        pha
+        lda K_P0
+        lsr a
+        lsr a
+        lsr a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        pla
+        and (K_TMP),y
+        bne fac_next
+        ; free: set bit, write bitmap block through
+        lda K_P0
+        pha
+        lsr a
+        lsr a
+        lsr a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        pla
+        and #$07
+        tay
+        lda bitmask,y
+        ora (K_TMP),y
+        sta (K_TMP),y
+        ; write block through
+        lda K_LBA
+        sta K_LBA
+        lda K_CADDR
+        sta K_DST
+        jsr sd_write_block
+        ; chunk block = K_P0 * 8
+        lda K_P0
+        asl a
+        asl a
+        asl a
+        sta K_P4
+        clc
+        rts
+fac_next:
+        inc K_P0
+        bra fac_l
+fac_full:
+        sec
+        rts
+
+; fs_bm_set: A = fs block (mark used, write bitmap through)
+fs_bm_set:
+        sta K_P3
+        jsr bm_addr
+        jsr cache_get
+        lda K_P3
+        and #$07
+        tay
+        lda bitmask,y
+        pha
+        lda K_P3
+        lsr a
+        lsr a
+        lsr a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        pla
+        ora (K_TMP),y
+        sta (K_TMP),y
+        lda K_CADDR
+        sta K_DST
+        jmp sd_write_block
+; fs_bm_clear: A = fs block
+fs_bm_clear:
+        sta K_P3
+        jsr bm_addr
+        jsr cache_get
+        lda K_P3
+        and #$07
+        tay
+        lda bitmask,y
+        eor #$FFFF
+        and #$00FF
+        pha
+        lda K_P3
+        lsr a
+        lsr a
+        lsr a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        pla
+        and (K_TMP),y
+        sta (K_TMP),y
+        lda K_CADDR
+        sta K_DST
+        jmp sd_write_block
+; bm_addr: A = block -> K_LBA = bitmap block, K_TMP unused
+bm_addr:
+        pha
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; block/64 = byte index in bitmap
+        clc
+        adc K_SB_BITMAP
+        sta K_LBA
+        lda K_SB_BITMAP+1
+        adc #0
+        sta K_LBA+2
+        pla
+        rts
+
+; fs_alloc_inode: -> K_P3 = ino, C=1 if table full
+fs_alloc_inode:
+        lda #1
+        sta K_P3
+fai_l:  lda K_P3
+        cmp K_SB_ICOUNT
+        bcs fai_full
+        jsr fs_inode_read
+        lda a:INOBUF
+        ora a:INOBUF+1
+        beq fai_found
+        inc K_P3
+        bra fai_l
+fai_found:
+        clc
+        rts
+fai_full:
+        sec
+        rts
+
+; ---- fs_read: K_P3=ino, K_P4=off, K_P5=len, K_P6=dst bank, K_P7=dst off ----
+fs_read:
+        ; save off on the stack: fs_inode_read clobbers K_P3/K_P4 (ledger D12);
+        ; K_P5/K_P6/K_P7 survive it, so no K_L8/K_L9/K_P8 use here (callers own those)
+        lda K_P4
+        pha                     ; off (16-bit)
+        jsr fs_inode_read
+        pla
+        sta K_L1                ; cur off
+        lda a:INOBUF+4
+        sta K_L0                ; size (16-bit load/store, ledger D13)
+        lda K_L1
+        cmp K_L0
+        bcc brfix0_20
+        jmp fr_eof
+brfix0_20:
+        ; loop
+        lda K_P5
+        sta K_L7                ; orig len
+        lda K_P5
+        sta K_L2                ; remaining
+        lda K_P7
+        sta K_L3                ; cur dst off
+        lda K_P6
+        sta K_L4                ; dst bank
+fr_l:   lda K_L2
+        bne brfix0_21
+        jmp fr_done
+brfix0_21:
+        lda K_L1
+        cmp K_L0
+        bcc brfix0_22
+        jmp fr_done
+brfix0_22:
+        ; fb = cur>>9, boff = cur&511
+        lda K_L1
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        jsr fs_get_ptr
+        lda K_P6                ; fs block
+        sta K_L5
+        lda K_L1
+        and #$01FF
+        sta K_L6                ; boff
+        ; n = min(512-boff, remaining, size-cur)
+        lda #512
+        sec
+        sbc K_L6
+        sta K_P7                ; n1
+        lda K_L2
+        cmp K_P7
+        bcc fr_n1
+        lda K_P7
+fr_n1:  sta K_P7                ; n
+        lda K_L0
+        sec
+        sbc K_L1
+        cmp K_P7
+        bcs fr_n2
+        lda K_L0
+        sec
+        sbc K_L1
+        sta K_P7
+fr_n2:  lda K_L5
+        beq fr_zero
+        ; cache_get(K_L5) -> K_CADDR; copy n from K_CADDR+K_L6 to K_L4:K_L3
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda K_P7
+        sta K_P0
+        lda #0
+        sta K_P1
+        lda K_CADDR
+        clc
+        adc K_L6
+        sta K_P2
+        lda K_L4
+        sta K_P3
+        lda K_L3
+        sta K_P4
+        jsr copy24
+        bra fr_adv
+fr_zero: ; hole: zero n bytes at dst
+        lda K_P7
+        sta K_P0
+        lda #ZEROBUF
+        sta K_P2
+        lda #0
+        sta K_P1
+        lda K_L4
+        sta K_P3
+        lda K_L3
+        sta K_P4
+        ; copy from ZEROBUF (512 zero bytes, n<=512)
+        jsr copy24
+fr_adv: lda K_P7
+        clc
+        adc K_L1
+        sta K_L1
+        lda K_L2
+        sec
+        sbc K_P7
+        sta K_L2
+        lda K_P7
+        clc
+        adc K_L3
+        sta K_L3
+        jmp fr_l
+fr_eof: lda #0
+        sta K_L2
+fr_done: ; K_L2 = bytes read = orig len - remaining
+        lda K_L7
+        sec
+        sbc K_L2
+        sta K_L2
+        rts
+
+; ---- fs_write: K_P3=ino, K_P4=off, K_P5=len, K_P6=src bank, K_P7=src off ----
+; -> K_L2 = bytes written
+fs_write:
+        ; fs_inode_read clobbers K_P3/K_P4 (ledger D12): keep ino on the stack
+        ; until fw_upd, save off across the call
+        lda K_P3
+        pha                     ; ino (pulled at fw_upd/fw_nospc)
+        lda K_P4
+        pha                     ; off (16-bit)
+        jsr fs_inode_read
+        pla
+        sta K_L1                ; cur
+        lda a:INOBUF+4
+        sta K_L0                ; size (16-bit, ledger D13)
+        lda K_P5
+        sta K_L2                ; remaining
+        lda K_P5
+        sta K_L7                ; orig len
+        lda K_P7
+        sta K_L3                ; src off
+        lda K_P6
+        sta K_L4                ; src bank
+fw_l:   lda K_L2
+        bne brfix0_24
+        jmp fw_upd
+brfix0_24:
+        lda K_L1
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; fb
+        jsr fs_get_ptr          ; K_P6 = fs block (0 = hole)
+        lda K_P6
+        beq brfix0_25
+        jmp fw_have
+brfix0_25:
+        ; allocate a chunk and link it
+        jsr fs_alloc_chunk
+        bcc brfix0_26
+        jmp fw_nospc
+brfix0_26:
+        sta K_L5                ; chunk block
+        ; mark all 8 blocks used
+        ldy #8
+fw_bm:  lda K_L5
+        jsr fs_bm_set
+        inc K_L5
+        dey
+        bne fw_bm
+        ; link ptr for fb (INOBUF loaded)
+        lda K_L1
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; fb
+        sta K_P7
+        lda K_P7
+        cmp #3
+        bcs fw_ind
+        lda K_P7
+        asl a
+        asl a
+        clc
+        adc #8
+        tax
+        lda K_L5
+        sec
+        sbc #8                  ; chunk base
+        clc
+        adc #1                  ; stored ptr = block+1
+        sta a:INOBUF,x
+        lda #0
+        sta a:INOBUF+2,x
+        jsr fs_inode_write
+        jmp fw_re
+fw_ind:
+        ; single indirect
+        lda a:INOBUF+20
+        ora a:INOBUF+22
+        bne fw_ind2
+        jsr fs_alloc_chunk
+        bcc brfix0_28
+        jmp fw_nospc
+brfix0_28:
+        sta K_L5
+        ldy #8
+fw_ib:  lda K_L5
+        jsr fs_bm_set
+        inc K_L5
+        dey
+        bne fw_ib
+        lda K_L5
+        sec
+        sbc #8
+        clc
+        adc #1
+        sta a:INOBUF+20
+        stz a:INOBUF+22
+        ; zero the indirect block
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda #512
+        sta K_P0
+        lda #0
+        sta K_P1
+        lda #ZEROBUF
+        sta K_P2
+        lda #0
+        sta K_P3
+        lda K_CADDR
+        sta K_P4
+        jsr copy24
+        lda K_CADDR
+        sta K_DST
+        jsr sd_write_block
+        jsr fs_inode_write
+fw_ind2:
+        lda a:INOBUF+20
+        sta K_LBA
+        stz K_LBA+2
+        ; ind block = iptr-1
+        sec
+        sbc #1
+        sta K_LBA
+        jsr cache_get
+        lda K_P7
+        sec
+        sbc #3
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        lda K_L5
+        sec
+        sbc #8
+        clc
+        adc #1
+        ldy #0
+        sta (K_TMP),y
+        iny
+        lda #0
+        sta (K_TMP),y
+        lda K_CADDR
+        sta K_DST
+        jsr sd_write_block
+        jsr fs_inode_read
+fw_re:  lda K_L1
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        jsr fs_get_ptr
+fw_have:lda K_P6
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        ; n = min(512-boff, remaining)
+        lda K_L1
+        and #$01FF
+        sta K_L6
+        lda #512
+        sec
+        sbc K_L6
+        sta K_P7
+        lda K_L2
+        cmp K_P7
+        bcc fw_n1
+        lda K_P7
+fw_n1:  sta K_P7
+        ; copy n from src to cache+boff
+        lda K_P7
+        sta K_P0
+        lda K_L4
+        sta K_P1
+        lda K_L3
+        sta K_P2
+        lda #0
+        sta K_P3
+        lda K_CADDR
+        clc
+        adc K_L6
+        sta K_P4
+        jsr copy24
+        lda K_CADDR
+        sta K_DST
+        jsr sd_write_block
+        ; advance
+        lda K_P7
+        clc
+        adc K_L1
+        sta K_L1
+        lda K_L2
+        sec
+        sbc K_P7
+        sta K_L2
+        lda K_P7
+        clc
+        adc K_L3
+        sta K_L3
+        jmp fw_l
+fw_upd: ; update size/mtime if grew
+        pla
+        sta K_P3                ; ino
+        lda K_L1
+        cmp K_L0
+        bcc fw_noupd
+        beq fw_noupd
+        jsr fs_inode_read
+        lda K_L1
+        sta a:INOBUF+4
+        stz a:INOBUF+5
+        lda K_TICKS
+        sta a:INOBUF+32
+        lda K_TICKS+1
+        sta a:INOBUF+34
+        jsr fs_inode_write
+fw_noupd:
+        lda K_L7
+        sec
+        sbc K_L2
+        sta K_L2
+        rts
+fw_nospc:
+        pla                     ; balance ino push
+        lda K_L7
+        sec
+        sbc K_L2
+        sta K_L2
+        rts
+
+; ---- directory ops ----
+; fs_dir_find: K_P3 = dir ino, COMPBUF (+0 len, +1.. name) -> K_P4 = dirent
+; offset, K_P3 = child ino, C=1 if not found
+fs_dir_find:
+        sta K_L8                ; dir ino (K_L0-7 are clobbered by fs_read/fs_size)
+        lda K_L8
+        sta K_P3
+        jsr fs_size             ; K_P4 = size lo
+        lda K_P4
+        sta K_L9                ; size
+        lda #0
+        sta K_P8                ; off
+fd_l:   lda K_P8
+        cmp K_L9
+        bcs fd_nf
+        ; read dirent at off
+        lda K_L8
+        sta K_P3
+        lda K_P8
+        sta K_P4
+        lda #32
+        sta K_P5
+        lda #0
+        sta K_P6
+        lda #DIRBUF
+        sta K_P7
+        jsr fs_read
+        sep #$30                ; dirent fields are bytes (ledger D11)
+        lda a:DIRBUF
+        beq fd_next8
+        ; compare name: DIRBUF+0 len vs COMPBUF+0, chars at +4 vs +1
+        lda a:DIRBUF
+        cmp a:COMPBUF
+        bne fd_next8
+        ldy #0
+fd_c:   cpy a:COMPBUF
+        bcs fd_match
+        lda a:DIRBUF+4,y
+        cmp a:COMPBUF+1,y
+        bne fd_next8
+        iny
+        bra fd_c
+fd_match:
+        rep #$30
+        lda K_P8
+        sta K_P4
+        lda a:DIRBUF+2
+        sta K_P3
+        clc
+        rts
+fd_next8:
+        rep #$30
+fd_next:
+        lda K_P8
+        clc
+        adc #32
+        sta K_P8
+        bra fd_l
+fd_nf:  sec
+        rts
+
+; fs_lookup_path: PATHBUF (bank 0, null-term) -> K_P3 = ino, K_P4 = type, C=1
+fs_lookup_path:
+        sep #$30                ; byte-wise path parsing (M/X discipline, ledger D11)
+        ldy #0
+        lda a:PATHBUF,y
+        cmp #'/'
+        beq fl_abs
+        rep #$30
+        ldx K_CUR
+        lda a:PCB_POOL+P_CWD,x
+        sta K_P3
+        sep #$30
+        ldy #0
+        bra fl_comp
+fl_abs: rep #$30
+        lda K_FS_ROOT
+        sta K_P3
+        sep #$30
+        ldy #1
+fl_comp: ; Y = path index, K_P3 = current ino (K_L5-7 die inside fs_dir_find/fs_read)
+fl_skip:
+        lda a:PATHBUF,y
+        beq fl_done0
+        cmp #'/'
+        bne fl_cp
+        iny
+        bra fl_skip
+fl_cp:  lda #0
+        sta K_L6                ; comp len
+fl_c2:  lda a:PATHBUF,y
+        beq fl_cend
+        cmp #'/'
+        beq fl_cend
+        pha
+        lda K_L6
+        clc
+        adc #1
+        sta a:COMPBUF
+        tax
+        pla
+        sta a:COMPBUF,x
+        inc K_L6
+        iny
+        bra fl_c2
+fl_cend:
+        lda a:COMPBUF
+        beq fl_done
+        ; current must be a dir; keep dir ino + path index on the stack
+        ; (K_P3/K_L* are clobbered by fs_inode_read/fs_dir_find, ledger D12)
+        rep #$30
+        tya
+        pha                     ; path index (16-bit)
+        lda K_P3
+        pha                     ; dir ino (16-bit)
+        jsr fs_inode_read
+        sep #$30
+        lda a:INOBUF
+        cmp #T_DIR
+        bne fl_notdir2
+        ; find component
+        rep #$30
+        pla
+        jsr fs_dir_find         ; A = dir ino
+        bcs fl_nf2
+        pla
+        tay
+        sep #$30
+        bra fl_comp
+fl_nf2: pla                     ; discard path index
+fl_nf:  rep #$30
+        sec
+        rts
+fl_notdir2:
+        rep #$30
+        pla
+        pla
+fl_notdir:
+        sec
+        rts
+fl_done:rep #$30
+        lda K_P3
+        sta K_P4
+        pha                     ; result ino (fs_inode_read clobbers K_P3, ledger D12)
+        jsr fs_inode_read
+        pla
+        sta K_P3
+        lda a:INOBUF
+        and #$00FF
+        sta K_P4                ; type
+        clc
+        rts
+fl_done0:
+        rep #$30
+        lda K_P3
+        pha
+        jsr fs_inode_read
+        pla
+        sta K_P3
+        lda a:INOBUF
+        and #$00FF
+        sta K_P4
+        clc
+        rts
+
+PATHBUF2 = $1980                 ; 128 B dir-part staging
+
+; fs_split_path: PATHBUF -> PATHBUF2 = dir part, COMPBUF = name (+0 len).
+; K_L1 = 1 if a '/' was present, else 0 (relative single component)
+fs_split_path:
+        lda #$FFFF
+        sta K_L0                ; last slash idx = -1
+        sep #$30                ; byte-wise path splitting (ledger D11)
+        lda #0
+        sta K_L1
+        ldy #0
+fsp_s:  lda a:PATHBUF,y
+        beq fsp_e
+        cmp #'/'
+        bne fsp_n
+        sty K_L0
+        lda #1
+        sta K_L1
+fsp_n:  iny
+        bra fsp_s
+fsp_e:  ; dir part = PATHBUF[0..K_L0] (empty if K_L0<0)
+        ldy #0
+        lda K_L0
+        bmi fsp_dir_empty
+fsp_c:  cpy K_L0
+        bcs fsp_cd
+        lda a:PATHBUF,y
+        sta a:PATHBUF2,y
+        iny
+        bra fsp_c
+fsp_cd: lda #0
+        sta a:PATHBUF2,y
+        bra fsp_name
+fsp_dir_empty:
+        lda #0
+        sta a:PATHBUF2,y
+fsp_name:
+        lda K_L0
+        bmi fsp_rel
+        tax
+        inx
+        bra fsp_n2
+fsp_rel:ldx #0
+fsp_n2: lda #0
+        sta a:COMPBUF
+        ldy #0
+fsp_n3: lda a:PATHBUF,x
+        beq fsp_ne
+        pha
+        tya
+        clc
+        adc #1
+        sta a:COMPBUF
+        tay
+        pla
+        sta a:COMPBUF,y
+        iny
+        inx
+        bra fsp_n3
+fsp_ne: rep #$30
+        rts
+
+; fs_create_inode: K_L2 = dir ino, COMPBUF = name, A = type -> K_P3 = new ino
+fs_create_inode:
+        sta K_P8                ; type (K_L0-7 clobbered by fs_write below)
+        lda K_L2
+        sta K_L8                ; dir ino
+        jsr fs_alloc_inode
+        bcs fci_full
+        sta K_L9                ; new ino
+        sta K_P3
+        jsr fs_inode_read       ; zeros
+        lda K_P8
+        sta a:INOBUF
+        lda #1
+        sta a:INOBUF+2          ; nlink
+        lda K_TICKS
+        sta a:INOBUF+32
+        lda K_TICKS+1
+        sta a:INOBUF+34
+        jsr fs_inode_write
+        ; build dirent (byte-wise, ledger D11)
+        sep #$30
+        lda a:COMPBUF
+        sta a:DIRBUF
+        lda K_P8
+        sta a:DIRBUF+1
+        lda K_L9
+        sta a:DIRBUF+2
+        lda K_L9+1
+        sta a:DIRBUF+3
+        ldy #0
+fci_n:  cpy a:COMPBUF
+        bcs fci_nd
+        lda a:COMPBUF+1,y
+        sta a:DIRBUF+4,y
+        iny
+        bra fci_n
+fci_nd: rep #$30
+        ; append at dir size
+        lda K_L8
+        sta K_P3
+        jsr fs_size
+        lda K_P4
+        sta K_L7                ; dir size = append offset
+        lda K_L8
+        sta K_P3
+        lda K_L7
+        sta K_P4
+        lda #32
+        sta K_P5
+        lda #0
+        sta K_P6
+        lda #DIRBUF
+        sta K_P7
+        jsr fs_write
+        lda K_L9
+        sta K_P3
+        clc
+        rts
+fci_full:
+        sec
+        rts
+
+; fs_create_path: PATHBUF -> K_P3 = ino, C=1 (K_P9 = errno)
+fs_create_path:
+        jsr fs_split_path
+        lda K_L1
+        beq fcp_cwd
+        ; copy PATHBUF2 to PATHBUF and look up
+        sep #$30
+        ldy #0
+fcp_c:  lda a:PATHBUF2,y
+        sta a:PATHBUF,y
+        beq fcp_cd
+        iny
+        bra fcp_c
+fcp_cd: rep #$30
+        jsr fs_lookup_path
+        bcs fcp_enoent
+        lda K_P4
+        cmp #T_DIR
+        bne fcp_notdir
+        lda K_P3
+        sta K_L2
+        bra fcp_chk
+fcp_cwd:ldx K_CUR
+        lda a:PCB_POOL+P_CWD,x
+        sta K_L2
+fcp_chk:lda K_L2
+        sta K_P3
+        jsr fs_dir_find
+        bcc fcp_eexist
+        lda #T_FILE
+        jmp fs_create_inode
+fcp_enoent:
+        lda #ENOENT
+        sta K_P9
+        sec
+        rts
+fcp_notdir:
+        lda #ENOTDIR
+        sta K_P9
+        sec
+        rts
+fcp_eexist:
+        lda #EEXIST
+        sta K_P9
+        sec
+        rts
+
+; fs_mkdir_path: PATHBUF -> C=0/1 (K_P9)
+fs_mkdir_path:
+        jsr fs_split_path
+        lda K_L1
+        beq fmd_cwd
+        sep #$30
+        ldy #0
+fmd_c:  lda a:PATHBUF2,y
+        sta a:PATHBUF,y
+        beq fmd_cd
+        iny
+        bra fmd_c
+fmd_cd: rep #$30
+        jsr fs_lookup_path
+        bcs fmd_enoent
+        lda K_P4
+        cmp #T_DIR
+        bne fmd_notdir
+        lda K_P3
+        sta K_L2
+        bra fmd_chk
+fmd_cwd:ldx K_CUR
+        lda a:PCB_POOL+P_CWD,x
+        sta K_L2
+fmd_chk:lda K_L2
+        sta K_P3
+        jsr fs_dir_find
+        bcc fmd_eexist
+        lda #T_DIR
+        jsr fs_create_inode
+        rts
+fmd_enoent:
+        lda #ENOENT
+        sta K_P9
+        sec
+        rts
+fmd_notdir:
+        lda #ENOTDIR
+        sta K_P9
+        sec
+        rts
+fmd_eexist:
+        lda #EEXIST
+        sta K_P9
+        sec
+        rts
+
+; fs_unlink_path: PATHBUF -> C=0/1 (K_P9)
+fs_unlink_path:
+        jsr fs_split_path
+        lda K_L1
+        beq fu_cwd
+        sep #$30
+        ldy #0
+fu_c:   lda a:PATHBUF2,y
+        sta a:PATHBUF,y
+        beq fu_cd
+        iny
+        bra fu_c
+fu_cd: rep #$30
+        jsr fs_lookup_path
+        bcc brfix0_30
+        jmp fu_enoent
+brfix0_30:
+        lda K_P4
+        cmp #T_DIR
+        beq brfix0_31
+        jmp fu_notdir
+brfix0_31:
+        lda K_P3
+        sta K_L2
+        bra fu_chk
+fu_cwd: ldx K_CUR
+        lda a:PCB_POOL+P_CWD,x
+        sta K_L2
+fu_chk: lda K_L2
+        sta K_P3
+        jsr fs_dir_find
+        bcs fu_enoent
+        sta K_P8                ; dirent offset (K_P4)
+        lda K_P3
+        sta K_L9                ; child ino
+        lda K_L2
+        sta K_L8                ; dir ino (K_L0-7 clobbered by fs_write)
+        ; zero the dirent
+        lda K_L8
+        sta K_P3
+        lda K_P8
+        sta K_P4
+        lda #32
+        sta K_P5
+        lda #0
+        sta K_P6
+        lda #ZEROBUF
+        sta K_P7
+        jsr fs_write
+        ; free child blocks + inode
+        lda K_L9
+        sta K_P3
+        jsr fs_inode_read
+        lda a:INOBUF+4
+        sta K_L6                ; size lo
+        lda K_L6
+        clc
+        adc #511
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        sta K_L7                ; nblocks
+        lda #0
+        sta K_P7
+fu_fb:  lda K_P7
+        cmp K_L7
+        bcs fu_fi
+        lda K_P7
+        jsr fs_get_ptr
+        lda K_P6
+        beq fu_fn
+        ; K_P6 = fs block; clear bitmap bit
+        lda K_P6
+        jsr fs_bm_clear
+fu_fn:  inc K_P7
+        bra fu_fb
+fu_fi:  ; clear inode
+        lda K_L9
+        sta K_P3
+        jsr fs_inode_read
+        stz a:INOBUF
+        stz a:INOBUF+1
+        jsr fs_inode_write
+        clc
+        rts
+fu_enoent:
+        lda #ENOENT
+        sta K_P9
+        sec
+        rts
+fu_notdir:
+        lda #ENOTDIR
+        sta K_P9
+        sec
+        rts
+
+; ================= IO layer (canvas 10d/10a) =================
+; get_dbr: A = caller DBR (handler runs with caller's DBR active)
+get_dbr:
+        phb
+        sep #$20
+        pla
+        and #$00FF
+        rep #$30
+        rts
+
+; fd_to_oft: A = fd -> X = OFT byte offset, C=1 EBADF
+fd_to_oft:
+        cmp #16
+        bcs f2o_bad
+        asl a
+        clc
+        adc #FDTBL
+        tay
+        lda $00,y
+        cmp #$00FF
+        beq f2o_bad
+        and #$00FF
+        sta K_TMP
+        asl a
+        asl a
+        sta K_TMP2
+        lda K_TMP
+        asl a
+        clc
+        adc K_TMP2              ; idx*12
+        tax
+        clc
+        rts
+f2o_bad:sec
+        rts
+
+; fd_alloc: -> A = lowest free fd, C=1 EMFILE (D = caller DP)
+fd_alloc:
+        ldy #0
+fa_l:   cpy #32
+        bcs fa_full
+        lda FDTBL,y
+        cmp #$00FF
+        beq fa_found
+        iny
+        iny
+        bra fa_l
+fa_found:tya
+        lsr a
+        clc
+        rts
+fa_full:sec
+        rts
+
+; fd_set: A = fd, X = OFT idx (D = caller DP)
+fd_set:
+        pha
+        asl a
+        clc
+        adc #FDTBL
+        tay
+        txa
+        sta $00,y
+        pla
+        rts
+
+; oft_alloc: -> A = idx, X = byte offset, C=1 ENFILE
+oft_alloc:
+        ldy #0
+oa_l:   cpy #64
+        bcs oa_full
+        tya
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax
+        pla
+        pha
+        and #$07
+        tay
+        lda bitmask,y
+        and a:KDP+K_BM_OFT,x
+        beq oa_free
+        pla
+        iny
+        bra oa_l
+oa_free:pla                     ; idx
+        pha
+        pha
+        lsr a
+        lsr a
+        lsr a
+        tax
+        pla
+        and #$07
+        tay
+        lda bitmask,y
+        ora a:KDP+K_BM_OFT,x
+        sta a:KDP+K_BM_OFT,x
+        pla                     ; idx
+        sta K_TMP
+        asl a
+        asl a
+        sta K_TMP2
+        lda K_TMP
+        asl a
+        clc
+        adc K_TMP2              ; idx*12
+        tax
+        lda K_TMP
+        clc
+        rts
+oa_full:sec
+        rts
+
+devtab: .byte "con",0,"nul",0,"sd0",0
+
+; dev_lookup: PATHBUF+5.. -> A = dev id, C=1
+dev_lookup:
+        ldx #0
+dl_l:   lda devtab,x
+        beq dl_next
+        ldy #5
+        stx K_TMP
+dl_c:   lda a:PATHBUF,y
+        cmp devtab,x
+        bne dl_mismatch
+        iny
+        inx
+        lda devtab,x
+        bne dl_c
+        ; matched entry (devtab,x now 0); id = (entry start)/4
+        txa
+        sec
+        sbc K_TMP
+        lsr a
+        lsr a
+        clc
+        rts
+dl_mismatch:
+        ldx K_TMP
+dl_next:
+        txa
+        clc
+        adc #4
+        tax
+        lda devtab,x
+        bne dl_l
+        sec
+        rts
+
+; copy_path_in: X = path (DBR-off) -> PATHBUF; C=1 ENAMETOOLONG
+copy_path_in:
+        stx K_P0
+        ldy #0
+cpi_l:  lda (K_P0),y
+        sta a:PATHBUF,y
+        beq cpi_d
+        iny
+        cpy #128
+        bne cpi_l
+        sec
+        rts
+cpi_d:  clc
+        rts
+
+; k_open (60): X = path, A = flags -> A = fd
+k_open:
+        lda #k_open
+        sta K_TMP3
+        stx K_P0
+        sta K_L0
+        jsr copy_path_in
+        bcc brfix0_32
+        jmp ko_ntl
+brfix0_32:
+        ; /dev/ prefix?
+        ldy #0
+ko_dv:  lda a:PATHBUF,y
+        cmp dev_pre,y
+        bne ko_fs
+        iny
+        cpy #5
+        bne ko_dv
+        jsr dev_lookup
+        bcc brfix0_33
+        jmp ko_enoent
+brfix0_33:
+        sta K_L1
+        jsr oft_alloc
+        bcc brfix0_34
+        jmp ko_enfile
+brfix0_34:
+        sta K_L2                ; idx
+        sep #$20
+        lda #1
+        sta a:OFT_POOL+O_REF,x
+        lda #T_DEV
+        sta a:OFT_POOL+O_TYPE,x
+        lda #O_RDWR
+        sta a:OFT_POOL+O_MODE,x
+        stz a:OFT_POOL+O_POS,x
+        stz a:OFT_POOL+O_POS+1,x
+        stz a:OFT_POOL+O_POS+2,x
+        stz a:OFT_POOL+O_POS+3,x
+        lda K_L1
+        sta a:OFT_POOL+O_INO,x
+        stz a:OFT_POOL+O_INO+1,x
+        rep #$30
+        jsr fd_alloc
+        bcc brfix0_35
+        jmp ko_emfile
+brfix0_35:
+        pha
+        ldx K_L2
+        jsr fd_set
+        pla
+        sta 6,s
+        clc
+        rts
+ko_fs:  jsr fs_lookup_path
+        bcs ko_maybe_create
+        lda K_P4
+        cmp #T_DIR
+        bne ko_have
+        lda K_L0
+        and #O_WRONLY|O_RDWR
+        beq brfix0_36
+        jmp ko_eisdir
+brfix0_36:
+ko_have:lda K_P3
+        sta K_L1                ; ino
+        lda K_P4
+        sta K_L4                ; type
+        jsr oft_alloc
+        bcc brfix0_37
+        jmp ko_enfile
+brfix0_37:
+        sta K_L2
+        sep #$20
+        lda #1
+        sta a:OFT_POOL+O_REF,x
+        lda K_L4
+        sta a:OFT_POOL+O_TYPE,x
+        lda K_L0
+        and #$07
+        sta a:OFT_POOL+O_MODE,x
+        stz a:OFT_POOL+O_POS,x
+        stz a:OFT_POOL+O_POS+1,x
+        stz a:OFT_POOL+O_POS+2,x
+        stz a:OFT_POOL+O_POS+3,x
+        lda K_L1
+        sta a:OFT_POOL+O_INO,x
+        stz a:OFT_POOL+O_INO+1,x
+        rep #$30
+        jsr fd_alloc
+        bcs ko_emfile
+        pha
+        ldx K_L2
+        jsr fd_set
+        pla
+        sta 6,s
+        clc
+        rts
+ko_maybe_create:
+        lda K_L0
+        and #O_CREAT
+        beq ko_enoent
+        jsr fs_create_path
+        bcs ko_err
+        lda K_P3
+        sta K_L1
+        lda #T_FILE
+        sta K_L4
+        jsr oft_alloc
+        bcs ko_enfile
+        sta K_L2
+        sep #$20
+        lda #1
+        sta a:OFT_POOL+O_REF,x
+        lda #T_FILE
+        sta a:OFT_POOL+O_TYPE,x
+        lda K_L0
+        and #$07
+        sta a:OFT_POOL+O_MODE,x
+        stz a:OFT_POOL+O_POS,x
+        stz a:OFT_POOL+O_POS+1,x
+        stz a:OFT_POOL+O_POS+2,x
+        stz a:OFT_POOL+O_POS+3,x
+        lda K_L1
+        sta a:OFT_POOL+O_INO,x
+        stz a:OFT_POOL+O_INO+1,x
+        rep #$30
+        jsr fd_alloc
+        bcs ko_emfile
+        pha
+        ldx K_L2
+        jsr fd_set
+        pla
+        sta 6,s
+        clc
+        rts
+ko_enoent:
+        lda #ENOENT
+        sec
+        rts
+ko_ntl:
+        lda #ENAMETOOLONG
+        sec
+        rts
+ko_enfile:
+        lda #ENFILE
+        sec
+        rts
+ko_emfile:
+        lda #EMFILE
+        sec
+        rts
+ko_eisdir:
+        lda #EISDIR
+        sec
+        rts
+ko_err:
+        lda K_P9
+        sec
+        rts
+dev_pre: .byte "/dev/"
+
+; k_close (62): A = fd -> C=0
+k_close:
+        sta K_L0
+        jsr fd_to_oft           ; X = offset, K_TMP = idx
+        bcs kc_bad
+        stx K_L1
+        lda K_L0
+        asl a
+        clc
+        adc #FDTBL
+        tay
+        lda #$00FF
+        sta $00,y               ; D = caller DP
+        ldx K_TMP
+        jsr oft_ref_dec
+        clc
+        rts
+kc_bad: lda #EBADF
+        sec
+        rts
+
+; k_read (64): A = fd, X = buf, Y = len -> A = bytes read
+k_read:
+        lda #k_read
+        sta K_TMP3              ; resume label (handlers re-run on wake)
+        sta K_L0
+        stx K_L1
+        sty K_L2
+        jsr fd_to_oft
+        bcs kr_badf
+        stx K_L3                ; oft offset
+        sep #$20
+        lda a:OFT_POOL+O_TYPE,x
+        rep #$30
+        cmp #T_DEV
+        beq kr_dev
+        cmp #T_FILE
+        beq kr_file
+        cmp #T_DIR
+        beq kr_eisdir
+        cmp #T_PIPE
+        bne brfix0_38
+        jmp kr_pipe
+brfix0_38:
+        lda #EINVAL
+        sec
+        rts
+kr_badf: lda #EBADF
+        sec
+        rts
+kr_eisdir:
+        lda #EISDIR
+        sec
+        rts
+kr_file:
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        sta K_P3
+        lda a:OFT_POOL+O_POS,x
+        sta K_P4
+        lda K_L2
+        sta K_P5
+        jsr get_dbr
+        sta K_P6
+        lda K_L1
+        sta K_P7
+        jsr fs_read
+        ; K_L2 = bytes read; advance pos
+        ldx K_L3
+        lda a:OFT_POOL+O_POS,x
+        clc
+        adc K_L2
+        sta a:OFT_POOL+O_POS,x
+        lda a:OFT_POOL+O_POS+2,x
+        adc #0
+        sta a:OFT_POOL+O_POS+2,x
+        lda K_L2
+        sta 6,s
+        clc
+        rts
+kr_dev: ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        beq kr_con
+        cmp #1
+        beq kr_nul
+        ; sd0: raw block at position
+        lda a:OFT_POOL+O_POS,x
+        sta K_LBA
+        stz K_LBA+2
+        lda #CACHE_DAT
+        sta K_DST
+        jsr sd_read_block
+        bcs kr_eio
+        ; copy 512 (or len) to buf
+        lda K_L2
+        cmp #512
+        bcc kr_sd_n
+        lda #512
+kr_sd_n:sta K_P0
+        lda #0
+        sta K_P1
+        lda #CACHE_DAT
+        sta K_P2
+        jsr get_dbr
+        sta K_P3
+        lda K_L1
+        sta K_P4
+        jsr copy24
+        ldx K_L3
+        inc a:OFT_POOL+O_POS,x
+        lda K_P0
+        sta 6,s
+        clc
+        rts
+kr_eio: lda #EIO
+        sec
+        rts
+kr_nul: lda #0
+        sta 6,s
+        clc
+        rts
+kr_con: ; console read from CONRING; block if empty
+        lda K_CONH
+        cmp K_CONTAIL
+        bne kr_con_have
+        ; empty: block unless nonblocking
+        lda $01                 ; DP flags bit 0 = stdin nonblocking
+        and #$01
+        bne kr_eagain
+        ldx K_CUR
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        lda #WCHAN_CON
+        sta a:PCB_POOL+P_WCHAN,x
+        sta a:PCB_POOL+P_WCHAN+1,x
+        rep #$30
+        lda K_L1
+        sta a:PCB_POOL+P_WARG,x
+        lda K_L2
+        sta a:PCB_POOL+P_WLEN,x
+        jmp k_block_at
+kr_con_have:
+        ; n = min(len, avail)
+        lda K_CONTAIL
+        sec
+        sbc K_CONH
+        sta K_P7
+        lda K_L2
+        cmp K_P7
+        bcc kr_con_n
+        lda K_P7
+kr_con_n:sta K_P0               ; n
+        lda #0
+        sta K_P1                ; src bank 0
+        lda K_CONH
+        clc
+        adc #CONRING
+        sta K_P2                ; src off
+        jsr get_dbr
+        sta K_P3
+        lda K_L1
+        sta K_P4
+        jsr copy24
+        ; advance head
+        lda K_CONH
+        clc
+        adc K_P0
+        sta K_CONH
+        lda K_P0
+        sta 6,s
+        clc
+        rts
+kr_eagain:
+        lda #EAGAIN
+        sec
+        rts
+kr_pipe:
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        sta K_L5                ; pipe id
+        ; ring head/tail at PIPETAB+id*4
+        lda K_L5
+        asl a
+        asl a
+        clc
+        adc #PIPETAB
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        sta K_L6                ; head
+        iny
+        iny
+        lda (K_TMP),y
+        sta K_L7                ; tail
+        lda K_L6
+        cmp K_L7
+        bne krp_have
+        ; empty: EOF if peer closed (refcount < 2), else block
+        ldx K_L3
+        sep #$20
+        lda a:OFT_POOL+O_REF,x
+        rep #$30
+        cmp #2
+        bcc krp_eof
+        ldx K_CUR
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        rep #$30
+        lda #$4000
+        clc
+        adc K_L5
+        sta K_TMP
+        ldx K_CUR
+        sep #$20
+        lda K_TMP
+        sta a:PCB_POOL+P_WCHAN,x
+        lda K_TMP+1
+        sta a:PCB_POOL+P_WCHAN+1,x
+        rep #$30
+        lda K_L1
+        sta a:PCB_POOL+P_WARG,x
+        lda K_L2
+        sta a:PCB_POOL+P_WLEN,x
+        jmp k_block_at
+krp_eof: lda #0
+        sta 6,s
+        clc
+        rts
+krp_have:
+        ; avail = tail - head (mod 256)
+        lda K_L7
+        sec
+        sbc K_L6
+        and #$00FF
+        sta K_P7
+        lda K_L2
+        cmp K_P7
+        bcc krp_n
+        lda K_P7
+krp_n: sta K_P0                ; n
+        ; src 24-bit = PIPERINGS + id*256 + head ; dst = DBR:buf
+        lda K_L5
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; id<<8
+        clc
+        adc #PIPERINGS
+        clc
+        adc K_L6
+        sta K_PTR
+        lda #0
+        sta K_PTR+2
+        ; dst
+        jsr get_dbr
+        sta K_PTR2+2
+        lda K_L1
+        sta K_PTR2
+        stz K_PTR2+1
+        ldy #0
+krp_l:  cpy K_P0
+        bcs krp_ld
+        lda [K_PTR]
+        sta [K_PTR2]
+        inc K_PTR
+        bne krp_a
+        inc K_PTR+1
+        bne krp_a
+        inc K_PTR+2
+krp_a:  inc K_PTR2
+        bne krp_b
+        inc K_PTR2+1
+        bne krp_b
+        inc K_PTR2+2
+krp_b:  iny
+        bra krp_l
+krp_ld: ; advance head, wake writers
+        lda K_L6
+        clc
+        adc K_P0
+        and #$00FF
+        sta K_L6
+        lda K_L5
+        asl a
+        asl a
+        clc
+        adc #PIPETAB
+        sta K_TMP
+        ldy #0
+        lda K_L6
+        sta (K_TMP),y
+        jsr wake_pipe_writers
+        lda K_P0
+        sta 6,s
+        clc
+        rts
+
+; wake_pipe_writers: wake WAIT tasks with wchan in $6000..$6003
+wake_pipe_writers:
+        lda #0
+        sta K_SLOT
+wpw_l:  jsr slot_off
+        sep #$20
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_WAIT
+        rep #$30
+        bne wpw_n
+        lda a:PCB_POOL+P_WCHAN,x
+        and #$FC00
+        cmp #$6000
+        bne wpw_n
+        jsr wake_slot
+wpw_n:  inc K_SLOT
+        lda K_SLOT
+        cmp #32
+        bne wpw_l
+        rts
+
+; k_write (66): A = fd, X = buf, Y = len -> A = bytes written
+k_write:
+        pha                     ; save arg A = fd
+        lda #k_write
+        sta K_TMP3
+        pla
+        sta K_L0
+        stx K_L1
+        sty K_L2
+        lda K_L1
+        sta KSIG                ; 24-bit buf pointer (caller DBR:K_L1) for kw_con
+        lda K_L1+1
+        sta KSIG+1
+        lda K_CDBR
+        sta KSIG+2
+        jsr fd_to_oft
+        bcs kw_badf
+        stx K_L3
+        sep #$20
+        lda a:OFT_POOL+O_TYPE,x
+        rep #$30
+        cmp #T_DEV
+        beq kw_dev
+        cmp #T_FILE
+        beq kw_file
+        cmp #T_PIPE
+        bne brfix0_39
+        jmp kw_pipe
+brfix0_39:
+        cmp #T_DIR
+        beq kw_eisdir
+        lda #EINVAL
+        sec
+        rts
+kw_badf: lda #EBADF
+        sec
+        rts
+kw_eisdir:
+        lda #EISDIR
+        sec
+        rts
+kw_file:
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        sta K_P3
+        lda a:OFT_POOL+O_POS,x
+        sta K_P4
+        lda K_L2
+        sta K_P5
+        jsr get_dbr
+        sta K_P6
+        lda K_L1
+        sta K_P7
+        jsr fs_write
+        ldx K_L3
+        lda a:OFT_POOL+O_POS,x
+        clc
+        adc K_L2
+        sta a:OFT_POOL+O_POS,x
+        lda a:OFT_POOL+O_POS+2,x
+        adc #0
+        sta a:OFT_POOL+O_POS+2,x
+        lda K_L2
+        sta 6,s
+        clc
+        rts
+kw_dev: ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        beq kw_con
+        cmp #1
+        beq kw_nul
+        ; sd0 raw block write
+        lda a:OFT_POOL+O_POS,x
+        sta K_LBA
+        stz K_LBA+2
+        lda K_L2
+        cmp #512
+        bcc kw_sd_n
+        lda #512
+kw_sd_n:sta K_P0
+        lda #0
+        sta K_P1
+        jsr get_dbr
+        sta K_P3
+        lda K_L1
+        sta K_P4
+        ; copy buf -> CACHE_DAT
+        lda K_P0
+        sta K_P0
+        ; src bank = dbr, src off = buf; dst bank 0 off CACHE_DAT
+        jsr get_dbr
+        sta K_P1
+        lda K_L1
+        sta K_P2
+        lda #0
+        sta K_P3
+        lda #CACHE_DAT
+        sta K_P4
+        lda K_P0
+        sta K_P0
+        jsr copy24
+        lda #CACHE_DAT
+        sta K_DST
+        jsr sd_write_block
+        bcs kw_eio
+        ldx K_L3
+        inc a:OFT_POOL+O_POS,x
+        lda K_P0
+        sta 6,s
+        clc
+        rts
+kw_eio: lda #EIO
+        sec
+        rts
+kw_nul: lda K_L2
+        sta 6,s
+        clc
+        rts
+kw_con: ; write bytes to console (polled)
+        ldy #0
+kwc_l:  cpy K_L2
+        bcs kwc_d
+        lda [KSIG],y            ; 24-bit caller-DBR buffer pointer
+        and #$00FF
+        jsr putc
+        iny
+        bra kwc_l
+kwc_d:  lda K_L2
+        sta 6,s
+        clc
+        rts
+kw_pipe:
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        sta K_L5                ; pipe id
+        lda K_L5
+        asl a
+        asl a
+        clc
+        adc #PIPETAB
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        sta K_L6                ; head
+        iny
+        iny
+        lda (K_TMP),y
+        sta K_L7                ; tail
+        ; space = 255 - (tail-head mod 256)
+        lda K_L7
+        sec
+        sbc K_L6
+        and #$00FF
+        sta K_TMP
+        lda #255
+        sec
+        sbc K_TMP
+        sta K_P7                ; space
+        lda K_L2
+        cmp K_P7
+        bcc kwp_n
+        lda K_P7
+        beq kwp_block
+kwp_n: sta K_P0                ; n
+        ; copy buf -> ring[tail..]
+        jsr get_dbr
+        sta K_TMP2+2
+        lda K_L1
+        sta K_TMP2
+        lda K_L5
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; id<<8
+        clc
+        adc #PIPERINGS
+        clc
+        adc K_L7
+        sta K_PTR
+        stz K_PTR+2
+        ldy #0
+kwp_l:  cpy K_P0
+        bcs kwp_ld
+        lda [K_PTR2]
+        sta [K_PTR]
+        inc K_PTR
+        bne kwp_a
+        inc K_PTR+1
+        bne kwp_a
+        inc K_PTR+2
+kwp_a:  inc K_PTR2
+        bne kwp_b
+        inc K_PTR2+1
+        bne kwp_b
+        inc K_PTR2+2
+kwp_b:  iny
+        bra kwp_l
+kwp_ld: ; advance tail, wake readers
+        lda K_L7
+        clc
+        adc K_P0
+        and #$00FF
+        sta K_L7
+        lda K_L5
+        asl a
+        asl a
+        clc
+        adc #PIPETAB
+        sta K_TMP
+        ldy #2
+        lda K_L7
+        sta (K_TMP),y
+        jsr wake_pipe_readers
+        lda K_P0
+        sta 6,s
+        clc
+        rts
+kwp_block:
+        ldx K_CUR
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        rep #$30
+        lda #$6000
+        clc
+        adc K_L5
+        sta K_TMP
+        ldx K_CUR
+        sep #$20
+        lda K_TMP
+        sta a:PCB_POOL+P_WCHAN,x
+        lda K_TMP+1
+        sta a:PCB_POOL+P_WCHAN+1,x
+        rep #$30
+        lda K_L1
+        sta a:PCB_POOL+P_WARG,x
+        lda K_L2
+        sta a:PCB_POOL+P_WLEN,x
+        jmp k_block_at
+
+; wake_pipe_readers: wake WAIT tasks with wchan in $4000..$4003
+wake_pipe_readers:
+        lda #0
+        sta K_SLOT
+wpr_l:  jsr slot_off
+        sep #$20
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_WAIT
+        rep #$30
+        bne wpr_n
+        lda a:PCB_POOL+P_WCHAN,x
+        and #$FC00
+        cmp #$4000
+        bne wpr_n
+        jsr wake_slot
+wpr_n:  inc K_SLOT
+        lda K_SLOT
+        cmp #32
+        bne wpr_l
+        rts
+
+; k_seek (68): A = fd, X:Y = 32-bit offset -> C=0/ESPIPE
+k_seek:
+        sta K_L0
+        stx K_L1
+        sty K_L2
+        jsr fd_to_oft
+        bcs ks_badf
+        stx K_L3
+        sep #$20
+        lda a:OFT_POOL+O_TYPE,x
+        rep #$30
+        cmp #T_FILE
+        beq ksk_file
+        cmp #T_DIR
+        beq ksk_file
+        lda #ESPIPE
+        sec
+        rts
+ks_badf:lda #EBADF
+        sec
+        rts
+ksk_file:
+        ldx K_L3
+        lda K_L1
+        sta a:OFT_POOL+O_POS,x
+        lda K_L2
+        sta a:OFT_POOL+O_POS+2,x
+        stz a:OFT_POOL+O_POS+1,x
+        stz a:OFT_POOL+O_POS+3,x
+        clc
+        rts
+
+; k_ctl (70): A = fd, Y = cmd. 1 GETDEV 2 REWINDDIR 3 READDIR 4 UNLINK 5 MKDIR 6 RMDIR
+k_ctl:  ; path args via DP $02 (DBR-off ptr)
+        sta K_L0
+        sty K_L1
+        jsr fd_to_oft
+        bcs kc2_badf
+        stx K_L3
+        lda K_L1
+        cmp #1
+        beq kc_getdev
+        cmp #2
+        beq kc_rewind
+        cmp #3
+        beq kc_readdir
+        cmp #4
+        bne brfix0_40
+        jmp kc_unlink
+brfix0_40:
+        cmp #5
+        bne brfix0_41
+        jmp kc_mkdir
+brfix0_41:
+        cmp #6
+        bne brfix0_42
+        jmp kc_rmdir
+brfix0_42:
+        lda #ENOSYS
+        sec
+        rts
+kc2_badf:
+        lda #EBADF
+        sec
+        rts
+kc_getdev:
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        sta 6,s
+        clc
+        rts
+kc_rewind:
+        ldx K_L3
+        stz a:OFT_POOL+O_POS,x
+        stz a:OFT_POOL+O_POS+1,x
+        stz a:OFT_POOL+O_POS+2,x
+        stz a:OFT_POOL+O_POS+3,x
+        clc
+        rts
+kc_readdir:
+        ; copy next dirent (32 B) at pos into caller DP $08; A = ino or 0
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        sta K_P3
+        lda a:OFT_POOL+O_POS,x
+        sta K_P4
+        jsr fs_size
+        lda K_P4
+        cmp a:OFT_POOL+O_POS,x
+        bcc kc_rd_end
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        sta K_P3
+        lda a:OFT_POOL+O_POS,x
+        sta K_P4
+        lda #32
+        sta K_P5
+        lda #0
+        sta K_P6
+        lda #DIRBUF
+        sta K_P7
+        jsr fs_read
+        ; copy DIRBUF -> DP $08 (32 B)
+        ldy #0
+kc_rdc:lda a:DIRBUF,y
+        sta $08,y
+        iny
+        cpy #32
+        bne kc_rdc
+        ; advance pos
+        ldx K_L3
+        lda a:OFT_POOL+O_POS,x
+        clc
+        adc #32
+        sta a:OFT_POOL+O_POS,x
+        ; A = ino (DIRBUF+2)
+        lda a:DIRBUF+2
+        sta 6,s
+        clc
+        rts
+kc_rd_end:
+        lda #0
+        sta 6,s
+        clc
+        rts
+kc_unlink:
+        lda $02
+        sta K_P0
+        jsr copy_path_in
+        bcs kc_ntl
+        jsr fs_unlink_path
+        bcs kc_err
+        clc
+        rts
+kc_mkdir:
+        lda $02
+        sta K_P0
+        jsr copy_path_in
+        bcs kc_ntl
+        jsr fs_mkdir_path
+        bcs kc_err
+        clc
+        rts
+kc_rmdir:
+        lda $02
+        sta K_P0
+        jsr copy_path_in
+        bcs kc_ntl
+        jsr fs_unlink_path
+        bcs kc_err
+        clc
+        rts
+kc_ntl: lda #ENAMETOOLONG
+        sec
+        rts
+kc_err: lda K_P9
+        sec
+        rts
+
+; k_dup (72): A = fd, X = target ($FF = lowest free) -> A = new fd
+k_dup:
+        sta K_L0
+        stx K_L1
+        jsr fd_to_oft
+        bcs kd_badf
+        lda K_TMP
+        sta K_L2                ; src idx
+        lda K_L1
+        cmp #$00FF
+        beq kd_low
+        cmp #16
+        bcs kd_inval
+        sta K_L3                ; target fd
+        ; close target if open
+        jsr fd_to_oft_t
+        bcc kd_ct
+        bra kd_set
+kd_ct:  pha
+        lda K_TMP
+        tax
+        jsr oft_ref_dec
+        pla
+kd_set: lda K_L3
+        ldx K_L2
+        jsr fd_set
+        ldx K_L2
+        jsr oft_ref_inc
+        lda K_L3
+        sta 6,s
+        clc
+        rts
+kd_low: jsr fd_alloc
+        bcs kd_emfile
+        sta K_L3
+        bra kd_set
+kd_badf: lda #EBADF
+        sec
+        rts
+kd_inval:
+        lda #EINVAL
+        sec
+        rts
+kd_emfile:
+        lda #EMFILE
+        sec
+        rts
+; fd_to_oft_t: like fd_to_oft but A = fd in K_L3
+fd_to_oft_t:
+        lda K_L3
+        jmp fd_to_oft
+
+; k_pipe (74): -> A = read fd, Y = write fd
+k_pipe:
+        ; find free pipe id 0-3 in K_PIPE_FREE
+        ldy #0
+kpp_l:  cpy #4
+        bcs kpp_full
+        lda bitmask,y
+        and K_PIPE_FREE
+        beq kpp_found
+        iny
+        bra kpp_l
+kpp_found:
+        tya
+        sta K_L0
+        pha
+        lda bitmask,y
+        ora K_PIPE_FREE
+        sta K_PIPE_FREE
+        pla
+        ; zero ring head/tail
+        lda K_L0
+        asl a
+        asl a
+        clc
+        adc #PIPETAB
+        sta K_TMP
+        ldy #0
+        lda #0
+        sta (K_TMP),y
+        iny
+        sta (K_TMP),y
+        iny
+        sta (K_TMP),y
+        iny
+        sta (K_TMP),y
+        ; OFT entry
+        jsr oft_alloc
+        bcs kpp_enfile
+        sta K_L1
+        sep #$20
+        lda #2
+        sta a:OFT_POOL+O_REF,x
+        lda #T_PIPE
+        sta a:OFT_POOL+O_TYPE,x
+        lda K_L0
+        sta a:OFT_POOL+O_INO,x
+        stz a:OFT_POOL+O_INO+1,x
+        rep #$30
+        ; two fds
+        jsr fd_alloc
+        bcs kpp_emfile
+        sta K_L2
+        pha
+        ldx K_L1
+        jsr fd_set
+        pla
+        pha
+        sta 6,s                 ; A = read fd
+        jsr fd_alloc
+        bcs kpp_emfile
+        tay
+        pha
+        ldx K_L1
+        tya
+        jsr fd_set
+        pla
+        sta 4,s                 ; Y = write fd
+        pla
+        clc
+        rts
+kpp_full:
+        lda #ENFILE
+        sec
+        rts
+kpp_enfile:
+        lda #ENFILE
+        sec
+        rts
+kpp_emfile:
+        lda #EMFILE
+        sec
+        rts
+
+; k_chdir (76): X = path -> C=0
+k_chdir:
+        stx K_P0
+        jsr copy_path_in
+        bcs kcd_ntl
+        jsr fs_lookup_path
+        bcs kcd_enoent
+        lda K_P4
+        cmp #T_DIR
+        bne kcd_notdir
+        ldx K_CUR
+        lda K_P3
+        sta a:PCB_POOL+P_CWD,x
+        ; store path string into DP $60
+        ldy #0
+kcd_s:  lda a:PATHBUF,y
+        sta $60,y
+        beq kcd_d
+        iny
+        cpy #127
+        bne kcd_s
+kcd_d:  clc
+        rts
+kcd_ntl: lda #ENAMETOOLONG
+        sec
+        rts
+kcd_enoent:
+        lda #ENOENT
+        sec
+        rts
+kcd_notdir:
+        lda #ENOTDIR
+        sec
+        rts
+
+; k_getwd (78): X = buf -> A = cwd ino, path copied
+k_getwd:
+        stx K_P0
+        ldy #0
+kgw_l:  lda $60,y
+        sta (K_P0),y
+        beq kgw_d
+        iny
+        cpy #127
+        bne kgw_l
+kgw_d:  ldx K_CUR
+        lda a:PCB_POOL+P_CWD,x
+        sta 6,s
+        clc
+        rts
+
+; ================= UART0 + banner =================
+uart0_init:
+        rep #$30
+        lda #CSR_9600_8N1
+        sta a:U0_CSR
+        lda #IER_RX_EN
+        sta a:U0_IER
+        rts
+
+putc:                           ; A = byte, 16-bit context; polled TX
+        pha
+pc_w:   lda a:U0_STS
+        and #$0080
+        beq pc_w
+        pla
+        sta a:U0_TXD
+        rts
+
+; uart0_rx_isr: drain RX into CONRING, wake console readers
+uart0_rx_isr:
+        sep #$20
+        lda a:U0_STS
+        and #$01
+        beq uis_d
+        rep #$30
+        lda a:U0_RXD
+        and #$00FF
+        sep #$20
+        ldx K_CONTAIL
+        sta a:CONRING,x
+        inx
+        txa
+        and #$3F
+        cmp K_CONH
+        beq uis_drop
+        sta K_CONTAIL
+uis_drop:
+        bra uart0_rx_isr
+uis_d:  rep #$30
+        jsr wake_con_readers
+        rts
+
+wake_con_readers:
+        lda #0
+        sta K_SLOT
+wcr_l:  jsr slot_off
+        sep #$20
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_WAIT
+        rep #$30
+        bne wcr_n
+        lda a:PCB_POOL+P_WCHAN,x
+        cmp #WCHAN_CON
+        bne wcr_n
+        jsr wake_slot
+wcr_n:  inc K_SLOT
+        lda K_SLOT
+        cmp #32
+        bne wcr_l
+        rts
+
+; ================= boot spawn + demo tasks =================
+boot_spawn:
+        sep #$30                ; byte-wise path copy (ledger D11)
+        ldx #0
+bs_l:   lda bootpath,x
+        sta a:PATHBUF,x
+        beq bs_d
+        inx
+        bra bs_l
+bs_d:   rep #$30
+        stz K_L8
+        stz K_L9
+        jsr fs_lookup_path
+        bcc bs_go
+        rts
+bs_go:  jsr load_image
+        rts
+bootpath: .byte "/bin/main.x65",0
+
 idle_loop:
         ldx #0
         jsr log_slot
+        lda a:KDP+K_CONH
+        cmp a:KDP+K_CONTAIL
+        beq idle_loop
+        lda a:KDP+K_CONH
+        clc
+        adc #CONRING
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        and #$00FF
+        inc a:KDP+K_CONH
+        cmp #$0D
+        beq idle_cr
+        jsr putc
         bra idle_loop
+idle_cr:
+        lda #$0A
+        jsr putc
+        ldx #0
+idle_p: lda prompt,x
+        and #$00FF
+        beq idle_loop
+        jsr putc
+        inx
+        bra idle_p
 
 task1:  ldx #1
         bra demo
@@ -494,8 +5454,8 @@ demo:   jsr log_slot
         cop #$06                ; PROC_YIELD
         bra demo
 
-log_slot:                       ; X = slot: append to SCHEDLOG
-        lda a:KDP+K_LOGIX       ; absolute: task DP is not the kernel DP
+log_slot:
+        lda a:KDP+K_LOGIX
         cmp #LOGMAX
         bcs ls_done
         tay
@@ -503,24 +5463,6 @@ log_slot:                       ; X = slot: append to SCHEDLOG
         sta SCHEDLOG,y
         inc a:KDP+K_LOGIX
 ls_done: rts
-
-; ================= uart0 + banner (Phase 0 path, colored §11) =========
-uart0_init:
-        rep #$30
-        lda #CSR_9600_8N1
-        sta a:U0_CSR
-        lda #0
-        sta a:U0_IER
-        rts
-
-putc:                           ; A = byte, 16-bit context; polled TX
-        pha
-pc_w:   lda a:U0_STS
-        and #$0080              ; STS_TX_EMPTY (bit 7 of low byte)
-        beq pc_w
-        pla
-        sta a:U0_TXD
-        rts
 
 print_banner:
         ldx #0
@@ -531,37 +5473,67 @@ pb_l:   lda banner,x
         inx
         bra pb_l
 pb_done:
-        rts
+        ldx #0
+pb_p:   lda prompt,x
+        and #$00FF
+        beq pb_pd
+        jsr putc
+        inx
+        bra pb_p
+pb_pd:  rts
 
 banner:
-        .byte $1b,"[33m"
-        .byte "  _____   ____        /   __  __   _____    _   _     ____    _____   _   _\r\n"
-        .byte $1b,"[33m"
-        .byte " / ____| |  _ \\      /   |  \\/  | |  ___|  | \\ | |   / ___|  / ____| | | | |\r\n"
-        .byte $1b,"[1;33m"
-        .byte " | |     | |_) |    /    | |\\/| | | |_     |  \\| |   \\___ \\  | |     | |_| |\r\n"
-        .byte $1b,"[33;43m"
-        .byte " | |___  |  __/    /     | |  | | | |___   | |\\  |    ___) | | |___  |  _  |\r\n"
-        .byte $1b,"[33;43m"
-        .byte " \\_____| |_|     /       |_|  |_| |_____|  |_| \\_|   |____/  \\_____| |_| |_|\r\n"
-        .byte $1b,"[0m"
-        .byte "    CP/MENSCH REV A -- MICROCOMPUTER DISK OPERATING SYSTEM\r\n"
-        .byte "    65816 @ 3.6864 MHZ   1 MB RAM   64 TASKS   100 HZ TICK\r\n"
-        .byte "    SD: MOUNTED (hd6fs v3)\r\n"
-        .byte $1b,"[33m/>"
-        .byte 0
+        .byte $1b,$5b,$33,$33,$6d,$20,$20,$5f,$5f,$5f,$5f,$5f,$20,$20,$20,$5f
+        .byte $5f,$5f,$5f,$20,$20,$20,$20,$20,$20,$20,$20,$2f,$20,$20,$20,$5f
+        .byte $5f,$20,$20,$5f,$5f,$20,$20,$20,$5f,$5f,$5f,$5f,$5f,$20,$20,$20
+        .byte $20,$5f,$20,$20,$20,$5f,$20,$20,$20,$20,$20,$5f,$5f,$5f,$5f,$20
+        .byte $20,$20,$20,$5f,$5f,$5f,$5f,$5f,$20,$20,$20,$5f,$20,$20,$20,$5f
+        .byte $0d,$0a,$1b,$5b,$33,$33,$6d,$20,$2f,$20,$5f,$5f,$5f,$5f,$7c,$20
+        .byte $7c,$20,$20,$5f,$20,$5c,$20,$20,$20,$20,$20,$20,$2f,$20,$20,$20
+        .byte $7c,$20,$20,$5c,$2f,$20,$20,$7c,$20,$7c,$20,$20,$5f,$5f,$5f,$7c
+        .byte $20,$20,$7c,$20,$5c,$20,$7c,$20,$7c,$20,$20,$20,$2f,$20,$5f,$5f
+        .byte $5f,$7c,$20,$20,$2f,$20,$5f,$5f,$5f,$5f,$7c,$20,$7c,$20,$7c,$20
+        .byte $7c,$20,$7c,$0d,$0a,$1b,$5b,$31,$3b,$33,$33,$6d,$20,$7c,$20,$7c
+        .byte $20,$20,$20,$20,$20,$7c,$20,$7c,$5f,$29,$20,$7c,$20,$20,$20,$20
+        .byte $2f,$20,$20,$20,$20,$7c,$20,$7c,$5c,$2f,$7c,$20,$7c,$20,$7c,$20
+        .byte $7c,$5f,$20,$20,$20,$20,$20,$7c,$20,$20,$5c,$7c,$20,$7c,$20,$20
+        .byte $20,$5c,$5f,$5f,$5f,$20,$5c,$20,$20,$7c,$20,$7c,$20,$20,$20,$20
+        .byte $20,$7c,$20,$7c,$5f,$7c,$20,$7c,$0d,$0a,$1b,$5b,$33,$33,$3b,$34
+        .byte $33,$6d,$20,$7c,$20,$7c,$5f,$5f,$5f,$20,$20,$7c,$20,$20,$5f,$5f
+        .byte $2f,$20,$20,$20,$20,$2f,$20,$20,$20,$20,$20,$7c,$20,$7c,$20,$20
+        .byte $7c,$20,$7c,$20,$7c,$20,$7c,$5f,$5f,$5f,$20,$20,$20,$7c,$20,$7c
+        .byte $5c,$20,$20,$7c,$20,$20,$20,$20,$5f,$5f,$5f,$29,$20,$7c,$20,$7c
+        .byte $20,$7c,$5f,$5f,$5f,$20,$20,$7c,$20,$20,$5f,$20,$20,$7c,$0d,$0a
+        .byte $1b,$5b,$33,$33,$3b,$34,$33,$6d,$20,$5c,$5f,$5f,$5f,$5f,$5f,$7c
+        .byte $20,$7c,$5f,$7c,$20,$20,$20,$20,$20,$2f,$20,$20,$20,$20,$20,$20
+        .byte $20,$7c,$5f,$7c,$20,$20,$7c,$5f,$7c,$20,$7c,$5f,$5f,$5f,$5f,$5f
+        .byte $7c,$20,$20,$7c,$5f,$7c,$20,$5c,$5f,$7c,$20,$20,$20,$7c,$5f,$5f
+        .byte $5f,$5f,$2f,$20,$20,$5c,$5f,$5f,$5f,$5f,$5f,$7c,$20,$7c,$5f,$7c
+        .byte $20,$7c,$5f,$7c,$0d,$0a,$1b,$5b,$30,$6d,$20,$20,$20,$20,$43,$50
+        .byte $2f,$4d,$45,$4e,$53,$43,$48,$20,$52,$45,$56,$20,$41,$20,$2d,$2d
+        .byte $20,$4d,$49,$43,$52,$4f,$43,$4f,$4d,$50,$55,$54,$45,$52,$20,$44
+        .byte $49,$53,$4b,$20,$4f,$50,$45,$52,$41,$54,$49,$4e,$47,$20,$53,$59
+        .byte $53,$54,$45,$4d,$0d,$0a,$20,$20,$20,$20,$36,$35,$38,$31,$36,$20
+        .byte $40,$20,$33,$2e,$36,$38,$36,$34,$20,$4d,$48,$5a,$20,$20,$20,$31
+        .byte $20,$4d,$42,$20,$52,$41,$4d,$20,$20,$20,$36,$34,$20,$54,$41,$53
+        .byte $4b,$53,$20,$20,$20,$31,$30,$30,$20,$48,$5a,$20,$54,$49,$43,$4b
+        .byte $0d,$0a,$20,$20,$20,$20,$53,$44,$3a,$20,$4d,$4f,$55,$4e,$54,$45
+        .byte $44,$20,$28,$68,$64,$36,$66,$73,$20,$76,$33,$29,$0d,$0a
+        .byte $00
+
+prompt: .byte "/>", $00
 
 halt:   bra halt
 
-; ================= vectors (flash page 0, canvas §15/§26b) =============
+; ================= vectors =================
         .segment "VECTORS"
-        .word $0000, $0000     ; $FFE0/$FFE2 reserved
-        .word k_cop             ; $FFE4 COP
-        .word halt              ; $FFE6 BRK
-        .word halt              ; $FFE8 ABORT
-        .word halt              ; $FFEA NMI
-        .word $0000             ; $FFEC reserved
-        .word k_irq             ; $FFEE IRQ
-        .word $0000, $0000, $0000, $0000, $0000, $0000  ; $FFF0-$FFFB
-        .word k_reset           ; $FFFC RESET
-        .word $0000             ; $FFFE
+        .word $0000, $0000
+        .word k_cop
+        .word halt
+        .word halt
+        .word halt
+        .word $0000
+        .word k_irq
+        .word $0000, $0000, $0000, $0000, $0000, $0000
+        .word k_reset
+        .word $0000
