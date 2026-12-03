@@ -317,3 +317,18 @@ checked against the datasheets in `docs/` (§26b).
   pla-pulled ino is garbage ($87/$1bf) -> stack imbalance inside fs_write.
   Root size reads back 64 not 288. Next: trace K_LBA computation in fs_write.
 - Regression: `./rebuild.sh` green.
+
+## D16d — fs_inode_read/write must save ino across cache_get (2026-12-03)
+
+- Both re-read K_P3 after `jsr cache_get` for the (ino%8)*64 offset, but
+  cache_get's copy24 zeroes K_P3 -> offset computed from ino 0 -> the inode
+  landed at slot 0 of the sector (observed: ino 8 written instead of ino 15).
+  Both now pha/pla the ino around cache_get.
+- fs_write keeps the ino in K_P8 (callees clobber K_P3): fw_upd and both
+  chunk-link paths reload K_P3 from K_P8 before fs_inode_write.
+- Trace now shows correct LBAs: create -> inode $f at LBA $5, dirent append ->
+  LBA $110 (root block 272), content -> LBA $80. But fsck of the after-image
+  still fails (block 280 referenced twice, bad inode refs) — fs_get_ptr/fw
+  ptr decode still off. Next: trace fs_get_ptr K_P6 vs INOBUF ptr during the
+  dirent append.
+- Regression: `./rebuild.sh` green.

@@ -3114,6 +3114,7 @@ ci_l:   sta a:CACHE_HDR+4,x     ; valid = 0
 ; fs_inode_read: K_P3 = ino -> INOBUF (64 B)
 fs_inode_read:
         lda K_P3
+        pha                     ; ino: cache_get clobbers K_P3 (ledger D16d)
         lsr a
         lsr a
         lsr a                   ; ino/8
@@ -3127,7 +3128,7 @@ fs_inode_read:
         rep #$30
         jsr cache_get
         ; copy 64 B from cache + (ino%8)*64 to INOBUF
-        lda K_P3
+        pla
         and #$07
         asl a
         asl a
@@ -3152,6 +3153,7 @@ fs_inode_read:
 ; fs_inode_write: INOBUF -> inode block of K_P3
 fs_inode_write:
         lda K_P3
+        pha                     ; ino: cache_get clobbers K_P3 (ledger D16d)
         lsr a
         lsr a
         lsr a
@@ -3164,7 +3166,7 @@ fs_inode_write:
         sta K_LBA+2
         rep #$30
         jsr cache_get
-        lda K_P3
+        pla
         and #$07
         asl a
         asl a
@@ -3569,6 +3571,7 @@ fs_write:
         ; fs_inode_read clobbers K_P3/K_P4 (ledger D12): keep ino on the stack
         ; until fw_upd, save off across the call
         lda K_P3
+        sta K_P8                ; ino: callees clobber K_P3 (ledger D16c)
         pha                     ; ino (pulled at fw_upd/fw_nospc)
         lda K_P4
         pha                     ; off (16-bit)
@@ -3651,6 +3654,8 @@ fw_bm:  lda K_L5
         sta a:INOBUF,x
         lda #0
         sta a:INOBUF+2,x
+        lda K_P8
+        sta K_P3
         jsr fs_inode_write
         jmp fw_re
 fw_ind:
@@ -3698,6 +3703,8 @@ fw_ib:  lda K_L5
         lda K_CADDR
         sta K_DST
         jsr sd_write_block
+        lda K_P8
+        sta K_P3
         jsr fs_inode_write
 fw_ind2:
         lda a:INOBUF+20
@@ -3790,15 +3797,15 @@ fw_n1:  sta K_P7
         sta K_L3
         jmp fw_l
 fw_upd: ; update size/mtime if grew
-        pla
-        sta K_P3                ; ino
-        sta K_L9                ; keep: fs_inode_read clobbers K_P3 (ledger D16)
+        pla                     ; drop stacked ino
+        lda K_P8
+        sta K_P3                ; ino (K_P8 survives the loop, ledger D16c)
         lda K_L1
         cmp K_L0
         bcc fw_noupd
         beq fw_noupd
         jsr fs_inode_read
-        lda K_L9
+        lda K_P8
         sta K_P3
         lda K_L1
         sta a:INOBUF+4
