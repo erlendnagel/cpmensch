@@ -303,3 +303,17 @@ checked against the datasheets in `docs/` (§26b).
   fs_alloc_inode/fs_inode_read/fs_size; fw_upd's stacked ino also garbage
   ($13f/$87/$8f). Next target: watch $028E (K_L8) during steps 285k-362k.
 - Regression: `./rebuild.sh` green.
+
+## D16c — fs_create_path: dir ino kept on stack across fs_dir_find; fci uses K_L2/K_L9 stack (2026-12-03)
+
+- fcp_chk/fmd_chk pushed the dir ino before fs_dir_find (which clobbers K_L*)
+  and restored it into K_L2 for fs_create_inode; fci_nd uses K_L2 for the
+  append and pushes the new ino (K_L9) across fs_write.
+- Verified by trace: fci entry K_L2=1 (root), create writes inode $f type 1
+  at LBA $5, dirent append is fs_write(ino=1, off=$120, len=$20), content
+  writes are fs_write(ino=$f, off=0/1/2, len=1).
+- Remaining: dirent lands at sector 20 (inode-table region, not dstart+272)
+  -> fs_write/fs_get_ptr LBA math or root ptr read still wrong; fw_upd's
+  pla-pulled ino is garbage ($87/$1bf) -> stack imbalance inside fs_write.
+  Root size reads back 64 not 288. Next: trace K_LBA computation in fs_write.
+- Regression: `./rebuild.sh` green.

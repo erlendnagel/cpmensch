@@ -4087,13 +4087,13 @@ fci_n:  cpy a:COMPBUF
         iny
         bra fci_n
 fci_nd: rep #$30
-        ; append at dir size
-        lda K_L8
+        ; append at dir size (dir ino in K_L2, not K_L8: fs_write clobbers K_L*)
+        lda K_L2
         sta K_P3
         jsr fs_size
         lda K_P4
         sta K_L7                ; dir size = append offset
-        lda K_L8
+        lda K_L2
         sta K_P3
         lda K_L7
         sta K_P4
@@ -4103,8 +4103,10 @@ fci_nd: rep #$30
         sta K_P6
         lda #DIRBUF
         sta K_P7
-        jsr fs_write
         lda K_L9
+        pha                     ; new ino: fs_write clobbers K_L* (ledger D16b)
+        jsr fs_write
+        pla
         sta K_P3
         clc
         rts
@@ -4138,11 +4140,17 @@ fcp_cwd:ldx K_CUR
         lda a:PCB_POOL+P_CWD,x
         sta K_L2
 fcp_chk:lda K_L2
+        pha                     ; dir ino: fs_dir_find/fs_read clobber K_L* (ledger D16b)
         sta K_P3
         jsr fs_dir_find
-        bcc fcp_eexist
+        bcc fcp_eexist_pop
+        pla
+        sta K_L2
         lda #T_FILE
         jmp fs_create_inode
+fcp_eexist_pop:
+        pla
+        bra fcp_eexist
 fcp_enoent:
         lda #ENOENT
         sta K_P9
@@ -4184,12 +4192,18 @@ fmd_cwd:ldx K_CUR
         lda a:PCB_POOL+P_CWD,x
         sta K_L2
 fmd_chk:lda K_L2
+        pha                     ; dir ino: fs_dir_find/fs_read clobber K_L* (ledger D16b)
         sta K_P3
         jsr fs_dir_find
-        bcc fmd_eexist
+        bcc fmd_eexist_pop
+        pla
+        sta K_L2
         lda #T_DIR
         jsr fs_create_inode
         rts
+fmd_eexist_pop:
+        pla
+        bra fmd_eexist
 fmd_enoent:
         lda #ENOENT
         sta K_P9
