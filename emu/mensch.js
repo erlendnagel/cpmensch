@@ -405,14 +405,14 @@ class Machine {
       case 0x4A: this.setA(shift(this, "lsr", this.getA())); break;
       case 0x2A: this.setA(shift(this, "rol", this.getA())); break;
       case 0x6A: this.setA(shift(this, "ror", this.getA())); break;
-      case 0x06: { const e = this.ea("dp"); this.store(e, shift(this, "asl", this.load(e, 1)), 1); break; }
-      case 0x46: { const e = this.ea("dp"); this.store(e, shift(this, "lsr", this.load(e, 1)), 1); break; }
-      case 0x26: { const e = this.ea("dp"); this.store(e, shift(this, "rol", this.load(e, 1)), 1); break; }
-      case 0x66: { const e = this.ea("dp"); this.store(e, shift(this, "ror", this.load(e, 1)), 1); break; }
-      case 0x0E: { const e = this.ea("abs"); this.store(e, shift(this, "asl", this.load(e, 1)), 1); break; }
-      case 0x4E: { const e = this.ea("abs"); this.store(e, shift(this, "lsr", this.load(e, 1)), 1); break; }
-      case 0x2E: { const e = this.ea("abs"); this.store(e, shift(this, "rol", this.load(e, 1)), 1); break; }
-      case 0x6E: { const e = this.ea("abs"); this.store(e, shift(this, "ror", this.load(e, 1)), 1); break; }
+      case 0x06: { const e = this.ea("dp"); const w = (M & this.p) ? 1 : 2; this.store(e, shift(this, "asl", this.load(e, w)), w); break; }
+      case 0x46: { const e = this.ea("dp"); const w = (M & this.p) ? 1 : 2; this.store(e, shift(this, "lsr", this.load(e, w)), w); break; }
+      case 0x26: { const e = this.ea("dp"); const w = (M & this.p) ? 1 : 2; this.store(e, shift(this, "rol", this.load(e, w)), w); break; }
+      case 0x66: { const e = this.ea("dp"); const w = (M & this.p) ? 1 : 2; this.store(e, shift(this, "ror", this.load(e, w)), w); break; }
+      case 0x0E: { const e = this.ea("abs"); const w = (M & this.p) ? 1 : 2; this.store(e, shift(this, "asl", this.load(e, w)), w); break; }
+      case 0x4E: { const e = this.ea("abs"); const w = (M & this.p) ? 1 : 2; this.store(e, shift(this, "lsr", this.load(e, w)), w); break; }
+      case 0x2E: { const e = this.ea("abs"); const w = (M & this.p) ? 1 : 2; this.store(e, shift(this, "rol", this.load(e, w)), w); break; }
+      case 0x6E: { const e = this.ea("abs"); const w = (M & this.p) ? 1 : 2; this.store(e, shift(this, "ror", this.load(e, w)), w); break; }
       /* --- transfers --- */
       case 0xAA: this.setXY("x", this.getA()); break;
       case 0xA8: this.setXY("y", this.getA()); break;

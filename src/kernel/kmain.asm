@@ -770,7 +770,9 @@ kop_enosys:
 kop_exit:
         bcc ke_ok
         ldy #0
-        sta (K_CDP),y           ; errno -> caller DP $00 (C=1 => errno != 0)
+        sep #$20
+        sta (K_CDP),y           ; errno -> caller DP $00 (8-bit: DP $01 holds flags)
+        rep #$30
 ke_ok:  plx
         ply
         sty K_TMP2            ; save result Y: the sts pseudo (LDY #0 + store) zeroes
@@ -4896,6 +4898,7 @@ k_read:
         sep #$20
         lda a:OFT_POOL+O_TYPE,x
         rep #$30
+        and #$00FF
         cmp #T_DEV
         beq kr_dev
         cmp #T_FILE
@@ -5071,7 +5074,12 @@ kr_pipe:
         rep #$30
         cmp #2
         bcc krp_eof
-        ldx K_CUR
+        ldy #1
+        lda (K_CDP),y           ; caller DP flags: bit 0 = stdin nonblocking
+        and #$01
+        beq krp_blk
+        jmp kr_eagain
+krp_blk: ldx K_CUR
         sep #$20
         lda #S_WAIT
         sta a:PCB_POOL+P_STATE,x
@@ -5213,6 +5221,7 @@ k_write:
         sep #$20
         lda a:OFT_POOL+O_TYPE,x
         rep #$30
+        and #$00FF
         cmp #T_DEV
         beq kw_dev
         cmp #T_FILE
@@ -5417,7 +5426,12 @@ kwp_ld: ; advance tail, wake readers
         clc
         rts
 kwp_block:
-        ldx K_CUR
+        ldy #1
+        lda (K_CDP),y           ; caller DP flags: bit 1 = stdout nonblocking
+        and #$02
+        beq kwp_blk
+        jmp kr_eagain
+kwp_blk: ldx K_CUR
         sep #$20
         lda #S_WAIT
         sta a:PCB_POOL+P_STATE,x
@@ -5471,6 +5485,7 @@ k_seek:
         sep #$20
         lda a:OFT_POOL+O_TYPE,x
         rep #$30
+        and #$00FF
         cmp #T_FILE
         beq ksk_file
         cmp #T_DIR

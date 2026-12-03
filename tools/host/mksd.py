@@ -197,7 +197,8 @@ def build(out_path, size_kb, files):
         name, path = spec.split("=", 1)
         if "/" in name:
             d, base = name.split("/", 1)
-            fs.new_file(base, dir_ino_of(d), open(path, "rb").read())
+            parent = root if d == "" else dir_ino_of(d)
+            fs.new_file(base, parent, open(path, "rb").read())
         else:
             fs.new_file(name + ".x65", bin_ino, open(path, "rb").read())
     img = fs.serialize()
