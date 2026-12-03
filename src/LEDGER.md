@@ -332,3 +332,24 @@ checked against the datasheets in `docs/` (§26b).
   ptr decode still off. Next: trace fs_get_ptr K_P6 vs INOBUF ptr during the
   dirent append.
 - Regression: `./rebuild.sh` green.
+
+## D17 — fs write path lands data correctly: fs_inode_write block base + fw_upd size store (2026-12-03)
+
+- Traced fs_get_ptr decode with a register probe (K_* cells are KDP=$0200-relative):
+  decode was correct all along (stored ptr $111 -> K_P6=$110 -> LBA 272 for the
+  root dirent append; chunk $80 for f.txt content). The real corruption was in
+  fs_inode_write: it passed K_DST = K_CADDR + (ino%8)*64 to sd_write_block, but
+  sd_xfer_sync writes 512 bytes starting AT K_DST, so every inode sector was
+  written shifted by slot*64 (ino 15 landed at slot 0 of sector 5, clobbering
+  ino 8; ino 12 got bin's ptr -> "block 280 referenced twice"). Now passes
+  K_DST = K_CADDR (block base); copy24 dest still base+slot.
+- fw_upd stored the new size with a 16-bit `sta a:INOBUF+4` followed by
+  `stz a:INOBUF+5`, which zeroed the high byte: root size $140 became $40,
+  so fsck walked only 2 dirents ("chunk 264/288 bitmap set but unreferenced").
+  Removed the stz; the 16-bit store covers +4/+5.
+- Verified: `echo X > /f.txt` run now ends fsck-clean (21 data blocks
+  referenced), ino 15 = type 1 size 3 ptr $81 at sector 5 slot 7, dirent
+  "f.txt" ino 15 in block 272, content "X\r\n" in block 128.
+- Remaining (separate Step 2b items): `cat /f.txt` prints nothing (child-entry
+  frame argc bug) and post-external parent-shell corruption (/bin/.x6 garbage).
+- Regression: `./rebuild.sh` green.
