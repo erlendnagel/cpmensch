@@ -287,3 +287,19 @@ checked against the datasheets in `docs/` (§26b).
   natural `and/ora (K_TMP),y`.
 - Regression: `./rebuild.sh` green; `echo X > /f.txt` still completes
   (dirent lands), same remaining fs issues as D15c.
+
+## D16b — K_SB_* hi-byte 16-bit reads + K_P3 clobber reloads (2026-12-03)
+
+- `lda K_SB_BITMAP+1` in 16-bit mode loaded the word at $0246, spanning into
+  K_SB_BITMAPN -> K_LBA hi word became $0200 -> bitmap writes went to bogus
+  LBA $02000004+. All four `K_SB_*+1` read sites now pin sep #$20 (hi byte
+  only).
+- fs_create_inode and fw_upd called fs_inode_write after fs_inode_read, which
+  zeroes K_P3 -> inode 0 written instead of the file's ino. Both now reload
+  K_P3 from K_L9 across the fs_inode_read.
+- Verified: create writes inode $f (type 1) at LBA $5; dirent "f.txt" lands.
+- Remaining: the dirent-append fs_write and the content fs_write both run
+  with ino=$20 (not root 1 / file $f) — K_L8/K_L9 clobbered across
+  fs_alloc_inode/fs_inode_read/fs_size; fw_upd's stacked ino also garbage
+  ($13f/$87/$8f). Next target: watch $028E (K_L8) during steps 285k-362k.
+- Regression: `./rebuild.sh` green.

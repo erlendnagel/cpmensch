@@ -3120,9 +3120,11 @@ fs_inode_read:
         clc
         adc K_SB_ISTART
         sta K_LBA
-        lda K_SB_ISTART+1
+        sep #$20                ; hi byte only: 16-bit load would span into the
+        lda K_SB_ISTART+1       ; next K_SB cell (ledger D16)
         adc #0
         sta K_LBA+2
+        rep #$30
         jsr cache_get
         ; copy 64 B from cache + (ino%8)*64 to INOBUF
         lda K_P3
@@ -3156,9 +3158,11 @@ fs_inode_write:
         clc
         adc K_SB_ISTART
         sta K_LBA
+        sep #$20                ; hi byte only (ledger D16)
         lda K_SB_ISTART+1
         adc #0
         sta K_LBA+2
+        rep #$30
         jsr cache_get
         lda K_P3
         and #$07
@@ -3279,9 +3283,11 @@ fac_l:  lda K_P0
         clc
         adc K_SB_BITMAP
         sta K_LBA
-        lda K_SB_BITMAP+1
+        sep #$20                ; hi byte only: 16-bit load at BITMAP+1 spans
+        lda K_SB_BITMAP+1       ; into BITMAPN (ledger D16)
         adc #0
         sta K_LBA+2
+        rep #$30
         jsr cache_get
         pla
         and #$07
@@ -3397,9 +3403,11 @@ bm_addr:
         clc
         adc K_SB_BITMAP
         sta K_LBA
+        sep #$20                ; hi byte only (ledger D16)
         lda K_SB_BITMAP+1
         adc #0
         sta K_LBA+2
+        rep #$30
         pla
         rts
 
@@ -3784,11 +3792,14 @@ fw_n1:  sta K_P7
 fw_upd: ; update size/mtime if grew
         pla
         sta K_P3                ; ino
+        sta K_L9                ; keep: fs_inode_read clobbers K_P3 (ledger D16)
         lda K_L1
         cmp K_L0
         bcc fw_noupd
         beq fw_noupd
         jsr fs_inode_read
+        lda K_L9
+        sta K_P3
         lda K_L1
         sta a:INOBUF+4
         stz a:INOBUF+5
@@ -4046,7 +4057,9 @@ fs_create_inode:
         bcs fci_full
         sta K_L9                ; new ino
         sta K_P3
-        jsr fs_inode_read       ; zeros
+        jsr fs_inode_read       ; zeros (clobbers K_P3, ledger D16)
+        lda K_L9
+        sta K_P3
         lda K_P8
         sta a:INOBUF
         lda #1
