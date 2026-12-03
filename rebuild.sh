@@ -20,8 +20,11 @@ for f in \
   tools/host/build.sh \
   tests/t00boot.js \
   tests/t01sched.js \
+  tests/t02shell.js \
   tests/input/t00boot.txt \
-  tests/golden/t00boot.console.txt
+  tests/input/t02shell.txt \
+  tests/golden/t00boot.console.txt \
+  tests/golden/t02shell.console.txt
 do
   [ -f "$f" ] || { echo "rebuild: missing $f"; exit 1; }
 done

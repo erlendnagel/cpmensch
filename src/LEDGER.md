@@ -70,3 +70,24 @@ checked against the datasheets in `docs/` (§26b).
 - Root cause: none — verification step; D5's open list is stale relative to the merged Phase 1 kernel.
 - Verified: `./rebuild.sh` green (t00boot + t01sched PASS byte-exact; fsck clean on the 8192-block sd.img). KJTAB in `src/kernel/kmain.asm` dispatches the full §10d surface with handler bodies present: PROC 0-12 (k_new with the o65 loader resolving `/bin/<name>.x65`, WAIT, EXIT, YIELD, SLEEP, RFORK, GETPID), IPC 20/22 (RENDZ/NOTE), MEM 40-44 (SBRK/SHRINK/MEM_INFO), IO 60-78 (OPEN/CLOSE/READ/WRITE/SEEK/CTL/DUP/PIPE/CHDIR/GETWD). hd6fs v3, write-through LRU block cache, and the CH376 request-queue driver are in the kernel; boot spawns `/bin/sh.x65`; `tools/host/build.sh` packs applets and `/etc/rc.cmd` into the SD image.
 - Regression: `./rebuild.sh` (tests/t00boot.js, tests/t01sched.js, mksd fsck).
+
+## D7 — Phase 2 Step 1: shell v1 locked by byte-exact acceptance test (2026-12-03)
+
+- Symptom: the working Phase 2 shell v1 (`src/shell/sh.asm`: cwd+">" prompt, line
+  editor, echo/cd/pwd/exit builtins, PROC_NEW+WAIT externals, /etc/rc.cmd at
+  boot) had no byte-exact acceptance script; only the boot stub (t00boot) and
+  the scheduler (t01sched) were guarded. A previous one-shot attempt to finish
+  the whole shell failed at the save step, so Step 1 adds the golden net first.
+- Root cause: none — test scaffolding only, no sh.asm changes.
+- Fix: `tests/t02shell.js` + `tests/input/t02shell.txt` +
+  `tests/golden/t02shell.console.txt` (714 B), wired into rebuild.sh. The test
+  boots build/kernel.bin with build/sd.img, injects
+  `echo HELLO SHELL / pwd / cd / / pwd / hello / exit` and requires a
+  byte-exact console match. Note: input must be injected up front with the
+  full 3M-step budget (t01sched style) — the run() quiet-window heuristic
+  stops during boot otherwise, before the UART RX IRQ is live.
+- On record: after `exit` the emulator console deterministically shows 18 NUL
+  bytes then a fresh `/> ` (stable across runs, captured in the golden);
+  looks like the shell-exit path re-entering console output. Latent oddity,
+  not fixed in this step; revisit when pipelines land (Step 3).
+- Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, mksd fsck).

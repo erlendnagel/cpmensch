@@ -1,0 +1,1 @@
+echo HELLO SHELLpwdcd /pwdhelloexit
