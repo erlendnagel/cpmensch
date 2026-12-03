@@ -3191,9 +3191,9 @@ fs_inode_write:
         lda K_DST
         sta K_P4
         jsr copy24
-        lda K_DST
-        sta K_DST
-        jsr sd_write_block
+        lda K_CADDR
+        sta K_DST               ; sd_write_block wants the 512-byte block base,
+        jsr sd_write_block      ; not base+slot (ledger D17)
         rts
 
 ; fs_size: K_P3 = ino -> K_P4 = size lo, K_P5 = size hi
@@ -3808,9 +3808,8 @@ fw_upd: ; update size/mtime if grew
         lda K_P8
         sta K_P3
         lda K_L1
-        sta a:INOBUF+4
-        stz a:INOBUF+5
-        lda K_TICKS
+        sta a:INOBUF+4          ; 16-bit store covers +4/+5; a following stz +5
+        lda K_TICKS             ; would drop the size high byte (ledger D17)
         sta a:INOBUF+32
         lda K_TICKS+1
         sta a:INOBUF+34
