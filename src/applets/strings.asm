@@ -242,11 +242,14 @@ fo_err:
 ; write_stderr: A = buffer offset (DBR-off), X = byte length.
 ; Writes to fd 2 (stderr).
 ; -------------------------------------------------------------------
+; write_stderr: A = buf (DBR-off), X = len
 write_stderr:
-        phy
-        tay                     ; Y = byte length
-        txa                     ; A = buffer offset... wait:
-        rts                     ; (see note below: swap A/X properly)
+        phx                     ; save len on stack
+        tax                     ; X = buf (DBR-off)
+        ply                     ; Y = len
+        lda #2                  ; fd 2 = stderr
+        cop #IO_WRITE
+        rts
 
         .segment "DATA"
 dpbase:  .word 0
