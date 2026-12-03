@@ -127,3 +127,16 @@ checked against the datasheets in `docs/` (§26b).
   wedges the kernel (above), so the test lands in Step 2b once fs I/O with
   IRQs live is stable.
 - Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, mksd fsck).
+
+## D9 — Doc/emulator consistency: task and OFT counts (2026-12-03)
+
+- Symptom: the canvas sign-on banner mockup (§11) said `64 TASKS` while §10/§10a
+  and the kernel/emulator implement a 32-slot PCB pool (PCB_POOL = 32 × 48 B at
+  $0300) and a 64-entry OFT (OFT_POOL = 64 × 12 B at $0900).
+- Fix: doc banner line now reads `32 TASKS`; the banner strings in
+  `src/kernel/boot.asm` and `src/kernel/kmain.asm` changed 64→32 so the
+  emulator's console output matches the document; t00boot/t02shell goldens
+  regenerated (576 B / 690 B, byte-exact PASS).
+- On record: implemented limits are 32 tasks / 64 OFT entries; §10, §10a, §28a
+  already stated these — only the banner text was stale.
+- Regression: `./rebuild.sh` (all three scripts byte-exact, mksd fsck).

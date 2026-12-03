@@ -82,7 +82,7 @@ banner:
         .text "\e[33;43m | |___  |  __/    /     | |  | | | |___   | |\\  |    ___) | | |___  |  _  |\r\n"
         .text "\e[33;43m \\_____| |_|     /       |_|  |_| |_____|  |_| \\_|   |____/  \\_____| |_| |_|\r\n\e[0m"
         .text "    CP/MENSCH REV A -- MICROCOMPUTER DISK OPERATING SYSTEM\r\n"
-        .text "    65816 @ 3.6864 MHZ   1 MB RAM   64 TASKS   100 HZ TICK\r\n"
+        .text "    65816 @ 3.6864 MHZ   1 MB RAM   32 TASKS   100 HZ TICK\r\n"
         .text "    SD: MOUNTED (hd6fs v3)\r\n"
         .byte $00
 
