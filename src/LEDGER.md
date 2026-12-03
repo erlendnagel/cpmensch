@@ -157,3 +157,16 @@ checked against the datasheets in `docs/` (§26b).
 - Still open (next): fs_create_path failure path (`echo X > /nodir/f` still
   wedges), fs_write persistence, child argc frame, post-external corruption.
 - Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, fsck).
+
+## D11 — Step 2b: pe_hex mode pinning; error path now clean (2026-12-03)
+
+- Symptom: after D10, `echo X > /nodir/f` still crashed the shell into the
+  kernel vector table: `pe_hex` was assembled in 16-bit static mode (after
+  pr_open_err's `rep #$30`) but executed in 8-bit -> immediate-length
+  misalignment (same .smart trap as ex_endword, ledger D8).
+- Fix: pe_hex pins 8-bit mode itself (`php`/`sep #$20`/`plp`).
+- Verified: `echo X > /nodir/f` -> `sh: cannot open /nodir/f (20)`, session
+  continues clean; `<` redirection works end-to-end; rebuild.sh green.
+- Still open: fs_create_path (errno 41 for /f.txt, 32 for /nodir/f),
+  fs_write persistence, child argc frame, post-external corruption.
+- Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, fsck).
