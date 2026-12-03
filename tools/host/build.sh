@@ -21,6 +21,14 @@ mkdir -p build
 "$LD65" -C src/kernel/kernel.cfg -o build/kernel.bin build/kmain.o
 # pad to the full 16 KB flash page 0 so the $FFE0 vectors are inside the image
 truncate -s 16384 build/kernel.bin
+# The $DF00-$DF1F internal I/O window shadows image offsets $1F00-$1F1F (ledger
+# D14): only fill may sit there, otherwise it executes as I/O register garbage.
+python3 - build/kernel.bin <<'PYEOF'
+import sys
+img = open(sys.argv[1], "rb").read()
+if any(b != 0xFF for b in img[0x1F00:0x1F20]):
+    sys.exit("build: kernel.bin offsets $1F00-$1F1F overlap the $DF00-$DF1F I/O window")
+PYEOF
 cp build/kernel.bin src/kernel/boot.bin
 echo "build: build/kernel.bin ($(wc -c < build/kernel.bin) bytes)"
 

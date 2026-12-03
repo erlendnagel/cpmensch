@@ -257,8 +257,21 @@ k_no_sd:
 k_sd_ok:
         lda #1
         sta a:KDP+K_FS_MOUNTED
+        ; every task starts at the fs root: P_CWD = K_FS_ROOT in all slots
+        ; (boot_spawn runs before K_CUR is set, so load_image inheriting the
+        ; "parent" cwd would read slot 0's zeroed P_CWD -- ledger D13/D14)
+        lda K_FS_ROOT
+        ldx #0
+kb_cwd: sta a:PCB_POOL+P_CWD,x
+        txa
+        clc
+        adc #PCB_SZ
+        tax
+        cpx #32*PCB_SZ
+        bne kb_cwd
 k_boot_task:
         jsr boot_spawn          ; PROC_NEW equivalent for /bin/main.x65
+
         lda #$FFFF
         sta K_CUR               ; no current task yet
         lda #QUANTUM_TICKS
@@ -2048,7 +2061,13 @@ li_ni:  ldx K_CUR
         ldy K_TMP5
         sta a:PCB_POOL+P_PPID,y
         ldx K_CUR
+        cpx #$FFFF
+        bne li_cwd_par
+        lda K_FS_ROOT
+        bra li_cwd_set
+li_cwd_par:
         lda a:PCB_POOL+P_CWD,x
+li_cwd_set:
         ldy K_TMP5
         sta a:PCB_POOL+P_CWD,y
         lda K_L4
@@ -3966,12 +3985,12 @@ fsp_e:  ; dir part = PATHBUF[0..K_L0] (empty if K_L0<0)
         ldy #0
         lda K_L0
         bmi fsp_dir_empty
-fsp_c:  cpy K_L0
-        bcs fsp_cd
-        lda a:PATHBUF,y
+fsp_c:  lda a:PATHBUF,y
         sta a:PATHBUF2,y
         iny
-        bra fsp_c
+        cpy K_L0
+        beq fsp_c               ; dir part includes the last slash itself,
+        bcc fsp_c               ; so "/f.txt" splits to dir "/" (ledger D14)
 fsp_cd: lda #0
         sta a:PATHBUF2,y
         bra fsp_name
@@ -4589,6 +4608,14 @@ ko_err:
         lda K_P9
         sec
         rts
+
+; The $DF00-$DF1F internal I/O window shadows flash offsets $1F00-$1F1F (ledger
+; D10/D14): any byte of code/data there executes as I/O register garbage, so
+; the code layout must never straddle it. This pad covers the window for the
+; current layout; tools/host/build.sh verifies the window is still all $FF fill
+; in kernel.bin and fails the build otherwise (ledger D14).
+        .res $40                ; pad over the 0xDF00-0xDF1F internal-I/O window
+
 dev_pre: .byte "/dev/"
 
 ; k_close (62): A = fd -> C=0
@@ -4611,7 +4638,6 @@ kc_bad: lda #EBADF
         rts
 
 ; k_read (64): A = fd, X = buf, Y = len -> A = bytes read
-        .res $50                ; pad over the 0xDF00-0xDF1F internal-I/O window (ledger D10)
 k_read:
         pha                     ; save arg A = fd
         lda #k_read
