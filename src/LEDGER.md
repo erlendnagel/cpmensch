@@ -388,3 +388,27 @@ checked against the datasheets in `docs/` (§26b).
   (cat prints X once, exit terminates, no garbage); fsck of the after-image
   clean (21 data blocks referenced).
 - Regression: `./rebuild.sh` green.
+
+## D20 — O_TRUNC at open + bitmap math (2026-12-03)
+
+- New fs_truncate (K_P3 = ino): frees all data blocks via fs_get_ptr +
+  fs_bm_clear loop, frees the indirect block when used, zeroes size and all
+  ptrs in INOBUF, fs_inode_write. k_open ko_have now applies
+  O_TRUNC (with O_WRONLY|O_RDWR) after lookup; open flags are saved in K_P10
+  first because fs_lookup_path clobbers K_L0/K_P8. sh.asm `>` redirection
+  now opens with O_WRONLY|O_CREAT|O_TRUNC ($0200).
+- Bitmap byte/bit math fixed to match the chunk-granular layout (bit =
+  block/8, byte = block/64, bitmap block = 2 + block/32768): fs_bm_set,
+  fs_bm_clear, bm_addr, fs_alloc_chunk.
+- cache_find clobbers K_P0/K_P1 (LRU min + victim slot), so fs_alloc_chunk
+  kept its scan bit there: the first cold-cache allocation scanned garbage
+  and returned ENOSPC, silently dropping the first write. Scan bit/last bit
+  moved to K_L8/K_L9.
+- fs_bm_set and the alloc set-bit path did 16-bit `lda bitmask,y` (byte
+  table, spanned 2 entries) and 16-bit ora/sta on the bitmap, setting a
+  spurious bit in the next bitmap byte (fsck: chunks set but unreferenced).
+  Now `and #$00FF` on the mask load and sep #$20 around the ora/sta.
+- Verified: `echo X > /f.txt; cat /f.txt` prints X; `echo AAAA > /f.txt;
+  echo X > /f.txt; cat /f.txt` prints X (truncate); second file unaffected;
+  fsck of after-images clean (21-22 data blocks referenced).
+- Regression: `./rebuild.sh` green.
