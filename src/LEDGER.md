@@ -427,3 +427,38 @@ checked against the datasheets in `docs/` (§26b).
   as the P_CWD boot fix, D13/D14).
 - Verified: `cat < /f.txt` prints the file; `./rebuild.sh` green
   (t00/t01/t02 byte-exact, fsck clean).
+
+## D22 — pipeline/redir fixes: OFT offset, SD 16-bit store, pipe fd close, EOF wake (2026-12-03)
+
+- oft_ref_inc/oft_ref_dec computed the OFT byte offset as idx*6 (one `asl`
+  short in the second shift block); every inc/dec for OFT idx>0 hit the wrong
+  entry (idx 1 -> OFT0+O_POS+3, idx 2 -> OFT1+O_REF). Closing the last fd of
+  a pipe (idx 2) decremented OFT[1] to 0 and cleared OFT[2]'s bitmap bit
+  while OFT[2].ref stayed 2, so the next k_open reused OFT slot 2 for the
+  redirect target — the child's inherited fd 0 then pointed at the file, not
+  the pipe: `echo BBBB | cat > /g.txt` produced an empty g.txt. Fixed to
+  idx*12 (asl x3 + asl x2) in both routines; all callers pass the raw index.
+- sd_xfer_sync read loop (sx_rl) did `rep #$30; sta (K_DST),y`: a 16-bit store
+  wrote a garbage high byte at K_DST+y+1, so the last cache block ($9E00)
+  clobbered the first byte of PIPERINGS ($A000) — piped data lost its first
+  byte. Store is now 8-bit (sep #$20 kept for lda/sta, rep only for iny/cpy).
+- Shell ex_pipe closed the parent's pipe-end fds only after run_word, so a
+  spawned stage could inherit a raw pipe fd in fd 2 (k_pipe allocates the
+  lowest free fds), keeping the pipe OFT refcount >= 2 and suppressing EOF.
+  The parent now closes pr[stg-1]/pw[stg] immediately after dup'ing them to
+  fd 0/fd 1; children inherit only the wired fd 0/1/2.
+- oft_ref_dec now wakes pipe readers (wake_pipe_readers) when a T_PIPE OFT's
+  refcount drops below 2, so a blocked reader sees EOF once the last writer
+  closes (kr_pipe already woke writers on space; kw_pipe wakes readers on
+  data). Without it, `echo hi | cat | cat` deadlocked: the middle cat blocked
+  while the shell still held the dup'd read end, and nothing woke it after
+  the shell's restore closed it.
+- Verified: `echo hi | cat`, `echo hi | cat | cat`, `echo BBBB | cat > /g.txt`
+  + `cat /g.txt` (BBBB), `cat /f.txt | cat`, `echo x | cat < /f.txt`,
+  `cat /f.txt > /g3.txt` + `cat /g3.txt`; t03pipe golden test added
+  (tests/t03pipe.js, input + golden, wired into rebuild.sh). rebuild.sh green.
+- Known issue (pre-existing, still open): a second pipeline in the same
+  session hangs (`echo hi | cat` then `echo yo | cat`) — the first pipeline's
+  pipe id is never freed (oft_ref_dec does not clear K_PIPE_FREE) and the
+  follow-on pipeline stalls in load_image/k_wait; single pipelines per boot
+  are unaffected.

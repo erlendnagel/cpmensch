@@ -1,0 +1,1 @@
+echo BBBB | cat > /g.txtcat /g.txt
