@@ -1492,7 +1492,9 @@ brfix0_3:
         lda K_SLOT
         sta K_TMP4              ; child slot
         jsr slot_off
-        stx K_TMP5              ; child offset
+        sep #$30
+        stx K_TMP5              ; 8-bit X: 16-bit store would spill into K_CDBR (ledger D19)
+        rep #$30
         ; ppid / pid
         lda K_L0
         and #RFNOWAIT
@@ -1963,7 +1965,9 @@ li_tlv_done:
         tya
         clc
         adc #1
-        sta K_TMP5
+        sep #$30
+        sta K_TMP5              ; 8-bit A: 16-bit store would spill into K_CDBR (ledger D19)
+        rep #$30
         ; allocate slot / dp / region
         jsr slot_alloc
         bcc brfix0_16
@@ -2049,7 +2053,9 @@ li_pcbfill:
         lda K_P8
         sta K_L5                ; bank
         jsr slot_off
-        stx K_TMP5
+        sep #$30
+        stx K_TMP5              ; 8-bit X: 16-bit store would spill into K_CDBR (ledger D19)
+        rep #$30
         lda K_NEXT_PID
         sta a:PCB_POOL+P_PID,x
         sta K_P8                ; pid out
@@ -3565,9 +3571,9 @@ fr_adv: lda K_P7
         adc K_L3
         sta K_L3
         jmp fr_l
-fr_eof: lda #0
-        sta K_L2
-fr_done: ; K_L2 = bytes read = orig len - remaining
+fr_eof: lda K_L7
+        sta K_L2                ; remaining = orig -> bytes read = 0 (was lda #0,
+fr_done: ; K_L2 = bytes read = orig len - remaining  which returned the full len, ledger D19)
         lda K_L7
         sec
         sbc K_L2
