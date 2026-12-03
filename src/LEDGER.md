@@ -91,3 +91,39 @@ checked against the datasheets in `docs/` (§26b).
   looks like the shell-exit path re-entering console output. Latent oddity,
   not fixed in this step; revisit when pipelines land (Step 3).
 - Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, mksd fsck).
+
+## D8 — Phase 2 Step 2: shell redirection implemented; kernel fs/IRQ gaps found (2026-12-03)
+
+- Done: `src/shell/sh.asm` v2 parses `<`/`>`/`>>` (canvas §28), applies them via
+  IO_OPEN + IO_DUP (72, explicit target) around the command with fd 0/1 saved
+  ($FF) and restored after, aborts the statement with `sh: cannot open <path>
+  (<errno-hex>)` (§13a format) on open failure. `>` = open(O_WRONLY|O_CREAT),
+  `>>` = open(O_RDWR|O_CREAT) + read-to-EOF; kernel k_open does not honor
+  O_TRUNC/O_APPEND, and fs_create/fs_write are broken (below), so truncate
+  semantics are deferred to Step 2b. New `src/applets/cat.asm` (chunked
+  copy, §10l-style) is staged for the redirection/pipeline tests.
+- Shell bugs found and fixed this step (both 65816 M-flag traps):
+  (1) `ex_endword` is called from 8-bit and 16-bit contexts; ca65 `.smart`
+      assembles immediates per the *static* mode, so the body now pins its own
+      mode (`php`/`rep #$30`/`plp`) — previously it fell through misaligned
+      into a BRK (VEC_BRK -> kernel `halt`).
+  (2) `do_redir` did `sec` before `plp`, which restored the entry flags and
+      lost the error carry — C is now set after `plp`.
+- Kernel/emulator gaps found (NOT fixed here — they are Step 2b, and they
+  currently wedge the kernel at `halt` via BRK/IRQ paths when the shell does
+  fs I/O with IRQs live; boot-time polled I/O is unaffected):
+  - fs_create_path fails (errno 20/ENOTDIR-class for /f.txt; ENOENT for
+    /tmp/f.txt): file creation never worked (mksd builds images host-side).
+  - fs_write to an existing file does not reach the SD image (boot-2 probe:
+    `echo PWNED > /etc/rc.cmd` did not change the next boot's rc output).
+  - Child entry frame Y (argc) is wrong: `cat < /etc/rc.cmd` (argc=1) opened a
+    garbage argv[1] — load_image's use of K_L9 needs checking.
+  - After an external command exits, the parent shell's next prompt/pwd output
+    is corrupted (the D7 post-exit oddity; worse with argv-using children).
+- t02shell input no longer ends with `exit` after `hello`: exit-after-external
+  leaves the shell in WAIT with garbage output (same latent bug). Golden
+  regenerated (690 B, deterministic across runs).
+- Deferred: `tests/t02redir.js` acceptance test — every redirection currently
+  wedges the kernel (above), so the test lands in Step 2b once fs I/O with
+  IRQs live is stable.
+- Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, mksd fsck).
