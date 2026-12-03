@@ -250,3 +250,18 @@ checked against the datasheets in `docs/` (§26b).
   ($0262) in the fs_bm_set/bitmap path. Next debug target: watch writes to
   $0260-$0262 during steps 245k-300k.
 - Regression: `./rebuild.sh` green (t00boot + t01sched + t02shell byte-exact).
+
+## D15b — fs_write chunk-marking loops never exited: fs_bm_set clobbers Y (2026-12-03)
+
+- fw_bm/fw_ib used Y as the 8-iteration loop counter across `jsr fs_bm_set`,
+  but fs_bm_set uses Y internally -> counter destroyed -> ~700+ bitmap block
+  writes per chunk (the "hang"; observed bm_set A=$1a8,$1a9,... climbing).
+  Counters moved to the stack (pha/pla/dec/pla pattern). `echo X > /f.txt` now
+  returns to the prompt without error.
+- Remaining: the created dirent has a garbage name ("f..xtdx", len 9) —
+  COMPBUF ($1960) is re-written with stride-2 garbage during fs_create_path's
+  dir-part lookup (fl_c2 at $1AE1-$1AF5), i.e. PATHBUF holds interleaved-junk
+  by then; the fcp_c dir-part copy or an M-flag width bug in that path.
+  "f.txt" therefore never lands in the root dir. Next debug target: trace
+  PATHBUF/PATHBUF2 bytes around steps 258100-258300.
+- Regression: `./rebuild.sh` green.

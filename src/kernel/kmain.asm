@@ -3618,13 +3618,18 @@ brfix0_25:
         jmp fw_nospc
 brfix0_26:
         sta K_L5                ; chunk block
-        ; mark all 8 blocks used
-        ldy #8
+        ; mark all 8 blocks used (counter on the stack: fs_bm_set clobbers
+        ; Y, so a Y loop counter never terminates -- ledger D15)
+        lda #8
+        pha
 fw_bm:  lda K_L5
         jsr fs_bm_set
         inc K_L5
-        dey
+        pla
+        dec a
+        pha
         bne fw_bm
+        pla
         ; link ptr for fb (INOBUF loaded)
         lda K_L1
         lsr a
@@ -3666,12 +3671,16 @@ fw_ind:
         jmp fw_nospc
 brfix0_28:
         sta K_L5
-        ldy #8
+        lda #8
+        pha                     ; stack counter: fs_bm_set clobbers Y (ledger D15)
 fw_ib:  lda K_L5
         jsr fs_bm_set
         inc K_L5
-        dey
+        pla
+        dec a
+        pha
         bne fw_ib
+        pla
         lda K_L5
         sec
         sbc #8
