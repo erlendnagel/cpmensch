@@ -372,3 +372,19 @@ checked against the datasheets in `docs/` (§26b).
 - Remaining (separate Step 2b item): post-external parent-shell corruption
   (after PROC_WAIT the parent re-runs a garbage command, "/bin/.x6").
 - Regression: `./rebuild.sh` green.
+
+## D19 — fs_read EOF count + K_TMP5 16-bit spill into K_CDBR (2026-12-03)
+
+- fs_read fr_eof zeroed the *remaining* counter, so fr_done computed
+  bytes = orig - 0 = full requested len at EOF; cat never saw EOF and looped
+  forever printing zeros, and PROC_WAIT never returned. fr_eof now sets
+  remaining = orig (bytes read = 0).
+- Parent shell ran external commands with DBR=0 afterwards ("/bin/.x6"
+  garbage): 16-bit stores to K_TMP5 ($021D) spilled the high byte into
+  K_CDBR ($021E), which k_cop restores as the caller DBR on COP return.
+  sep #$20 was not enough for `stx` (XF stayed clear) — all three K_TMP5
+  stores (rfork, load_image x2) are now pinned with sep #$30/rep #$30.
+- Verified: `echo X > /f.txt` + `cat /f.txt` + `exit` runs clean end-to-end
+  (cat prints X once, exit terminates, no garbage); fsck of the after-image
+  clean (21 data blocks referenced).
+- Regression: `./rebuild.sh` green.
