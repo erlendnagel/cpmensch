@@ -1,0 +1,17 @@
+[33m  _____   ____        /   __  __   _____    _   _     ____    _____   _   _
+[33m / ____| |  _ \      /   |  \/  | |  ___|  | \ | |   / ___|  / ____| | | | |
+[1;33m | |     | |_) |    /    | |\/| | | |_     |  \| |   \___ \  | |     | |_| |
+[33;43m | |___  |  __/    /     | |  | | | |___   | |\  |    ___) | | |___  |  _  |
+[33;43m \_____| |_|     /       |_|  |_| |_____|  |_| \_|   |____/  \_____| |_| |_|
+[0m    CP/MENSCH REV A -- MICROCOMPUTER DISK OPERATING SYSTEM
+    65816 @ 3.6864 MHZ   1 MB RAM   32 TASKS   100 HZ TICK
+    SD: MOUNTED (hd6fs v3)
+/>CP/MENSCH READY
+/> echo hello > /f.txt
+/> hd /f.txt
+[33m00000000  [0m68 65 6C 6C 6F 0D 0A                             [33m |[1;33mh[1;33me[1;33ml[1;33ml[1;33mo[33m.[33m.         [33m|[0m
+/> crc32 /f.txt
+46CE8AAC
+/> strings /f.txt
+hello
+/> 

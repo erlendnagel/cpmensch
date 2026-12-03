@@ -37,7 +37,9 @@ start:
         tax
         lda #O_RDONLY
         cop #IO_OPEN
-        bcs st_open_err
+        bcc st_ok1
+        jmp st_open_err
+st_ok1:
         sta fd & $ffff
 
 st_read_loop:
@@ -45,9 +47,13 @@ st_read_loop:
         ldx #(inbuf & $ffff)
         ldy #512
         cop #IO_READ
-        bcs st_io_err
+        bcc st_ok2
+        jmp st_io_err
+st_ok2:
         cmp #0
-        beq st_eof
+        bne st_ok8
+        jmp st_eof
+st_ok8:
         sta rlen & $ffff
         stz ridx & $ffff
 
@@ -74,7 +80,9 @@ st_byte_loop:
 
         ; Qualifying run ended: emit CRLF and reset run
         jsr emit_crlf
-        bcs st_io_err
+        bcc st_ok3
+        jmp st_io_err
+st_ok3:
         stz runlen & $ffff
         bra st_byte_loop
 
@@ -109,17 +117,21 @@ st_flush_min:
         rep #$30
         jsr stage_byte
         plx
-        bcs st_io_err
+        bcc st_ok4
+        jmp st_io_err
+st_ok4:
         inx
         cpx #MIN_RUN
         bne st_flush_min
-        bra st_byte_loop
+        jmp st_byte_loop
 
 st_emit_char_direct:
         jsr stage_byte
-        bcs st_io_err
+        bcc st_ok5
+        jmp st_io_err
+st_ok5:
         inc runlen & $ffff
-        bra st_byte_loop
+        jmp st_byte_loop
 
 st_eof:
         ; Flush any active run that reached MIN_RUN before EOF
@@ -127,11 +139,15 @@ st_eof:
         cmp #MIN_RUN
         bcc st_flush_out
         jsr emit_crlf
-        bcs st_io_err
+        bcc st_ok6
+        jmp st_io_err
+st_ok6:
 
 st_flush_out:
         jsr flush_outbuf
-        bcs st_io_err
+        bcc st_ok7
+        jmp st_io_err
+st_ok7:
         lda #0
         cop #PROC_EXIT
 

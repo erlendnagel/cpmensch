@@ -139,28 +139,40 @@ format_and_emit_line:
         lda #(sgr_amber & $ffff)
         ldx #sgr_amber_len
         jsr stage_bytes
-        bcs fe_err
+        bcc fe_ok1
+        jmp fe_err
+fe_ok1:
 
         lda off_hi & $ffff
         jsr stage_hex16
-        bcs fe_err
+        bcc fe_ok2
+        jmp fe_err
+fe_ok2:
         lda off_lo & $ffff
         jsr stage_hex16
-        bcs fe_err
+        bcc fe_ok3
+        jmp fe_err
+fe_ok3:
 
         ; Two spaces after offset
         lda #' '
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok4
+        jmp fe_err
+fe_ok4:
         lda #' '
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok5
+        jmp fe_err
+fe_ok5:
 
         ; Reset SGR for hex bytes
         lda #(sgr_reset & $ffff)
         ldx #sgr_reset_len
         jsr stage_bytes
-        bcs fe_err
+        bcc fe_ok6
+        jmp fe_err
+fe_ok6:
 
         ; 2. 16 hex byte slots (extra space after byte 7)
         stz col_idx & $ffff
@@ -173,7 +185,9 @@ fe_hex_loop:
         bne fe_no_midgap
         lda #' '
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok7
+        jmp fe_err
+fe_ok7:
 
 fe_no_midgap:
         lda col_idx & $ffff
@@ -185,21 +199,29 @@ fe_no_midgap:
         lda lbuf & $ffff,x
         rep #$30
         jsr stage_hex8
-        bcs fe_err
+        bcc fe_ok8
+        jmp fe_err
+fe_ok8:
         bra fe_hex_sp
 
 fe_hex_pad:
         lda #' '
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok9
+        jmp fe_err
+fe_ok9:
         lda #' '
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok10
+        jmp fe_err
+fe_ok10:
 
 fe_hex_sp:
         lda #' '
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok11
+        jmp fe_err
+fe_ok11:
 
         inc col_idx & $ffff
         bra fe_hex_loop
@@ -209,14 +231,20 @@ fe_ascii_col:
         lda #(sgr_amber & $ffff)
         ldx #sgr_amber_len
         jsr stage_bytes
-        bcs fe_err
+        bcc fe_ok12
+        jmp fe_err
+fe_ok12:
 
         lda #' '
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok13
+        jmp fe_err
+fe_ok13:
         lda #'|'
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok14
+        jmp fe_err
+fe_ok14:
 
         ; 4. 16 ASCII characters (ESC[1;33m for printable, ESC[33m for '.')
         stz col_idx & $ffff
@@ -243,25 +271,35 @@ fe_asc_loop:
         ldx #sgr_bright_len
         jsr stage_bytes
         pla
-        bcs fe_err
+        bcc fe_ok15
+        jmp fe_err
+fe_ok15:
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok16
+        jmp fe_err
+fe_ok16:
         bra fe_asc_next
 
 fe_asc_dot:
         lda #(sgr_amber & $ffff)
         ldx #sgr_amber_len
         jsr stage_bytes
-        bcs fe_err
+        bcc fe_ok17
+        jmp fe_err
+fe_ok17:
         lda #'.'
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok18
+        jmp fe_err
+fe_ok18:
         bra fe_asc_next
 
 fe_asc_pad:
         lda #' '
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok19
+        jmp fe_err
+fe_ok19:
 
 fe_asc_next:
         inc col_idx & $ffff
@@ -272,23 +310,33 @@ fe_line_end:
         lda #(sgr_amber & $ffff)
         ldx #sgr_amber_len
         jsr stage_bytes
-        bcs fe_err
+        bcc fe_ok20
+        jmp fe_err
+fe_ok20:
 
         lda #'|'
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok21
+        jmp fe_err
+fe_ok21:
 
         lda #(sgr_reset & $ffff)
         ldx #sgr_reset_len
         jsr stage_bytes
-        bcs fe_err
+        bcc fe_ok22
+        jmp fe_err
+fe_ok22:
 
         lda #13
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok23
+        jmp fe_err
+fe_ok23:
         lda #10
         jsr stage_byte1
-        bcs fe_err
+        bcc fe_ok24
+        jmp fe_err
+fe_ok24:
 
         clc
         rts
@@ -388,14 +436,18 @@ sbs_loop:
         cmp tmp_cnt & $ffff
         bcs sbs_done
 
+        lda tmp_src & $ffff
+        sec
+        sbc #(strbase & $ffff)
+        clc
+        adc tmp_idx & $ffff
+        tax
         sep #$20
-        ldx tmp_src & $ffff
-        lda $0000,x
+        lda strbase & $ffff,x
         rep #$30
         jsr stage_byte1
         bcs sbs_err
 
-        inc tmp_src & $ffff
         inc tmp_idx & $ffff
         bra sbs_loop
 
@@ -452,6 +504,8 @@ tmp_idx:  .word 0
 lbuf:     .res LINE_MAX
 inbuf:    .res 512
 outbuf:   .res OUT_CAP
+
+strbase = sgr_reset
 
 sgr_reset:
         .byte 27,"[0m"
