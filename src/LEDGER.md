@@ -187,3 +187,21 @@ checked against the datasheets in `docs/` (§26b).
   (dir-append path). Suspect COMPBUF is clobbered by fs_lookup_path between
   fs_split_path and fs_dir_find. Next debug target.
 - Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, fsck).
+
+## D13 — fs_create_path root cause found: boot tasks have P_CWD=0 (2026-12-03)
+
+- Symptom: `>` create fails: `/f.txt` -> fcp_notdir (errno 20), `tmp/f.txt` ->
+  ENOTDIR, `/tmp/g.txt` hangs. Traced: fs_create_path's parent lookup uses
+  P_CWD, and every boot task has P_CWD=0 — load_image inherits parent cwd via
+  `lda a:PCB_POOL+P_CWD,x` with K_CUR=$FFFF pre-dispatch, which reads
+  $0320+$FFFF = bank1:$1320 (garbage -> 0). lookup("") then reads inode 0
+  (type 0 != T_DIR) -> fcp_notdir.
+- Fix identified: init boot tasks' P_CWD=K_FS_ROOT pre-cli in k_reset (after
+  boot_spawn, before cli) — safe from the boot-window IRQ hazard.
+  NOT LANDED: adding any instructions to kmain.asm shifts the boot window and
+  re-exposes a timing-sensitive frame corruption (shell returns to bank1:$0006
+  -> COP with garbage sig -> jmp (JTVEC) into the IO page). The D10 k_irq
+  guard is insufficient; another corrupting write in that window remains.
+  Next target: find that write (watch shell stack $44F2+ and region bank 1
+  during steps 60k-210k).
+- Regression: `./rebuild.sh` green at D12 (this entry is docs-only).
