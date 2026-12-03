@@ -64,13 +64,28 @@ step and failed at the save step. The rules below prevent that failure mode.
 
 ### Step 2 — Redirection in the shell (`<`, `>`, `>>`)
 
-- Governing: §28 redirections, §10d IO_OPEN 60 / IO_DUP 72. Done when a new
-  `tests/t02redir.js` golden passes: `echo hi > /tmp/f`, `cat` variant applet
-  reading stdin, `>>` append, and `<` as stdin.
+- Governing: §28 redirections, §10d IO_OPEN 60 / IO_DUP 72. Shell-side done in
+  Step 2 (ledger D8): tokenizer, apply/restore via IO_DUP, §13a error format.
+  The end-to-end `tests/t02redir.js` golden (`echo hi > /tmp/f`, `>>`, `<`,
+  error path) moved to Step 2b because shell fs I/O currently wedges the
+  kernel (D8) — the test is written and run there.
 - Work: extend `exec_line` in `sh.asm` to collect redirections during
   tokenization, open files before spawn, IO_DUP onto fd 0/1 with explicit
   target, restore after PROC_WAIT. Parse only — no pipelines yet.
 - Save: commit + push green, ledger D8.
+
+### Step 2b — Kernel fs/IRQ hardening (inserted 2026-12-03 after Step 2 findings, ledger D8)
+
+- Step 2 found that shell redirection wedges the kernel at `halt` whenever the
+  shell does fs I/O with IRQs live (boot-time polled I/O is fine). Before
+  pipelines, fix the kernel/emulator gaps documented in ledger D8:
+  fs_create_path (create fails), fs_write persistence (writes don't reach the
+  SD image), the child entry-frame argc bug, and the post-external parent
+  corruption. Each gets its own ledger entry and regression.
+- Done when: `tests/t02redir.js` passes byte-exact — `echo hi > /tmp/f`,
+  `cat /tmp/f`, `echo more >> /tmp/f`, `cat < /tmp/f`, plus the open-failure
+  error path (`sh: cannot open /nodir/f (<errno>)` and statement abort).
+- Save: commit + push green, ledger D9.
 
 ### Step 3 — Pipelines (`a | b | c`)
 

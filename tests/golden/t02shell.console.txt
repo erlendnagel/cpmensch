@@ -1,0 +1,19 @@
+[33m  _____   ____        /   __  __   _____    _   _     ____    _____   _   _
+[33m / ____| |  _ \      /   |  \/  | |  ___|  | \ | |   / ___|  / ____| | | | |
+[1;33m | |     | |_) |    /    | |\/| | | |_     |  \| |   \___ \  | |     | |_| |
+[33;43m | |___  |  __/    /     | |  | | | |___   | |\  |    ___) | | |___  |  _  |
+[33;43m \_____| |_|     /       |_|  |_| |_____|  |_| \_|   |____/  \_____| |_| |_|
+[0m    CP/MENSCH REV A -- MICROCOMPUTER DISK OPERATING SYSTEM
+    65816 @ 3.6864 MHZ   1 MB RAM   64 TASKS   100 HZ TICK
+    SD: MOUNTED (hd6fs v3)
+/>CP/MENSCH READY
+/> echo HELLO SHELL
+HELLO SHELL
+/> pwd
+/
+/> cd /
+/> pwd
+/
+/> hello
+HELLO FROM APPLET
+/> 
