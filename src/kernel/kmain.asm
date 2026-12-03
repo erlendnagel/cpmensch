@@ -773,7 +773,8 @@ kop_exit:
         sta (K_CDP),y           ; errno -> caller DP $00 (C=1 => errno != 0)
 ke_ok:  plx
         ply
-        sep #$20
+        sty K_TMP2            ; save result Y: the sts pseudo (LDY #0 + store) zeroes
+        sep #$20              ; Y, so sts 3 below would eat it (ledger D21)
         lds 3                 ; stacked P (kop_exit frame: X 1-2, Y 3-4, A 5-6, P 7; after plx/ply: P 3)
         bcc ke_clr
         ora #1
@@ -781,6 +782,7 @@ ke_ok:  plx
 ke_clr: and #$FE
 ke_st:  sts 3                 ; propagate handler C into stacked P
         rep #$30
+        ldy K_TMP2            ; restore result Y
         lda a:KDP+K_CDP         ; 16-bit: full DP page (sep above made A 8-bit)
         tcd                     ; restore caller DP for the task
         sep #$20
@@ -975,6 +977,8 @@ oft_ref_dec:
         asl a                   ; *4
         sta K_TMP
         txa
+        asl a
+        asl a
         asl a                   ; *8
         clc
         adc K_TMP               ; *12 = byte offset
@@ -982,7 +986,7 @@ oft_ref_dec:
         sep #$20
         dec a:OFT_POOL+O_REF,x
         rep #$30
-        bne ord_done
+        bne ord_chk
         lda K_TMP2
         lsr a
         lsr a
@@ -996,6 +1000,25 @@ oft_ref_dec:
         and #$00FF
         and a:KDP+K_BM_OFT,x
         sta a:KDP+K_BM_OFT,x
+        lda K_TMP2              ; rebuild X = idx*12 (bitmap path clobbered it)
+        asl a
+        asl a
+        asl a                   ; *8
+        sta K_TMP
+        lda K_TMP2
+        asl a
+        asl a                   ; *4
+        clc
+        adc K_TMP
+        tax
+ord_chk: lda a:OFT_POOL+O_REF,x
+        and #$00FF
+        cmp #2
+        bcs ord_done            ; ref >= 2: reader-side EOF impossible
+        lda a:OFT_POOL+O_TYPE,x
+        cmp #T_PIPE
+        bne ord_done
+        jsr wake_pipe_readers   ; pipe EOF may now be visible; re-check waiters
 ord_done:
         rts
 
@@ -1769,6 +1792,8 @@ oft_ref_inc:
         sta K_TMP
         txa
         asl a
+        asl a
+        asl a
         clc
         adc K_TMP               ; *12
         tax
@@ -2103,7 +2128,11 @@ li_dpz: sta (K_TMP),y
         iny
         bne li_dpz
         rep #$30
-        ; fd cells (u16, $00FF = closed) at DP+$40..$5F
+        ; fd cells (u16, $FFFF = closed) at DP+$40..$5F; the child inherits the
+        ; caller's fd 0/1/2 (stdin/stdout/stderr, canvas 17) so shell-wired
+        ; redirection/pipeline ends reach external commands; cells 3-15 start
+        ; closed -- inheriting raw pipe fds would keep pipe refcounts >= 2
+        ; forever and readers would never see EOF (ledger D21)
         ldy #0
 li_fd:  tya
         asl a
@@ -2120,7 +2149,13 @@ li_fd:  tya
         iny
         cpy #16
         bne li_fd
-        ; fd 0/1/2 = con (OFT index 0)
+        ; at boot (K_CUR=$FFFF) the caller "fd table" K_FDP=KDP+$40 aliases
+        ; kernel statics (K_SB_* at $43+), so bind con directly like the P_CWD
+        ; boot special-case above (ledger D21)
+        ldy #0
+        ldx K_CUR
+        cpx #$FFFF
+        bne li_fdc
         lda K_L6
         clc
         adc #FDTBL
@@ -2132,6 +2167,39 @@ li_fd:  tya
         sta (K_TMP),y
         ldy #4
         sta (K_TMP),y
+        lda #3
+        sta K_P0
+li_cr:  lda #0
+        tax
+        jsr oft_ref_inc
+        dec K_P0
+        bne li_cr
+        bra li_fd_done
+li_fdc: tya
+        asl a
+        tay                   ; Y = 2*fd
+        lda (K_FDP),y         ; caller fd cell (u16 OFT index)
+        sta K_P0
+        phy
+        tya
+        lsr a
+        clc
+        adc K_L6
+        clc
+        adc #FDTBL
+        sta K_TMP2            ; child cell addr (bank 0)
+        ldy #0
+        lda K_P0
+        sta (K_TMP2),y
+        cmp #$FFFF
+        beq li_fdnr
+        tax                   ; X = OFT index (oft_ref_inc clobbers K_TMP/K_TMP2/X)
+        jsr oft_ref_inc
+li_fdnr: ply
+        iny
+        cpy #3
+        bne li_fdc
+li_fd_done:
         ; cwd = "/" at DP $60 (16-bit store writes '/',0)
         lda K_L6
         clc
@@ -2140,14 +2208,6 @@ li_fd:  tya
         ldy #0
         lda #'/'
         sta (K_TMP),y
-        ; con OFT refcount += 3 (memory counter: oft_ref_inc clobbers X)
-        lda #3
-        sta K_P0
-li_cr:  lda #0
-        tax
-        jsr oft_ref_inc
-        dec K_P0
-        bne li_cr
         ; pid/ppid/argc/argv cells (canvas 17)
         rep #$30
         lda K_P10
@@ -2996,9 +3056,9 @@ sx_rd:  sep #$20
         ldy #0
 sx_rl:  sep #$20
         lda a:CH_DATA
-        rep #$30
-        sta (K_DST),y
-        iny
+        sta (K_DST),y         ; 8-bit store: 16-bit would spill into K_DST+y+1
+        rep #$30              ; (last byte of the block clobbered the next one,
+        iny                   ;  e.g. pipe ring at $A000 when K_DST=$9E00)
         cpy #512
         bne sx_rl
         plb
@@ -5065,12 +5125,12 @@ krp_n: sta K_P0                ; n
         sta K_PTR
         lda #0
         sta K_PTR+2
-        ; dst
+        ; dst (16-bit sta K_PTR2 covers lo+hi; a stz of +1 would truncate the
+        ; offset to 8 bits -- buf lives at $0xxx, not $00xx -- ledger D21)
         jsr get_dbr
         sta K_PTR2+2
         lda K_L1
         sta K_PTR2
-        stz K_PTR2+1
         ldy #0
 krp_l:  cpy K_P0
         bcs krp_ld
@@ -5301,9 +5361,9 @@ kw_pipe:
 kwp_n: sta K_P0                ; n
         ; copy buf -> ring[tail..]
         jsr get_dbr
-        sta K_TMP2+2
+        sta K_PTR2+2
         lda K_L1
-        sta K_TMP2
+        sta K_PTR2
         lda K_L5
         asl a
         asl a
@@ -5666,26 +5726,23 @@ kpp_found:
         sta a:OFT_POOL+O_INO,x
         stz a:OFT_POOL+O_INO+1,x
         rep #$30
-        ; two fds
+        ; two fds; write frame results only with a balanced stack (sts N
+        ; stores at N,S -- outstanding pha's shift it onto the wrong slot,
+        ; ledger D21)
         jsr fd_alloc
         bcs kpp_emfile
-        sta K_L2
-        pha
+        sta K_L2              ; read fd
         ldx K_L1
         jsr fd_set
-        pla
-        pha
+        jsr fd_alloc
+        bcs kpp_emfile
+        sta K_L3              ; write fd
+        ldx K_L1
+        jsr fd_set
+        lda K_L2
         sts 7                 ; A = read fd
-        jsr fd_alloc
-        bcs kpp_emfile
-        tay
-        pha
-        ldx K_L1
-        tya
-        jsr fd_set
-        pla
+        lda K_L3
         sts 5                 ; Y = write fd
-        pla
         clc
         rts
 kpp_full:
