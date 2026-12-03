@@ -516,3 +516,47 @@ checked against the datasheets in `docs/` (§26b).
   therefore not used; the test uses a pipe-fed wc.
 - A second pipeline in the same boot session still hangs (K_PIPE_FREE
   never cleared by oft_ref_dec) — carried over from D22.
+
+## D26 — hd.asm staged SGR strings as NULs: `lda $0000,x` is direct-page indexed (2026-12-03)
+
+- Symptom: `hd /f.txt` printed 4-5 NUL bytes wherever an SGR escape
+  (ESC[33m / ESC[0m / ESC[1;33m) should appear — before the offset, after
+  it, and around every ASCII-column character — while the offset, hex, and
+  raw characters staged via stage_byte1 were correct.
+- Root cause: stage_bytes read source bytes with `lda $0000,x`. A $0000
+  operand assembles as direct-page indexed (opcode $B5), so the effective
+  address was DP+0+X (caller DP, mostly zero) instead of DBR:ptr+X.
+  (LDA has no `(abs),Y` mode on the 65816, so the pointer cannot be used
+  as an absolute-indirect operand either.)
+- Fix: index relative to a fixed DATA base — `strbase = sgr_reset` — and
+  read `lda strbase & $ffff,x` (operand > $FF, so ca65 emits absolute
+  indexed $BD, EA = DBR:strbase+(ptr-strbase+idx) = DBR:ptr+idx), with X
+  held 8-bit via `sep #$20`. Guarded by t04applets.js.
+
+## D27 — crc32.asm printed NULs: missing `sep #$20` desynced 8-bit immediates (2026-12-03)
+
+- Symptom: `crc32 /f.txt` printed NUL bytes / crashed into a BRK instead of
+  the hex digest.
+- Root cause: under `.smart on`, nibble_to_ascii lacked a leading
+  `sep #$20`, so ca65 tracked M=0 and emitted 3-byte 16-bit immediates
+  (`and #$000f` etc.) that execute as garbage in 8-bit mode, desyncing the
+  instruction stream. Same class as the hd bug: every 8-bit routine must
+  open with `sep #$20`.
+- Fix: `sep #$20` at routine entry; output staged through a small relative
+  pointer (X = 0..7) with base symbol in the absolute operand
+  (`sta outbuf & $ffff,x`), never the full buffer offset as an 8-bit index.
+  Verified against host zlib: `46CE8AAC` for "hello\r\n". Guarded by
+  t04applets.js.
+
+## D28 — applet branch range + ca65 precedence fixes (crc32/hd/strings) (2026-12-03)
+
+- Symptom: the three new applets did not assemble (ld65/ca65 range errors).
+- Root cause: (a) 65816 8-bit relative branches reach only ±127; long
+  `bcs`/`beq`/`bra` to error/done labels exceeded it; (b) ca65 parses
+  `sym + 4 & $ffff` as `sym + (4 & $ffff)` (24-bit, link range error) and
+  rejects `sta (sym + 8) & $ffff`.
+- Fix: short-hop trampolines (`bcc lbl / jmp tgt / lbl:`) for every
+  out-of-range conditional, `jmp` for long unconditional branches, and
+  parenthesized/hoisted operands (`(sym + 4) & $ffff`, or a separate index
+  register). Guarded by t04applets.js (applets must assemble for the
+  golden to match).

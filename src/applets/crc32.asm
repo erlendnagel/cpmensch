@@ -41,7 +41,9 @@ start:
         tax
         lda #O_RDONLY
         cop #IO_OPEN
-        bcs crc_open_err
+        bcc crc_op_ok
+        jmp crc_open_err
+crc_op_ok:
         sta fd & $ffff
 
 crc_read_loop:
@@ -49,16 +51,22 @@ crc_read_loop:
         ldx #(inbuf & $ffff)
         ldy #512
         cop #IO_READ
-        bcs crc_io_err
+        bcc crc_rd_ok
+        jmp crc_io_err
+crc_rd_ok:
         cmp #0
-        beq crc_done
+        bne crc_rd_nz
+        jmp crc_done
+crc_rd_nz:
         sta rlen & $ffff
         stz ridx & $ffff
 
 crc_byte_loop:
         lda ridx & $ffff
         cmp rlen & $ffff
-        bcs crc_read_loop
+        bcc crc_bl
+        jmp crc_read_loop
+crc_bl:
 
         ; Load current byte
         sep #$20
@@ -92,7 +100,7 @@ crc_bit_loop:
 crc_bit_next:
         dey
         bne crc_bit_loop
-        bra crc_byte_loop
+        jmp crc_byte_loop
 
 crc_done:
         ; Final XOR with $FFFFFFFF
@@ -105,18 +113,20 @@ crc_done:
 
         ; Format 32-bit hex value into outbuf: crc_hi (MSW) then crc_lo (LSW)
         lda crc_hi & $ffff
-        ldx #(outbuf & $ffff)
+        ldx #0
         jsr hex_word_to_ascii
         lda crc_lo & $ffff
-        ldx #(outbuf + 4 & $ffff)
+        ldx #4
         jsr hex_word_to_ascii
 
         ; Append CRLF (13, 10)
         sep #$20
+        ldx #8
         lda #13
-        sta outbuf + 8 & $ffff
+        sta outbuf & $ffff,x
+        inx
         lda #10
-        sta outbuf + 9 & $ffff
+        sta outbuf & $ffff,x
         rep #$30
 
         ; Write 10-byte output (8 hex digits + CRLF) to stdout (fd 1)
@@ -124,7 +134,9 @@ crc_done:
         ldx #(outbuf & $ffff)
         ldy #10
         cop #IO_WRITE
-        bcs crc_io_err
+        bcc crc_wr_ok
+        jmp crc_io_err
+crc_wr_ok:
 
         lda #0
         cop #PROC_EXIT
@@ -148,51 +160,43 @@ crc_io_err:
 ; Inputs: A = 16-bit word, X = output buffer offset (DBR-off).
 ; -------------------------------------------------------------------
 hex_word_to_ascii:
-        pha
-        ebc_hi:
-        lda 1,s
-        xba
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        jsr nibble_to_ascii
-        sep #$20
-        sta 0,x
-        rep #$30
-        inx
-
-        lda 1,s
-        xba
-        jsr nibble_to_ascii
-        sep #$20
-        sta 0,x
-        rep #$30
-        inx
-
-        lda 1,s
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        jsr nibble_to_ascii
-        sep #$20
-        sta 0,x
-        rep #$30
-        inx
-
-        lda 1,s
-        jsr nibble_to_ascii
-        sep #$20
-        sta 0,x
-        rep #$30
-        inx
-
-        pla
+        sta tmpw & $ffff
+        txa
+        sta tmpw+2 & $ffff      ; ptr (0 or 4)
+        lda tmpw+1 & $ffff      ; high byte first
+        jsr hex_byte_ascii
+        lda tmpw & $ffff        ; then low byte
+        jsr hex_byte_ascii
         rts
 
-nibble_to_ascii:
+; hex_byte_ascii: low byte of A -> 2 uppercase hex digits at outbuf+ptr.
+; 16-bit mode; ptr in tmpw+2 stays <= 7 so the 8-bit indexed store is safe.
+hex_byte_ascii:
+        pha
+        lsr a
+        lsr a
+        lsr a
+        lsr a
         and #$000f
+        jsr nibble16
+        ldx tmpw+2 & $ffff
+        sep #$20
+        sta outbuf & $ffff,x
+        rep #$30
+        inx
+        stx tmpw+2 & $ffff
+        pla
+        and #$000f
+        jsr nibble16
+        ldx tmpw+2 & $ffff
+        sep #$20
+        sta outbuf & $ffff,x
+        rep #$30
+        inx
+        stx tmpw+2 & $ffff
+        rts
+
+nibble16:
         cmp #10
         bcc nta_num
         adc #'A' - 10 - 1
@@ -223,6 +227,7 @@ crc_lo:  .word 0
 crc_hi:  .word 0
 inbuf:   .res 512
 outbuf:  .res 16
+tmpw:    .res 4
 
 err_open:
         .byte "crc32: open failed",13,10
