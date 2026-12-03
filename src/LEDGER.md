@@ -462,3 +462,57 @@ checked against the datasheets in `docs/` (§26b).
   pipe id is never freed (oft_ref_dec does not clear K_PIPE_FREE) and the
   follow-on pipeline stalls in load_image/k_wait; single pipelines per boot
   are unaffected.
+
+## D23 — O_TYPE dispatch compares were 16-bit after 8-bit load (2026-12-03)
+
+- Symptom: `echo hello world | wc` hung or errored on the reader's second
+  pipe read; the OFT type compare in the k_read/k_write/k_seek dispatchers
+  read `lda a:OFT_POOL+O_TYPE,x` in 8-bit then `rep #$30`, leaving the
+  stale high byte in A, so `cmp #T_PIPE`/`#T_FILE`/`#T_DEV` failed
+  intermittently (EINVAL) depending on register residue.
+- Root cause: 8-bit load does not clear the high byte of A; the following
+  16-bit compare saw `type | garbage<<8`.
+- Fix: `and #$00FF` after `rep #$30` at all O_TYPE dispatch sites.
+  Guarded by t02pipe.js (`echo hello world | wc` -> `1 2 13`).
+
+## D24 — kop_exit errno store clobbered the DP flags byte (2026-12-03)
+
+- Symptom: a nonblocking pipe read returned EAGAIN once, then blocked
+  forever: the caller's DP $01 (flags: bit0 stdin-nonblocking) read as 0
+  after the first error return.
+- Root cause: kop_exit stored errno with a 16-bit `sta (K_CDP),y`,
+  writing the errno high byte (0) over DP $01.
+- Fix: 8-bit store (`sep #$20`/`rep #$30` around it). Guarded by t02pipe.js.
+
+## D25 — nonblocking pipe IO via DP $01 flags; applet busy-retry (2026-12-03)
+
+- Symptom: the last pipeline stage deadlocked when its final read raced
+  the parent's restore_redirs close: kr_pipe blocked on an empty ring
+  while the pipe OFT refcount was still >= 2, and the wake/resume path
+  (k_block_at -> cop_resume) is unreliable because the resume label
+  (K_TMP3) is a shared kernel-DP cell clobbered by whichever task blocked
+  last, and k_block's save_ctx records D=KDP into P_DP, so a yielding
+  task resumes with the kernel DP as its direct page.
+- Fix (scoped, non-invasive): kr_pipe/kw_pipe honor caller DP $01
+  bit0/bit1 (stdin/stdout nonblocking) and return EAGAIN instead of
+  blocking; cat/wc set the flags and busy-retry on EAGAIN (the 100 Hz
+  tick still rotates tasks, so the peer drains/closes the pipe).
+  Blocking pipe IO and the k_block_at/k_block resume paths are left
+  untouched (see known issues). Guarded by t02pipe.js + t03pipe.js.
+- Also fixed in passing: cat.asm write loop clobbered A (the fd) before
+  `cop #IO_WRITE` and ignored partial pipe writes; it now tracks a
+  write offset and retries EAGAIN.
+
+## Known issues (open, pre-existing or out of scope for Step 4)
+
+- External-command first stage in a pipeline (`cat f | wc`) leaks the
+  child's stdout to the console instead of the pipe: the stage-0 child
+  is scheduled very late and its fd 1 reads as the console. Present on
+  main before D23-D25 as well. t02pipe therefore exercises the pipe with
+  a builtin producer (`echo ... | wc`).
+- Files added by mksd outside /bin (root or subdirs) do not resolve at
+  runtime (ENOTDIR) unless they are the first dir entry; /bin entries and
+  shell-created files work. Host-side big.txt generation for t02pipe is
+  therefore not used; the test uses a pipe-fed wc.
+- A second pipeline in the same boot session still hangs (K_PIPE_FREE
+  never cleared by oft_ref_dec) — carried over from D22.
