@@ -205,3 +205,28 @@ checked against the datasheets in `docs/` (§26b).
   Next target: find that write (watch shell stack $44F2+ and region bank 1
   during steps 60k-210k).
 - Regression: `./rebuild.sh` green at D12 (this entry is docs-only).
+
+## D14 — "boot-window corruption" root cause: code in the $DF00-$DF1F I/O shadow (2026-12-03)
+
+- The D13 "timing-sensitive frame corruption" was misdiagnosed. Real cause: the
+  W65C265S internal I/O page $DF00-$DF1F shadows flash window offsets
+  $1F00-$1F1F (emu/mensch.js read(): I/O checked before the $C000 flash window).
+  The old fixed `.res $50` pad before k_read drifted out of place whenever
+  kmain.asm grew: with the D13 load_image edit, k_close's tail landed at
+  $1F01-$1F07, so the CPU fetched I/O register bytes ($1f at $DF02) as opcodes
+  -> "unimplemented opcode $1f at $00df02". Any layout shift re-triggered it;
+  that is why only some edits crashed. No stack frame was ever corrupted.
+- Fix: `.res $40` pad moved before dev_pre/k_close so it always covers
+  $1F00-$1F1F for the current layout, plus a build-time guard in
+  tools/host/build.sh that fails the build unless kernel.bin[$1F00..$1F1F] is
+  all $FF fill. Layout shifts now fail loudly at build time, never at boot.
+- Also landed (the D13 root-cause fix, now safe): all 32 PCBs get
+  P_CWD=K_FS_ROOT pre-cli in k_reset (kb_cwd loop); load_image keeps a
+  K_CUR=$FFFF guard so boot_spawn never inherits a bank-1-wrapped cwd;
+  fs_split_path now includes the last slash in the dir part ("/f.txt" ->
+  dir "/", not "").
+- Verified: `./rebuild.sh` green (t00boot + t01sched + t02shell byte-exact,
+  fsck clean, I/O window all $FF). Shell slot P_CWD=1 at runtime.
+- Still open: `echo X > /f.txt` now gets past fcp_notdir but hangs inside
+  fs_create_path — fs_dir_find's fd_l loop re-runs with K_P8 stuck at $120 and
+  clobbered K_L8/K_L9 (fs_read clobbers beyond K_L7). Next debug target.
