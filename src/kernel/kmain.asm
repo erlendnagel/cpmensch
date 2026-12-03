@@ -3297,11 +3297,7 @@ fac_l:  lda K_P0
         sta K_TMP
         ldy #0
         pla
-        pha
-        lda (K_TMP),y           ; AND (dp),Y ($31) is not modeled by the emulator;
-        sta K_TMP2              ; go through a DP cell instead (ledger D15)
-        pla
-        and K_TMP2
+        and (K_TMP),y
         bne fac_next
         ; free: set bit, write bitmap block through
         lda K_P0
@@ -3316,11 +3312,7 @@ fac_l:  lda K_P0
         and #$07
         tay
         lda bitmask,y
-        pha
-        lda (K_TMP),y           ; ORA (dp),Y ($11) is not modeled by the emulator;
-        sta K_TMP2              ; go through a DP cell instead (ledger D15)
-        pla
-        ora K_TMP2
+        ora (K_TMP),y
         sta (K_TMP),y
         ; write block through
         lda K_LBA
@@ -3362,11 +3354,7 @@ fs_bm_set:
         sta K_TMP
         ldy #0
         pla
-        pha
-        lda (K_TMP),y           ; ORA (dp),Y ($11) is not modeled by the emulator;
-        sta K_TMP2              ; go through a DP cell instead (ledger D15)
-        pla
-        ora K_TMP2
+        ora (K_TMP),y
         sta (K_TMP),y
         lda K_CADDR
         sta K_DST
@@ -3392,11 +3380,7 @@ fs_bm_clear:
         sta K_TMP
         ldy #0
         pla
-        pha
-        lda (K_TMP),y           ; AND (dp),Y ($31) is not modeled by the emulator;
-        sta K_TMP2              ; go through a DP cell instead (ledger D15)
-        pla
-        and K_TMP2
+        and (K_TMP),y
         sta (K_TMP),y
         lda K_CADDR
         sta K_DST

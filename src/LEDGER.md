@@ -278,3 +278,12 @@ checked against the datasheets in `docs/` (§26b).
   and the "X\n" content write is absent. Next debug target: trace
   fs_inode_write K_LBA/cache_write and fs_write fs_get_ptr for the append.
 - Regression: `./rebuild.sh` green.
+
+## D16 — emulator now models AND/ORA (dp),Y ($31/$11); kernel workarounds reverted (2026-12-03)
+
+- ca65 emits $31/$11 for `and/ora (K_TMP),y`; emu/mensch.js now implements both
+  as dpIndY ALU ops, matching the other (dp),y cases (0xB1/0x91 were already
+  there). The four D15 workaround sites in kmain.asm are reverted to the
+  natural `and/ora (K_TMP),y`.
+- Regression: `./rebuild.sh` green; `echo X > /f.txt` still completes
+  (dirent lands), same remaining fs issues as D15c.
