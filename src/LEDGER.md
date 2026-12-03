@@ -353,3 +353,22 @@ checked against the datasheets in `docs/` (§26b).
 - Remaining (separate Step 2b items): `cat /f.txt` prints nothing (child-entry
   frame argc bug) and post-external parent-shell corruption (/bin/.x6 garbage).
 - Regression: `./rebuild.sh` green.
+
+## D18 — load_image argv copy: preserve argv/argc, fix entry pointers, absolute string cursor (2026-12-03)
+
+- Root cause of `cat /f.txt` printing nothing: load_image reused K_L8/K_L9
+  (ino, then pid) so the argv table offset/argc passed by PROC_NEW were lost
+  before the argv-copy loop. k_new/bs_go now pass argv/argc in K_P10/K_P11
+  (otherwise unused cells) and the copy section reloads them into K_L8/K_L9.
+- The li_av loop stored X (K_CUR) into K_TMP instead of the computed table
+  entry address (`stx K_TMP` -> `sta K_TMP`, both src and child entry), so
+  child argv entries were read/written at the wrong address.
+- The child string cursor K_P1 started at DP-relative $70 but handlers run
+  with DBR=0, so (K_TMP),y addressed bank-0 $0070 instead of childDP+$70.
+  Cursor is now absolute (K_L6+$70); the child table entry stores the
+  DP-relative offset (K_P1-K_L6) as the applet expects.
+- Verified: `cat /f.txt` now prints the file content (X); fsck of the
+  after-image stays clean (21 data blocks referenced).
+- Remaining (separate Step 2b item): post-external parent-shell corruption
+  (after PROC_WAIT the parent re-runs a garbage command, "/bin/.x6").
+- Regression: `./rebuild.sh` green.

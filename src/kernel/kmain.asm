@@ -1779,8 +1779,8 @@ oft_ref_inc:
 ; A = name (DBR-off, 8-char), X = argv, Y = argc -> A = pid
 k_new:
         sta K_P0
-        stx K_L8                ; argv
-        sty K_L9                ; argc
+        stx K_P10               ; argv (K_L8/K_L9 die inside load_image; ledger D18)
+        sty K_P11               ; argc
         jsr build_bin_path
         bcs kn_err
         jsr fs_lookup_path      ; K_P3 = ino, C=1
@@ -2143,6 +2143,11 @@ li_cr:  lda #0
         dec K_P0
         bne li_cr
         ; pid/ppid/argc/argv cells (canvas 17)
+        rep #$30
+        lda K_P10
+        sta K_L8                ; argv table offset (kept in K_P10 across load_image)
+        lda K_P11
+        sta K_L9                ; argc
         lda K_L6
         clc
         adc #$0C
@@ -2181,8 +2186,10 @@ li_cr:  lda #0
         clc
         adc K_P0
         sta K_P2                ; src argv table (bank-0 address)
-        lda #$0070
-        sta K_P1                ; child string cursor
+        lda K_L6
+        clc
+        adc #$0070
+        sta K_P1                ; child string cursor (absolute bank-0: handlers run DBR=0)
         ldy #0
 li_av:  cpy K_L9
         bcs li_av_d
@@ -2191,7 +2198,7 @@ li_av:  cpy K_L9
         asl a
         clc
         adc K_P2
-        stx K_TMP               ; K_TMP = src table entry addr (bank 0)
+        sta K_TMP               ; K_TMP = src table entry addr (bank 0); was stx (ledger D18)
         ldy #0
         lda (K_TMP),y           ; src string DP offset (u16)
         clc
@@ -2205,12 +2212,14 @@ li_av:  cpy K_L9
         asl a
         clc
         adc K_TMP
-        stx K_TMP               ; K_TMP = child table entry addr (bank 0)
+        sta K_TMP               ; K_TMP = child table entry addr (bank 0); was stx (ledger D18)
         ldy #0
         lda K_P1
-        sta (K_TMP),y           ; child table[argi] = child string offset
+        sec
+        sbc K_L6
+        sta (K_TMP),y           ; child table[argi] = child string DP offset
         lda K_P1
-        sta K_TMP               ; dest cursor
+        sta K_TMP               ; dest cursor (absolute bank-0)
         ldy #0
 li_avc: lda (K_TMP2),y
         sta (K_TMP),y
@@ -5695,8 +5704,8 @@ bs_l:   lda bootpath,x
         inx
         bra bs_l
 bs_d:   rep #$30
-        stz K_L8
-        stz K_L9
+        stz K_P10
+        stz K_P11
         jsr fs_lookup_path
         bcc bs_go
         rts
