@@ -412,3 +412,18 @@ checked against the datasheets in `docs/` (§26b).
   echo X > /f.txt; cat /f.txt` prints X (truncate); second file unaffected;
   fsck of after-images clean (21-22 data blocks referenced).
 - Regression: `./rebuild.sh` green.
+
+## D21 — PROC_NEW inherits caller fd 0/1/2 (2026-12-03)
+
+- load_image hard-bound child fd 0/1/2 to con, so shell-wired redirection
+  never reached external commands: `cat < /f.txt` read the console instead
+  of the file (and pipelines would deadlock on EOF). load_image now copies
+  the caller's fd cells 0-2 (K_FDP) into the child and refcounts each open
+  entry; cells 3-15 stay $FFFF so children never inherit raw pipe fds
+  (a pipe OFT entry is shared by both ends, refcount < 2 = peer-closed EOF;
+  inherited extra refs would suppress EOF forever).
+- Boot exception: at boot K_CUR=$FFFF and K_FDP=KDP+$40 aliases kernel
+  statics (K_SB_* at $43+), so boot_spawn binds con directly (same pattern
+  as the P_CWD boot fix, D13/D14).
+- Verified: `cat < /f.txt` prints the file; `./rebuild.sh` green
+  (t00/t01/t02 byte-exact, fsck clean).

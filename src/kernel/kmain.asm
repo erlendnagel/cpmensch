@@ -2103,7 +2103,11 @@ li_dpz: sta (K_TMP),y
         iny
         bne li_dpz
         rep #$30
-        ; fd cells (u16, $00FF = closed) at DP+$40..$5F
+        ; fd cells (u16, $FFFF = closed) at DP+$40..$5F; the child inherits the
+        ; caller's fd 0/1/2 (stdin/stdout/stderr, canvas 17) so shell-wired
+        ; redirection/pipeline ends reach external commands; cells 3-15 start
+        ; closed -- inheriting raw pipe fds would keep pipe refcounts >= 2
+        ; forever and readers would never see EOF (ledger D21)
         ldy #0
 li_fd:  tya
         asl a
@@ -2120,7 +2124,13 @@ li_fd:  tya
         iny
         cpy #16
         bne li_fd
-        ; fd 0/1/2 = con (OFT index 0)
+        ; at boot (K_CUR=$FFFF) the caller "fd table" K_FDP=KDP+$40 aliases
+        ; kernel statics (K_SB_* at $43+), so bind con directly like the P_CWD
+        ; boot special-case above (ledger D21)
+        ldy #0
+        ldx K_CUR
+        cpx #$FFFF
+        bne li_fdc
         lda K_L6
         clc
         adc #FDTBL
@@ -2132,6 +2142,39 @@ li_fd:  tya
         sta (K_TMP),y
         ldy #4
         sta (K_TMP),y
+        lda #3
+        sta K_P0
+li_cr:  lda #0
+        tax
+        jsr oft_ref_inc
+        dec K_P0
+        bne li_cr
+        bra li_fd_done
+li_fdc: tya
+        asl a
+        tay                   ; Y = 2*fd
+        lda (K_FDP),y         ; caller fd cell (u16 OFT index)
+        sta K_P0
+        phy
+        tya
+        lsr a
+        clc
+        adc K_L6
+        clc
+        adc #FDTBL
+        sta K_TMP2            ; child cell addr (bank 0)
+        ldy #0
+        lda K_P0
+        sta (K_TMP2),y
+        cmp #$FFFF
+        beq li_fdnr
+        tax                   ; X = OFT index (oft_ref_inc clobbers K_TMP/K_TMP2/X)
+        jsr oft_ref_inc
+li_fdnr: ply
+        iny
+        cpy #3
+        bne li_fdc
+li_fd_done:
         ; cwd = "/" at DP $60 (16-bit store writes '/',0)
         lda K_L6
         clc
@@ -2140,14 +2183,6 @@ li_fd:  tya
         ldy #0
         lda #'/'
         sta (K_TMP),y
-        ; con OFT refcount += 3 (memory counter: oft_ref_inc clobbers X)
-        lda #3
-        sta K_P0
-li_cr:  lda #0
-        tax
-        jsr oft_ref_inc
-        dec K_P0
-        bne li_cr
         ; pid/ppid/argc/argv cells (canvas 17)
         rep #$30
         lda K_P10
