@@ -278,3 +278,57 @@ checked against the datasheets in `docs/` (§26b).
   and the "X\n" content write is absent. Next debug target: trace
   fs_inode_write K_LBA/cache_write and fs_write fs_get_ptr for the append.
 - Regression: `./rebuild.sh` green.
+
+## D16 — emulator now models AND/ORA (dp),Y ($31/$11); kernel workarounds reverted (2026-12-03)
+
+- ca65 emits $31/$11 for `and/ora (K_TMP),y`; emu/mensch.js now implements both
+  as dpIndY ALU ops, matching the other (dp),y cases (0xB1/0x91 were already
+  there). The four D15 workaround sites in kmain.asm are reverted to the
+  natural `and/ora (K_TMP),y`.
+- Regression: `./rebuild.sh` green; `echo X > /f.txt` still completes
+  (dirent lands), same remaining fs issues as D15c.
+
+## D16b — K_SB_* hi-byte 16-bit reads + K_P3 clobber reloads (2026-12-03)
+
+- `lda K_SB_BITMAP+1` in 16-bit mode loaded the word at $0246, spanning into
+  K_SB_BITMAPN -> K_LBA hi word became $0200 -> bitmap writes went to bogus
+  LBA $02000004+. All four `K_SB_*+1` read sites now pin sep #$20 (hi byte
+  only).
+- fs_create_inode and fw_upd called fs_inode_write after fs_inode_read, which
+  zeroes K_P3 -> inode 0 written instead of the file's ino. Both now reload
+  K_P3 from K_L9 across the fs_inode_read.
+- Verified: create writes inode $f (type 1) at LBA $5; dirent "f.txt" lands.
+- Remaining: the dirent-append fs_write and the content fs_write both run
+  with ino=$20 (not root 1 / file $f) — K_L8/K_L9 clobbered across
+  fs_alloc_inode/fs_inode_read/fs_size; fw_upd's stacked ino also garbage
+  ($13f/$87/$8f). Next target: watch $028E (K_L8) during steps 285k-362k.
+- Regression: `./rebuild.sh` green.
+
+## D16c — fs_create_path: dir ino kept on stack across fs_dir_find; fci uses K_L2/K_L9 stack (2026-12-03)
+
+- fcp_chk/fmd_chk pushed the dir ino before fs_dir_find (which clobbers K_L*)
+  and restored it into K_L2 for fs_create_inode; fci_nd uses K_L2 for the
+  append and pushes the new ino (K_L9) across fs_write.
+- Verified by trace: fci entry K_L2=1 (root), create writes inode $f type 1
+  at LBA $5, dirent append is fs_write(ino=1, off=$120, len=$20), content
+  writes are fs_write(ino=$f, off=0/1/2, len=1).
+- Remaining: dirent lands at sector 20 (inode-table region, not dstart+272)
+  -> fs_write/fs_get_ptr LBA math or root ptr read still wrong; fw_upd's
+  pla-pulled ino is garbage ($87/$1bf) -> stack imbalance inside fs_write.
+  Root size reads back 64 not 288. Next: trace K_LBA computation in fs_write.
+- Regression: `./rebuild.sh` green.
+
+## D16d — fs_inode_read/write must save ino across cache_get (2026-12-03)
+
+- Both re-read K_P3 after `jsr cache_get` for the (ino%8)*64 offset, but
+  cache_get's copy24 zeroes K_P3 -> offset computed from ino 0 -> the inode
+  landed at slot 0 of the sector (observed: ino 8 written instead of ino 15).
+  Both now pha/pla the ino around cache_get.
+- fs_write keeps the ino in K_P8 (callees clobber K_P3): fw_upd and both
+  chunk-link paths reload K_P3 from K_P8 before fs_inode_write.
+- Trace now shows correct LBAs: create -> inode $f at LBA $5, dirent append ->
+  LBA $110 (root block 272), content -> LBA $80. But fsck of the after-image
+  still fails (block 280 referenced twice, bad inode refs) — fs_get_ptr/fw
+  ptr decode still off. Next: trace fs_get_ptr K_P6 vs INOBUF ptr during the
+  dirent append.
+- Regression: `./rebuild.sh` green.

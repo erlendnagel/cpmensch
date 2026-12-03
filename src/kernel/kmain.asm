@@ -3114,18 +3114,21 @@ ci_l:   sta a:CACHE_HDR+4,x     ; valid = 0
 ; fs_inode_read: K_P3 = ino -> INOBUF (64 B)
 fs_inode_read:
         lda K_P3
+        pha                     ; ino: cache_get clobbers K_P3 (ledger D16d)
         lsr a
         lsr a
         lsr a                   ; ino/8
         clc
         adc K_SB_ISTART
         sta K_LBA
-        lda K_SB_ISTART+1
+        sep #$20                ; hi byte only: 16-bit load would span into the
+        lda K_SB_ISTART+1       ; next K_SB cell (ledger D16)
         adc #0
         sta K_LBA+2
+        rep #$30
         jsr cache_get
         ; copy 64 B from cache + (ino%8)*64 to INOBUF
-        lda K_P3
+        pla
         and #$07
         asl a
         asl a
@@ -3150,17 +3153,20 @@ fs_inode_read:
 ; fs_inode_write: INOBUF -> inode block of K_P3
 fs_inode_write:
         lda K_P3
+        pha                     ; ino: cache_get clobbers K_P3 (ledger D16d)
         lsr a
         lsr a
         lsr a
         clc
         adc K_SB_ISTART
         sta K_LBA
+        sep #$20                ; hi byte only (ledger D16)
         lda K_SB_ISTART+1
         adc #0
         sta K_LBA+2
+        rep #$30
         jsr cache_get
-        lda K_P3
+        pla
         and #$07
         asl a
         asl a
@@ -3279,9 +3285,11 @@ fac_l:  lda K_P0
         clc
         adc K_SB_BITMAP
         sta K_LBA
-        lda K_SB_BITMAP+1
+        sep #$20                ; hi byte only: 16-bit load at BITMAP+1 spans
+        lda K_SB_BITMAP+1       ; into BITMAPN (ledger D16)
         adc #0
         sta K_LBA+2
+        rep #$30
         jsr cache_get
         pla
         and #$07
@@ -3297,11 +3305,7 @@ fac_l:  lda K_P0
         sta K_TMP
         ldy #0
         pla
-        pha
-        lda (K_TMP),y           ; AND (dp),Y ($31) is not modeled by the emulator;
-        sta K_TMP2              ; go through a DP cell instead (ledger D15)
-        pla
-        and K_TMP2
+        and (K_TMP),y
         bne fac_next
         ; free: set bit, write bitmap block through
         lda K_P0
@@ -3316,11 +3320,7 @@ fac_l:  lda K_P0
         and #$07
         tay
         lda bitmask,y
-        pha
-        lda (K_TMP),y           ; ORA (dp),Y ($11) is not modeled by the emulator;
-        sta K_TMP2              ; go through a DP cell instead (ledger D15)
-        pla
-        ora K_TMP2
+        ora (K_TMP),y
         sta (K_TMP),y
         ; write block through
         lda K_LBA
@@ -3362,11 +3362,7 @@ fs_bm_set:
         sta K_TMP
         ldy #0
         pla
-        pha
-        lda (K_TMP),y           ; ORA (dp),Y ($11) is not modeled by the emulator;
-        sta K_TMP2              ; go through a DP cell instead (ledger D15)
-        pla
-        ora K_TMP2
+        ora (K_TMP),y
         sta (K_TMP),y
         lda K_CADDR
         sta K_DST
@@ -3392,11 +3388,7 @@ fs_bm_clear:
         sta K_TMP
         ldy #0
         pla
-        pha
-        lda (K_TMP),y           ; AND (dp),Y ($31) is not modeled by the emulator;
-        sta K_TMP2              ; go through a DP cell instead (ledger D15)
-        pla
-        and K_TMP2
+        and (K_TMP),y
         sta (K_TMP),y
         lda K_CADDR
         sta K_DST
@@ -3413,9 +3405,11 @@ bm_addr:
         clc
         adc K_SB_BITMAP
         sta K_LBA
+        sep #$20                ; hi byte only (ledger D16)
         lda K_SB_BITMAP+1
         adc #0
         sta K_LBA+2
+        rep #$30
         pla
         rts
 
@@ -3577,6 +3571,7 @@ fs_write:
         ; fs_inode_read clobbers K_P3/K_P4 (ledger D12): keep ino on the stack
         ; until fw_upd, save off across the call
         lda K_P3
+        sta K_P8                ; ino: callees clobber K_P3 (ledger D16c)
         pha                     ; ino (pulled at fw_upd/fw_nospc)
         lda K_P4
         pha                     ; off (16-bit)
@@ -3659,6 +3654,8 @@ fw_bm:  lda K_L5
         sta a:INOBUF,x
         lda #0
         sta a:INOBUF+2,x
+        lda K_P8
+        sta K_P3
         jsr fs_inode_write
         jmp fw_re
 fw_ind:
@@ -3706,6 +3703,8 @@ fw_ib:  lda K_L5
         lda K_CADDR
         sta K_DST
         jsr sd_write_block
+        lda K_P8
+        sta K_P3
         jsr fs_inode_write
 fw_ind2:
         lda a:INOBUF+20
@@ -3798,13 +3797,16 @@ fw_n1:  sta K_P7
         sta K_L3
         jmp fw_l
 fw_upd: ; update size/mtime if grew
-        pla
-        sta K_P3                ; ino
+        pla                     ; drop stacked ino
+        lda K_P8
+        sta K_P3                ; ino (K_P8 survives the loop, ledger D16c)
         lda K_L1
         cmp K_L0
         bcc fw_noupd
         beq fw_noupd
         jsr fs_inode_read
+        lda K_P8
+        sta K_P3
         lda K_L1
         sta a:INOBUF+4
         stz a:INOBUF+5
@@ -4062,7 +4064,9 @@ fs_create_inode:
         bcs fci_full
         sta K_L9                ; new ino
         sta K_P3
-        jsr fs_inode_read       ; zeros
+        jsr fs_inode_read       ; zeros (clobbers K_P3, ledger D16)
+        lda K_L9
+        sta K_P3
         lda K_P8
         sta a:INOBUF
         lda #1
@@ -4090,13 +4094,13 @@ fci_n:  cpy a:COMPBUF
         iny
         bra fci_n
 fci_nd: rep #$30
-        ; append at dir size
-        lda K_L8
+        ; append at dir size (dir ino in K_L2, not K_L8: fs_write clobbers K_L*)
+        lda K_L2
         sta K_P3
         jsr fs_size
         lda K_P4
         sta K_L7                ; dir size = append offset
-        lda K_L8
+        lda K_L2
         sta K_P3
         lda K_L7
         sta K_P4
@@ -4106,8 +4110,10 @@ fci_nd: rep #$30
         sta K_P6
         lda #DIRBUF
         sta K_P7
-        jsr fs_write
         lda K_L9
+        pha                     ; new ino: fs_write clobbers K_L* (ledger D16b)
+        jsr fs_write
+        pla
         sta K_P3
         clc
         rts
@@ -4141,11 +4147,17 @@ fcp_cwd:ldx K_CUR
         lda a:PCB_POOL+P_CWD,x
         sta K_L2
 fcp_chk:lda K_L2
+        pha                     ; dir ino: fs_dir_find/fs_read clobber K_L* (ledger D16b)
         sta K_P3
         jsr fs_dir_find
-        bcc fcp_eexist
+        bcc fcp_eexist_pop
+        pla
+        sta K_L2
         lda #T_FILE
         jmp fs_create_inode
+fcp_eexist_pop:
+        pla
+        bra fcp_eexist
 fcp_enoent:
         lda #ENOENT
         sta K_P9
@@ -4187,12 +4199,18 @@ fmd_cwd:ldx K_CUR
         lda a:PCB_POOL+P_CWD,x
         sta K_L2
 fmd_chk:lda K_L2
+        pha                     ; dir ino: fs_dir_find/fs_read clobber K_L* (ledger D16b)
         sta K_P3
         jsr fs_dir_find
-        bcc fmd_eexist
+        bcc fmd_eexist_pop
+        pla
+        sta K_L2
         lda #T_DIR
         jsr fs_create_inode
         rts
+fmd_eexist_pop:
+        pla
+        bra fmd_eexist
 fmd_enoent:
         lda #ENOENT
         sta K_P9

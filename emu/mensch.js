@@ -339,6 +339,7 @@ class Machine {
       case 0x3D: this.alu("and", this.load(this.ea("absX"), wA)); break;
       case 0x39: this.alu("and", this.load(this.ea("absY"), wA)); break;
       case 0x2F: this.alu("and", this.load(this.ea("long"), wA)); break;
+      case 0x31: this.alu("and", this.load(this.ea("dpIndY"), wA)); break;   // ca65 emits $31 for and (dp),y
       case 0x09: this.alu("ora", this.load(this.ea("imm"), wA)); break;
       case 0x05: this.alu("ora", this.load(this.ea("dp"), wA)); break;
       case 0x0D: this.alu("ora", this.load(this.ea("abs"), wA)); break;
@@ -346,6 +347,7 @@ class Machine {
       case 0x1D: this.alu("ora", this.load(this.ea("absX"), wA)); break;
       case 0x19: this.alu("ora", this.load(this.ea("absY"), wA)); break;
       case 0x0F: this.alu("ora", this.load(this.ea("long"), wA)); break;
+      case 0x11: this.alu("ora", this.load(this.ea("dpIndY"), wA)); break;   // ca65 emits $11 for ora (dp),y
       case 0x49: this.alu("eor", this.load(this.ea("imm"), wA)); break;
       case 0x45: this.alu("eor", this.load(this.ea("dp"), wA)); break;
       case 0x4D: this.alu("eor", this.load(this.ea("abs"), wA)); break;
