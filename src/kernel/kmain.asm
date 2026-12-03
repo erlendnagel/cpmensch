@@ -3282,21 +3282,30 @@ fs_alloc_chunk:
         lsr a
         lsr a
         lsr a                   ; first bit (chunk-aligned since dstart%8==0)
-        sta K_P0
-        lda K_SB_BLOCKS
+        sta K_L8                ; scan bit in K_L8: cache_find clobbers K_P0/K_P1
+        lda K_SB_BLOCKS         ; (LRU min/slot), so the first cold-cache scan died
+        lsr a                   ; as ENOSPC after one bitmap read (ledger D20)
         lsr a
         lsr a
-        lsr a
-        sta K_P1                ; last bit
-fac_l:  lda K_P0
-        cmp K_P1
+        sta K_L9                ; last bit
+fac_l:  lda K_L8
+        cmp K_L9
         bcs fac_full
-        ; test bit K_P0: byte = K_P0/8, mask = 1<<(K_P0%8)
-        lda K_P0
+        ; test bit K_L8: byte = K_L8/8, mask = 1<<(K_L8%8)
+        lda K_L8
         pha
         lsr a
         lsr a
         lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; bit/4096 = bitmap block index (ledger D20)
         clc
         adc K_SB_BITMAP
         sta K_LBA
@@ -3310,8 +3319,9 @@ fac_l:  lda K_P0
         and #$07
         tay
         lda bitmask,y
+        and #$00FF              ; bitmask is a byte table; 16-bit load spans 2 entries
         pha
-        lda K_P0
+        lda K_L8
         lsr a
         lsr a
         lsr a
@@ -3320,10 +3330,12 @@ fac_l:  lda K_P0
         sta K_TMP
         ldy #0
         pla
-        and (K_TMP),y
+        sep #$20                ; 8-bit and: 16-bit would test the next bitmap byte too
+        and (K_TMP),y           ; (ledger D20)
+        rep #$30
         bne fac_next
         ; free: set bit, write bitmap block through
-        lda K_P0
+        lda K_L8
         pha
         lsr a
         lsr a
@@ -3335,16 +3347,20 @@ fac_l:  lda K_P0
         and #$07
         tay
         lda bitmask,y
-        ora (K_TMP),y
+        and #$00FF              ; 16-bit load spans 2 entries; kill hi byte
+        pha
+        ldy #0
+        pla
+        sep #$20                ; 8-bit ora/sta: 16-bit would set a bit in the
+        ora (K_TMP),y           ; next bitmap byte (ledger D20)
         sta (K_TMP),y
+        rep #$30
         ; write block through
-        lda K_LBA
-        sta K_LBA
         lda K_CADDR
         sta K_DST
         jsr sd_write_block
-        ; chunk block = K_P0 * 8
-        lda K_P0
+        ; chunk block = K_L8 * 8
+        lda K_L8
         asl a
         asl a
         asl a
@@ -3352,7 +3368,7 @@ fac_l:  lda K_P0
         clc
         rts
 fac_next:
-        inc K_P0
+        inc K_L8
         bra fac_l
 fac_full:
         sec
@@ -3360,35 +3376,49 @@ fac_full:
 
 ; fs_bm_set: A = fs block (mark used, write bitmap through)
 fs_bm_set:
-        sta K_P3
+        pha                     ; block: cache_get clobbers K_P3 (ledger D20)
         jsr bm_addr
         jsr cache_get
-        lda K_P3
-        and #$07
+        pla
+        sta K_P3
+        lsr a
+        lsr a
+        lsr a
+        and #$07                ; bit in byte = (block/8)%8 (ledger D20)
         tay
         lda bitmask,y
+        and #$00FF              ; bitmask is a byte table; kill spanned hi byte (D20)
         pha
         lda K_P3
         lsr a
         lsr a
         lsr a
+        lsr a
+        lsr a
+        lsr a                   ; byte = block/64 (ledger D20)
         clc
         adc K_CADDR
         sta K_TMP
         ldy #0
         pla
-        ora (K_TMP),y
+        sep #$20                ; 8-bit ora/sta: 16-bit would set a bit in the
+        ora (K_TMP),y           ; next bitmap byte (ledger D20)
         sta (K_TMP),y
+        rep #$30
         lda K_CADDR
         sta K_DST
         jmp sd_write_block
 ; fs_bm_clear: A = fs block
 fs_bm_clear:
-        sta K_P3
+        pha                     ; block: cache_get clobbers K_P3 (ledger D20)
         jsr bm_addr
         jsr cache_get
-        lda K_P3
-        and #$07
+        pla
+        sta K_P3
+        lsr a
+        lsr a
+        lsr a
+        and #$07                ; bit in byte = (block/8)%8 (ledger D20)
         tay
         lda bitmask,y
         eor #$FFFF
@@ -3398,13 +3428,18 @@ fs_bm_clear:
         lsr a
         lsr a
         lsr a
+        lsr a
+        lsr a
+        lsr a                   ; byte = block/64 (ledger D20)
         clc
         adc K_CADDR
         sta K_TMP
         ldy #0
         pla
-        and (K_TMP),y
+        sep #$20                ; 8-bit: 16-bit and/sta would zero the next bitmap byte
+        and (K_TMP),y           ; (ledger D20)
         sta (K_TMP),y
+        rep #$30
         lda K_CADDR
         sta K_DST
         jmp sd_write_block
@@ -3416,7 +3451,16 @@ bm_addr:
         lsr a
         lsr a
         lsr a
-        lsr a                   ; block/64 = byte index in bitmap
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; block/32768 = bitmap block index (byte = block/64, ledger D20)
         clc
         adc K_SB_BITMAP
         sta K_LBA
@@ -4343,6 +4387,64 @@ fu_notdir:
         sec
         rts
 
+; fs_truncate: K_P3 = ino -> size = 0, all data blocks + indirect freed (ledger D20)
+fs_truncate:
+        lda K_P3
+        sta K_L9                ; ino (fs_get_ptr/fs_bm_clear clobber K_P3)
+        jsr fs_inode_read
+        lda a:INOBUF+4
+        sta K_L6                ; size (16-bit)
+        lda K_L6
+        clc
+        adc #511
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; nblocks
+        sta K_L7
+        lda #0
+        sta K_P7
+ft_fb:  lda K_P7
+        cmp K_L7
+        bcs ft_fi
+        lda K_P7
+        jsr fs_get_ptr          ; K_P6 = fs block (INOBUF stays loaded)
+        lda K_P6
+        beq ft_fn
+        jsr fs_bm_clear
+ft_fn:  inc K_P7
+        bra ft_fb
+ft_fi:  ; free the indirect block itself if used
+        lda K_L7
+        cmp #3
+        bcc ft_ni
+        lda a:INOBUF+20
+        beq ft_ni
+        sec
+        sbc #1
+        jsr fs_bm_clear
+ft_ni:  ; zero size + ptrs, write inode back
+        lda K_L9
+        sta K_P3
+        jsr fs_inode_read
+        sep #$20
+        lda #0
+        ldy #4
+ft_z:   sta a:INOBUF,y
+        iny
+        cpy #24
+        bne ft_z
+        rep #$30
+        lda K_L9
+        sta K_P3
+        jsr fs_inode_write
+        rts
+
 ; ================= IO layer (canvas 10d/10a) =================
 ; get_dbr: A = caller DBR (handler runs with caller's DBR active)
 get_dbr:                        ; -> A = caller's DBR (handlers run with DBR=0)
@@ -4520,6 +4622,7 @@ cpi_d:  clc
 
 ; k_open (60): X = path, A = flags -> A = fd
 k_open:
+        sta K_P10               ; flags first: lda #k_open below clobbers A (ledger D20)
         lda #k_open
         sta K_TMP3
         stx K_P0
@@ -4573,11 +4676,13 @@ brfix0_35:
         clc
         rts
 ko_fs:  jsr fs_lookup_path
-        bcs ko_maybe_create
+        bcc brfix0_44
+        jmp ko_maybe_create
+brfix0_44:
         lda K_P4
         cmp #T_DIR
-        bne ko_have
-        lda K_L0
+        bne brfix0_36
+        lda K_P10
         and #O_WRONLY|O_RDWR
         beq brfix0_36
         jmp ko_eisdir
@@ -4586,6 +4691,22 @@ ko_have:lda K_P3
         sta K_L1                ; ino
         lda K_P4
         sta K_L4                ; type
+        sta K_P9                ; type (survives fs_truncate)
+        lda K_P10                ; flags
+        and #O_TRUNC
+        beq ko_hv_notr
+        lda K_P10
+        and #O_WRONLY|O_RDWR
+        beq ko_hv_notr
+        lda K_L1
+        sta K_P8                ; ino (survives fs_truncate)
+        sta K_P3
+        jsr fs_truncate         ; clobbers K_L1/K_L4: reload (ledger D20)
+        lda K_P8
+        sta K_L1
+        lda K_P9
+        sta K_L4
+ko_hv_notr:
         jsr oft_alloc
         bcc brfix0_37
         jmp ko_enfile
@@ -4596,7 +4717,7 @@ brfix0_37:
         sta a:OFT_POOL+O_REF,x
         lda K_L4
         sta a:OFT_POOL+O_TYPE,x
-        lda K_L0
+        lda K_P10
         and #$07
         sta a:OFT_POOL+O_MODE,x
         stz a:OFT_POOL+O_POS,x
@@ -4617,7 +4738,7 @@ brfix0_37:
         clc
         rts
 ko_maybe_create:
-        lda K_L0
+        lda K_P10
         and #O_CREAT
         beq ko_enoent
         jsr fs_create_path
@@ -4634,7 +4755,7 @@ ko_maybe_create:
         sta a:OFT_POOL+O_REF,x
         lda #T_FILE
         sta a:OFT_POOL+O_TYPE,x
-        lda K_L0
+        lda K_P10
         and #$07
         sta a:OFT_POOL+O_MODE,x
         stz a:OFT_POOL+O_POS,x

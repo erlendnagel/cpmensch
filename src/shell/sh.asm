@@ -5,8 +5,8 @@
 ; echo/cd/pwd/exit, external commands via PROC_NEW + PROC_WAIT (PROC_NEW
 ; applies PATH=/bin itself), /etc/rc.cmd runs once at boot.
 ; v2 (Step 2, canvas 28): redirections < > >> applied via IO_DUP around the
-; command; > = unlink+create (truncate), >> = open + read-to-EOF (append,
-; kernel k_open does not honor O_TRUNC/O_APPEND yet -- ledger D8).
+; command; > = O_WRONLY|O_CREAT|O_TRUNC, >> = open + read-to-EOF (append,
+; kernel honors O_TRUNC since ledger D20; O_APPEND still emulated).
 ;
 ; Addressing conventions (applets link at $020000 but run at the region
 ; bank with DBR = bank; also the 65816 has no dp,Y opcode):
@@ -35,6 +35,7 @@ O_RDONLY   = $0001
 O_WRONLY   = $0002
 O_RDWR     = $0004
 O_CREAT    = $0100
+O_TRUNC    = $0200
 CTL_UNLINK = 4
 
 ; shell DP layout (D-relative):
@@ -402,9 +403,9 @@ dr_in:  lda #O_RDONLY
         lda #0
         sta rtgt & $ffff
         bra dr_dup
-        ; > path : unlink (ignore errors) + O_WRONLY|O_CREAT -> fd 1
+        ; > path : O_WRONLY|O_CREAT|O_TRUNC -> fd 1
 dr_trunc:
-        lda #O_WRONLY|O_CREAT
+        lda #O_WRONLY|O_CREAT|O_TRUNC
         ldx rpathabs & $ffff
         cop #IO_OPEN
         bcs dr_err
