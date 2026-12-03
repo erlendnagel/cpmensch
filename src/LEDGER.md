@@ -170,3 +170,38 @@ checked against the datasheets in `docs/` (§26b).
 - Still open: fs_create_path (errno 41 for /f.txt, 32 for /nodir/f),
   fs_write persistence, child argc frame, post-external corruption.
 - Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, fsck).
+
+## D12 — Step 2b fs debug: three real fixes; create still open (2026-12-03)
+
+- Fix 1: k_read/k_write reloaded K_L3 after fs_read/fs_write, but both clobber
+  K_L3 as scratch -> the OFT position advance hit a garbage entry, so every
+  1-byte write landed at block offset 0 and writes never persisted. OFT off
+  now saved on the stack across the fs call. Verified: `echo PWNED >
+  /etc/rc.cmd` lands in the SD image and boot2 executes the new rc.cmd.
+- Fix 2: fs_mount read the superblock's u32 fields' high byte from +2 (the
+  u32's high word) instead of +1 -> K_SB_ICOUNT loaded as 0 instead of 1024.
+  All six fields corrected (blocks/bitmap/bitmapn/istart/icount/dstart).
+- Fix 3: fs_alloc_inode now pins rep #$30 (16-bit scan counter/cmp).
+- Still open (fs_create_path): `/f.txt` -> fcp_notdir (parent "" lookup
+  returns non-dir); `tmp/f.txt` -> ENOTDIR; `/tmp/g.txt` hangs inside create
+  (dir-append path). Suspect COMPBUF is clobbered by fs_lookup_path between
+  fs_split_path and fs_dir_find. Next debug target.
+- Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, fsck).
+
+## D13 — fs_create_path root cause found: boot tasks have P_CWD=0 (2026-12-03)
+
+- Symptom: `>` create fails: `/f.txt` -> fcp_notdir (errno 20), `tmp/f.txt` ->
+  ENOTDIR, `/tmp/g.txt` hangs. Traced: fs_create_path's parent lookup uses
+  P_CWD, and every boot task has P_CWD=0 — load_image inherits parent cwd via
+  `lda a:PCB_POOL+P_CWD,x` with K_CUR=$FFFF pre-dispatch, which reads
+  $0320+$FFFF = bank1:$1320 (garbage -> 0). lookup("") then reads inode 0
+  (type 0 != T_DIR) -> fcp_notdir.
+- Fix identified: init boot tasks' P_CWD=K_FS_ROOT pre-cli in k_reset (after
+  boot_spawn, before cli) — safe from the boot-window IRQ hazard.
+  NOT LANDED: adding any instructions to kmain.asm shifts the boot window and
+  re-exposes a timing-sensitive frame corruption (shell returns to bank1:$0006
+  -> COP with garbage sig -> jmp (JTVEC) into the IO page). The D10 k_irq
+  guard is insufficient; another corrupting write in that window remains.
+  Next target: find that write (watch shell stack $44F2+ and region bank 1
+  during steps 60k-210k).
+- Regression: `./rebuild.sh` green at D12 (this entry is docs-only).
