@@ -265,3 +265,16 @@ checked against the datasheets in `docs/` (§26b).
   "f.txt" therefore never lands in the root dir. Next debug target: trace
   PATHBUF/PATHBUF2 bytes around steps 258100-258300.
 - Regression: `./rebuild.sh` green.
+
+## D15c — fs_split_path name copy double-incremented the length (2026-12-03)
+
+- fsp_n3 did store len = Y+1 at COMPBUF[0], tay, store char at COMPBUF[Y],
+  then iny — so the length advanced by 2 per char ("f.txt" became len 9 with
+  chars at odd offsets, observed as dirent name "f..xtdx"). Removed the iny.
+  The create dirent now lands with the correct name (len=5 "f.txt" ino=15).
+- Remaining inconsistencies in the after-image: new inode (15) reads all
+  zeros (fs_inode_write did not persist to sector istart+ino/8), the root
+  dir block holding the new dirent is block 292 while root ptr says 273,
+  and the "X\n" content write is absent. Next debug target: trace
+  fs_inode_write K_LBA/cache_write and fs_write fs_get_ptr for the append.
+- Regression: `./rebuild.sh` green.

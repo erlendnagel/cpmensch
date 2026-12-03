@@ -4048,8 +4048,7 @@ fsp_n3: lda a:PATHBUF,x
         tay
         pla
         sta a:COMPBUF,y
-        iny
-        inx
+        inx                     ; no iny: Y already holds the new len (ledger D15b)
         bra fsp_n3
 fsp_ne: rep #$30
         rts
