@@ -617,10 +617,16 @@ k_irq:
         pha
         plb                     ; DBR = 0 (balanced 8-bit push/pop): kernel abs refs -> bank 0
         rep #$30
+        lda K_CUR
+        cmp #$FFFF
+        beq irq_boot            ; K_CUR=$FFFF sentinel (pre-dispatch): skip PCB stores --
+                                ; abs,X with X=$FFFF wraps $0305+$FFFF into bank 1 and
+                                ; zeroes the boot task image (ledger D10)
         jsr save_ctx
         tsc
         ldx K_CUR
         sta a:PCB_POOL+P_SP,x
+irq_boot:
         lda a:IRQ_STAT
         and #$0001
         beq irq_no_tick
