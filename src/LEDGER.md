@@ -230,3 +230,51 @@ checked against the datasheets in `docs/` (§26b).
 - Still open: `echo X > /f.txt` now gets past fcp_notdir but hangs inside
   fs_create_path — fs_dir_find's fd_l loop re-runs with K_P8 stuck at $120 and
   clobbered K_L8/K_L9 (fs_read clobbers beyond K_L7). Next debug target.
+
+## D15 — fs_create_path debug: alloc-scan clobber + unmodeled opcodes fixed; hang moved to bitmap-write path (2026-12-03)
+
+- Fix 1: fs_alloc_inode kept its scan counter in K_P3, but fs_inode_read ends
+  with `lda #0; sta K_P3` (copy24 dst bank) -> counter stuck at 1 -> infinite
+  inode scan (observed: fs_inode_read(ino=1) called 4000+ times). Counter now
+  lives on the stack; fai_found also returns the ino in A (callers store A).
+- Fix 2: `and (K_TMP),y` ($31) and `ora (K_TMP),y` ($11) are not modeled by
+  emu/mensch.js; the bitmap set/test paths in fs_alloc_chunk hit them and
+  crashed ("unimplemented opcode $31/$11"). Rewritten via `lda (K_TMP),y` +
+  DP cell K_TMP2 + `and/ora K_TMP2`.
+- I/O window pad enlarged/moved (`.res $180` before copy_path_in) after the
+  build.sh window guard fired on the layout growth — guard works as intended.
+- Remaining hang: after the fixes, `echo X > /f.txt` no longer errors or
+  crashes but spins in sd_xfer_sync write loops. Trace: ~700 512B SD writes
+  with K_LBA hi word corrupted to $2000 (LBAs $02000004, $02000008, ...
+  sequential) — some 16-bit store leaks DP_POOL ($2000) into K_LBA+2
+  ($0262) in the fs_bm_set/bitmap path. Next debug target: watch writes to
+  $0260-$0262 during steps 245k-300k.
+- Regression: `./rebuild.sh` green (t00boot + t01sched + t02shell byte-exact).
+
+## D15b — fs_write chunk-marking loops never exited: fs_bm_set clobbers Y (2026-12-03)
+
+- fw_bm/fw_ib used Y as the 8-iteration loop counter across `jsr fs_bm_set`,
+  but fs_bm_set uses Y internally -> counter destroyed -> ~700+ bitmap block
+  writes per chunk (the "hang"; observed bm_set A=$1a8,$1a9,... climbing).
+  Counters moved to the stack (pha/pla/dec/pla pattern). `echo X > /f.txt` now
+  returns to the prompt without error.
+- Remaining: the created dirent has a garbage name ("f..xtdx", len 9) —
+  COMPBUF ($1960) is re-written with stride-2 garbage during fs_create_path's
+  dir-part lookup (fl_c2 at $1AE1-$1AF5), i.e. PATHBUF holds interleaved-junk
+  by then; the fcp_c dir-part copy or an M-flag width bug in that path.
+  "f.txt" therefore never lands in the root dir. Next debug target: trace
+  PATHBUF/PATHBUF2 bytes around steps 258100-258300.
+- Regression: `./rebuild.sh` green.
+
+## D15c — fs_split_path name copy double-incremented the length (2026-12-03)
+
+- fsp_n3 did store len = Y+1 at COMPBUF[0], tay, store char at COMPBUF[Y],
+  then iny — so the length advanced by 2 per char ("f.txt" became len 9 with
+  chars at odd offsets, observed as dirent name "f..xtdx"). Removed the iny.
+  The create dirent now lands with the correct name (len=5 "f.txt" ino=15).
+- Remaining inconsistencies in the after-image: new inode (15) reads all
+  zeros (fs_inode_write did not persist to sector istart+ino/8), the root
+  dir block holding the new dirent is block 292 while root ptr says 273,
+  and the "X\n" content write is absent. Next debug target: trace
+  fs_inode_write K_LBA/cache_write and fs_write fs_get_ptr for the append.
+- Regression: `./rebuild.sh` green.

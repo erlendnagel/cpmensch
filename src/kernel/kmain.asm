@@ -3297,7 +3297,11 @@ fac_l:  lda K_P0
         sta K_TMP
         ldy #0
         pla
-        and (K_TMP),y
+        pha
+        lda (K_TMP),y           ; AND (dp),Y ($31) is not modeled by the emulator;
+        sta K_TMP2              ; go through a DP cell instead (ledger D15)
+        pla
+        and K_TMP2
         bne fac_next
         ; free: set bit, write bitmap block through
         lda K_P0
@@ -3312,7 +3316,11 @@ fac_l:  lda K_P0
         and #$07
         tay
         lda bitmask,y
-        ora (K_TMP),y
+        pha
+        lda (K_TMP),y           ; ORA (dp),Y ($11) is not modeled by the emulator;
+        sta K_TMP2              ; go through a DP cell instead (ledger D15)
+        pla
+        ora K_TMP2
         sta (K_TMP),y
         ; write block through
         lda K_LBA
@@ -3354,7 +3362,11 @@ fs_bm_set:
         sta K_TMP
         ldy #0
         pla
-        ora (K_TMP),y
+        pha
+        lda (K_TMP),y           ; ORA (dp),Y ($11) is not modeled by the emulator;
+        sta K_TMP2              ; go through a DP cell instead (ledger D15)
+        pla
+        ora K_TMP2
         sta (K_TMP),y
         lda K_CADDR
         sta K_DST
@@ -3380,7 +3392,11 @@ fs_bm_clear:
         sta K_TMP
         ldy #0
         pla
-        and (K_TMP),y
+        pha
+        lda (K_TMP),y           ; AND (dp),Y ($31) is not modeled by the emulator;
+        sta K_TMP2              ; go through a DP cell instead (ledger D15)
+        pla
+        and K_TMP2
         sta (K_TMP),y
         lda K_CADDR
         sta K_DST
@@ -3407,17 +3423,23 @@ bm_addr:
 fs_alloc_inode:
         rep #$30                ; 16-bit scan counter/cmp regardless of caller mode
         lda #1
-        sta K_P3
-fai_l:  lda K_P3
-        cmp K_SB_ICOUNT
+        pha                     ; scan counter on the stack: fs_inode_read zeroes K_P3
+fai_l:  pla                     ; (its copy24 dst bank), so K_P3 cannot hold the counter
+        cmp K_SB_ICOUNT         ; (ledger D15: K_P3 stuck at 1 -> infinite scan)
         bcs fai_full
+        pha                     ; keep counter across the call
+        sta K_P3
         jsr fs_inode_read
         lda a:INOBUF
         ora a:INOBUF+1
         beq fai_found
-        inc K_P3
+        pla
+        inc a
+        pha
         bra fai_l
 fai_found:
+        pla                     ; A = counter = free ino (callers store A too)
+        sta K_P3
         clc
         rts
 fai_full:
@@ -3596,13 +3618,18 @@ brfix0_25:
         jmp fw_nospc
 brfix0_26:
         sta K_L5                ; chunk block
-        ; mark all 8 blocks used
-        ldy #8
+        ; mark all 8 blocks used (counter on the stack: fs_bm_set clobbers
+        ; Y, so a Y loop counter never terminates -- ledger D15)
+        lda #8
+        pha
 fw_bm:  lda K_L5
         jsr fs_bm_set
         inc K_L5
-        dey
+        pla
+        dec a
+        pha
         bne fw_bm
+        pla
         ; link ptr for fb (INOBUF loaded)
         lda K_L1
         lsr a
@@ -3644,12 +3671,16 @@ fw_ind:
         jmp fw_nospc
 brfix0_28:
         sta K_L5
-        ldy #8
+        lda #8
+        pha                     ; stack counter: fs_bm_set clobbers Y (ledger D15)
 fw_ib:  lda K_L5
         jsr fs_bm_set
         inc K_L5
-        dey
+        pla
+        dec a
+        pha
         bne fw_ib
+        pla
         lda K_L5
         sec
         sbc #8
@@ -4017,8 +4048,7 @@ fsp_n3: lda a:PATHBUF,x
         tay
         pla
         sta a:COMPBUF,y
-        iny
-        inx
+        inx                     ; no iny: Y already holds the new len (ledger D15b)
         bra fsp_n3
 fsp_ne: rep #$30
         rts
@@ -4433,6 +4463,14 @@ dl_next:
         sec
         rts
 
+; The $DF00-$DF1F internal I/O window shadows flash offsets $1F00-$1F1F (ledger
+; D10/D14): any byte of code/data there executes as I/O register garbage, so
+; the code layout must never straddle it. This pad covers the window for the
+; current layout; tools/host/build.sh verifies the window is still all $FF fill
+; in kernel.bin and fails the build otherwise (ledger D14). It must stay before
+; k_open: k_open's short branches reach the ko_* labels, which follow the pad.
+        .res $180               ; pad over the 0xDF00-0xDF1F internal-I/O window
+
 ; copy_path_in: X = path (DBR-off) -> PATHBUF; C=1 ENAMETOOLONG
 copy_path_in:
         stx K_P0
@@ -4608,13 +4646,6 @@ ko_err:
         lda K_P9
         sec
         rts
-
-; The $DF00-$DF1F internal I/O window shadows flash offsets $1F00-$1F1F (ledger
-; D10/D14): any byte of code/data there executes as I/O register garbage, so
-; the code layout must never straddle it. This pad covers the window for the
-; current layout; tools/host/build.sh verifies the window is still all $FF fill
-; in kernel.bin and fails the build otherwise (ledger D14).
-        .res $40                ; pad over the 0xDF00-0xDF1F internal-I/O window
 
 dev_pre: .byte "/dev/"
 
