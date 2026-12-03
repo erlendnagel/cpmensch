@@ -127,3 +127,46 @@ checked against the datasheets in `docs/` (§26b).
   wedges the kernel (above), so the test lands in Step 2b once fs I/O with
   IRQs live is stable.
 - Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, mksd fsck).
+
+## D9 — Doc/emulator consistency: task and OFT counts (2026-12-03)
+
+- Symptom: the canvas sign-on banner mockup (§11) said `64 TASKS` while §10/§10a
+  and the kernel/emulator implement a 32-slot PCB pool (PCB_POOL = 32 × 48 B at
+  $0300) and a 64-entry OFT (OFT_POOL = 64 × 12 B at $0900).
+- Fix: doc banner line now reads `32 TASKS`; the banner strings in
+  `src/kernel/boot.asm` and `src/kernel/kmain.asm` changed 64→32 so the
+  emulator's console output matches the document; t00boot/t02shell goldens
+  regenerated (576 B / 690 B, byte-exact PASS).
+- On record: implemented limits are 32 tasks / 64 OFT entries; §10, §10a, §28a
+  already stated these — only the banner text was stale.
+- Regression: `./rebuild.sh` (all three scripts byte-exact, mksd fsck).
+
+## D10 — Step 2b: IRQ-during-boot-window corrupted the task image (2026-12-03)
+
+- Symptom: any shell fs I/O with IRQs live wedged the kernel at `halt`
+  (VEC_BRK). Traced to a zero-write at bank1:$0304 (inside the shell's CODE)
+  from `save_ctx`'s `sta a:PCB_POOL+P_DP,x` executing with K_CUR=$FFFF:
+  abs,X computes $0305+$FFFF = $10304, wrapping into bank 1 and zeroing the
+  shell image; the shell then BRK'd when execution reached the zeroed bytes.
+  Window: between `cli` (k_reset) and the first `rq_pick`, UART RX IRQs fire
+  with K_CUR still $FFFF.
+- Fix: k_irq now checks K_CUR=$FFFF before save_ctx/PCB stores (irq_boot
+  path) and only runs the IRQ handlers, exactly like its existing tail.
+- Verified: rebuild.sh green; `echo Y < /etc/rc.cmd` now completes
+  (open+dup+echo+restore, then pwd clean).
+- Still open (next): fs_create_path failure path (`echo X > /nodir/f` still
+  wedges), fs_write persistence, child argc frame, post-external corruption.
+- Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, fsck).
+
+## D11 — Step 2b: pe_hex mode pinning; error path now clean (2026-12-03)
+
+- Symptom: after D10, `echo X > /nodir/f` still crashed the shell into the
+  kernel vector table: `pe_hex` was assembled in 16-bit static mode (after
+  pr_open_err's `rep #$30`) but executed in 8-bit -> immediate-length
+  misalignment (same .smart trap as ex_endword, ledger D8).
+- Fix: pe_hex pins 8-bit mode itself (`php`/`sep #$20`/`plp`).
+- Verified: `echo X > /nodir/f` -> `sh: cannot open /nodir/f (20)`, session
+  continues clean; `<` redirection works end-to-end; rebuild.sh green.
+- Still open: fs_create_path (errno 41 for /f.txt, 32 for /nodir/f),
+  fs_write persistence, child argc frame, post-external corruption.
+- Regression: `./rebuild.sh` (t00boot + t01sched + t02shell byte-exact, fsck).

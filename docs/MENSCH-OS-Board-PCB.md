@@ -1499,7 +1499,7 @@ Followed by the sign-on block:
 
 ```text
     CP/MENSCH REV A -- MICROCOMPUTER DISK OPERATING SYSTEM
-    65816 @ 3.6864 MHZ   1 MB RAM   64 TASKS   100 HZ TICK
+    65816 @ 3.6864 MHZ   1 MB RAM   32 TASKS   100 HZ TICK
     SD: MOUNTED (hd6fs v3)
     />
 ```

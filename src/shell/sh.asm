@@ -519,13 +519,17 @@ pe_pd:  lda #' '
         cop #IO_WRITE
         rts
 
-; pe_hex: A = nibble 0-15 -> A = ASCII hex digit
-pe_hex: cmp #$0A
+; pe_hex: A = nibble 0-15 -> A = ASCII hex digit (pins 8-bit mode; called
+; from pr_open_err's 8-bit context -- ca65 .smart needs the sep in source)
+pe_hex: php
+        sep #$20
+        cmp #$0A
         bcc pe_h1
         clc
         adc #7                 ; 'A'-'0'-10 = 7
 pe_h1:  clc
         adc #'0'
+        plp
         rts
 
 ; rec_word: ARGV_TBL[argi] = wcur; argi++ (preserves A? no - clobbers A;

@@ -617,10 +617,16 @@ k_irq:
         pha
         plb                     ; DBR = 0 (balanced 8-bit push/pop): kernel abs refs -> bank 0
         rep #$30
+        lda K_CUR
+        cmp #$FFFF
+        beq irq_boot            ; K_CUR=$FFFF sentinel (pre-dispatch): skip PCB stores --
+                                ; abs,X with X=$FFFF wraps $0305+$FFFF into bank 1 and
+                                ; zeroes the boot task image (ledger D10)
         jsr save_ctx
         tsc
         ldx K_CUR
         sta a:PCB_POOL+P_SP,x
+irq_boot:
         lda a:IRQ_STAT
         and #$0001
         beq irq_no_tick
@@ -5692,7 +5698,7 @@ banner:
         .byte $49,$53,$4b,$20,$4f,$50,$45,$52,$41,$54,$49,$4e,$47,$20,$53,$59
         .byte $53,$54,$45,$4d,$0d,$0a,$20,$20,$20,$20,$36,$35,$38,$31,$36,$20
         .byte $40,$20,$33,$2e,$36,$38,$36,$34,$20,$4d,$48,$5a,$20,$20,$20,$31
-        .byte $20,$4d,$42,$20,$52,$41,$4d,$20,$20,$20,$36,$34,$20,$54,$41,$53
+        .byte $20,$4d,$42,$20,$52,$41,$4d,$20,$20,$20,$33,$32,$20,$54,$41,$53
         .byte $4b,$53,$20,$20,$20,$31,$30,$30,$20,$48,$5a,$20,$54,$49,$43,$4b
         .byte $0d,$0a,$20,$20,$20,$20,$53,$44,$3a,$20,$4d,$4f,$55,$4e,$54,$45
         .byte $44,$20,$28,$68,$64,$36,$66,$73,$20,$76,$33,$29,$0d,$0a
