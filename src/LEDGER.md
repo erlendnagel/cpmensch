@@ -230,3 +230,23 @@ checked against the datasheets in `docs/` (§26b).
 - Still open: `echo X > /f.txt` now gets past fcp_notdir but hangs inside
   fs_create_path — fs_dir_find's fd_l loop re-runs with K_P8 stuck at $120 and
   clobbered K_L8/K_L9 (fs_read clobbers beyond K_L7). Next debug target.
+
+## D15 — fs_create_path debug: alloc-scan clobber + unmodeled opcodes fixed; hang moved to bitmap-write path (2026-12-03)
+
+- Fix 1: fs_alloc_inode kept its scan counter in K_P3, but fs_inode_read ends
+  with `lda #0; sta K_P3` (copy24 dst bank) -> counter stuck at 1 -> infinite
+  inode scan (observed: fs_inode_read(ino=1) called 4000+ times). Counter now
+  lives on the stack; fai_found also returns the ino in A (callers store A).
+- Fix 2: `and (K_TMP),y` ($31) and `ora (K_TMP),y` ($11) are not modeled by
+  emu/mensch.js; the bitmap set/test paths in fs_alloc_chunk hit them and
+  crashed ("unimplemented opcode $31/$11"). Rewritten via `lda (K_TMP),y` +
+  DP cell K_TMP2 + `and/ora K_TMP2`.
+- I/O window pad enlarged/moved (`.res $180` before copy_path_in) after the
+  build.sh window guard fired on the layout growth — guard works as intended.
+- Remaining hang: after the fixes, `echo X > /f.txt` no longer errors or
+  crashes but spins in sd_xfer_sync write loops. Trace: ~700 512B SD writes
+  with K_LBA hi word corrupted to $2000 (LBAs $02000004, $02000008, ...
+  sequential) — some 16-bit store leaks DP_POOL ($2000) into K_LBA+2
+  ($0262) in the fs_bm_set/bitmap path. Next debug target: watch writes to
+  $0260-$0262 during steps 245k-300k.
+- Regression: `./rebuild.sh` green (t00boot + t01sched + t02shell byte-exact).
