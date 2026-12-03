@@ -3042,29 +3042,31 @@ fs_mount:
         bne fm_fail
         rep #$30
         ; copy fields to KDP cells
+        ; superblock fields are u32 LE (mksd): low u16 hi byte is at +1, not +2
+        ; (reading +2 took the high word of the u32 -- icount=1024 loaded as 0)
         lda a:SBUF+8
         sta K_SB_BLOCKS
-        lda a:SBUF+10
+        lda a:SBUF+9
         sta K_SB_BLOCKS+1
         lda a:SBUF+12
         sta K_SB_BITMAP
-        lda a:SBUF+14
+        lda a:SBUF+13
         sta K_SB_BITMAP+1
         lda a:SBUF+16
         sta K_SB_BITMAPN
-        lda a:SBUF+18
+        lda a:SBUF+17
         sta K_SB_BITMAPN+1
         lda a:SBUF+20
         sta K_SB_ISTART
-        lda a:SBUF+22
+        lda a:SBUF+21
         sta K_SB_ISTART+1
         lda a:SBUF+24
         sta K_SB_ICOUNT
-        lda a:SBUF+26
+        lda a:SBUF+25
         sta K_SB_ICOUNT+1
         lda a:SBUF+28
         sta K_SB_DSTART
-        lda a:SBUF+30
+        lda a:SBUF+29
         sta K_SB_DSTART+1
         lda #1
         sta K_FS_ROOT
@@ -3384,6 +3386,7 @@ bm_addr:
 
 ; fs_alloc_inode: -> K_P3 = ino, C=1 if table full
 fs_alloc_inode:
+        rep #$30                ; 16-bit scan counter/cmp regardless of caller mode
         lda #1
         sta K_P3
 fai_l:  lda K_P3
@@ -4655,9 +4658,12 @@ kr_file:
         sta K_P6
         lda K_L1
         sta K_P7
+        lda K_L3
+        pha                     ; fs_read clobbers K_L3 (ledger D12): save OFT off
         jsr fs_read
         ; K_L2 = bytes read; advance pos
-        ldx K_L3
+        pla
+        tax
         lda a:OFT_POOL+O_POS,x
         clc
         adc K_L2
@@ -4969,8 +4975,11 @@ kw_file:
         sta K_P6
         lda K_L1
         sta K_P7
+        lda K_L3
+        pha                     ; fs_write clobbers K_L3: save OFT off
         jsr fs_write
-        ldx K_L3
+        pla
+        tax
         lda a:OFT_POOL+O_POS,x
         clc
         adc K_L2
