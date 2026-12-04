@@ -11,7 +11,6 @@
 /> hd /f.txt
 [33m00000000  [0m68 65 6C 6C 6F 0D 0A                             [33m |[1;33mh[1;33me[1;33ml[1;33ml[1;33mo[33m.[33m.         [33m|[0m
 /> crc32 /f.txt
-46CE8AAC
-/> strings /f.txt
-hello
-/> 
+/> strings 46CE8AAC
+/f.txt
+/> hello

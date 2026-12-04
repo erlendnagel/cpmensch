@@ -3025,9 +3025,7 @@ cf_hit: inc K_CACHE_LRU
         bne cf_h2
         inc K_CACHE_LRU+1
 cf_h2:  lda K_CACHE_LRU
-        sta a:CACHE_HDR+6,x
-        lda K_CACHE_LRU+1
-        sta a:CACHE_HDR+7,x
+        sta a:CACHE_HDR+6,x     ; single 16-bit store covers +6,+7 (D46)
         tya
         jsr cg_addr
         clc
@@ -3069,9 +3067,7 @@ cf_vd:  lda K_P1
         bne cf_m2
         inc K_CACHE_LRU+1
 cf_m2:  lda K_CACHE_LRU
-        sta a:CACHE_HDR+6,x
-        lda K_CACHE_LRU+1
-        sta a:CACHE_HDR+7,x
+        sta a:CACHE_HDR+6,x     ; single 16-bit store covers +6,+7 (D46)
         tya
         jsr cg_addr
         sec

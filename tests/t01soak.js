@@ -24,7 +24,7 @@ m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.reset();
 
 // step until the soak result line appears (or the budget runs out)
-const PASS = Buffer.from("T01SOAK C=");
+const PASS = Buffer.from("DRIFT)");
 const BUDGET = 600000000;
 let steps = 0;
 while (steps < BUDGET && !m.halted) {

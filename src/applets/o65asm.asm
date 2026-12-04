@@ -29,7 +29,9 @@ start:
         stz pass_num & $ffff
 
         jsr read_source
-        bcs fail_io
+        bcc LBR1
+        jmp fail_io
+LBR1:
 
         ; Pass 1: collect labels and compute instruction/data sizes
         lda #1
@@ -37,7 +39,9 @@ start:
         stz src_pos & $ffff
         stz code_len & $ffff
         jsr run_pass
-        bcs fail_err
+        bcc LBR2
+        jmp fail_err
+LBR2:
 
         ; Pass 2: emit machine code bytes into out_code
         lda #2
@@ -45,10 +49,14 @@ start:
         stz src_pos & $ffff
         stz code_len & $ffff
         jsr run_pass
-        bcs fail_err
+        bcc LBR3
+        jmp fail_err
+LBR3:
 
         jsr emit_o65
-        bcs fail_io
+        bcc LBR4
+        jmp fail_io
+LBR4:
 
         lda #0
         cop #PROC_EXIT
@@ -74,7 +82,9 @@ read_source:
 rs_loop:
         lda src_len & $ffff
         cmp #MAX_SRC
-        bcs rs_ok
+        bcc LBR5
+        jmp rs_ok
+LBR5:
 
         lda #MAX_SRC
         sec
@@ -88,14 +98,18 @@ rs_loop:
 
         lda #0
         cop #IO_READ
-        bcs rs_err
+        bcc LBR6
+        jmp rs_err
+LBR6:
         cmp #0
-        beq rs_ok
+        bne LBR7
+        jmp rs_ok
+LBR7:
 
         clc
         adc src_len & $ffff
         sta src_len & $ffff
-        bra rs_loop
+        jmp rs_loop
 
 rs_ok:
         clc
@@ -115,55 +129,85 @@ run_pass:
 rp_line:
         lda src_pos & $ffff
         cmp src_len & $ffff
-        bcs rp_done
+        bcc LBR9
+        jmp rp_done
+LBR9:
 
         jsr skip_ws_inline
         jsr peek_byte
-        bcc rp_have_ch
-        bra rp_done
+        bcs LBR10
+        jmp rp_have_ch
+LBR10:
+        jmp rp_done
 
 rp_have_ch:
         cmp #$000A
-        beq rp_next_line
+        bne LBR12
+        jmp rp_next_line
+LBR12:
         cmp #$000D
-        beq rp_next_line
+        bne LBR13
+        jmp rp_next_line
+LBR13:
         cmp #$003B              ; ';' comment
-        beq rp_skip_to_eol
+        bne LBR14
+        jmp rp_skip_to_eol
+LBR14:
 
         jsr try_label_def
-        bcs rp_err
-        beq rp_after_label
+        bcc LBR15
+        jmp rp_err
+LBR15:
+        bne LBR16
+        jmp rp_after_label
+LBR16:
 
         jsr parse_token
-        beq rp_next_line
+        bne LBR17
+        jmp rp_next_line
+LBR17:
 
         jsr dispatch_stmt
-        bcs rp_err
-        bra rp_skip_to_eol
+        bcc LBR18
+        jmp rp_err
+LBR18:
+        jmp rp_skip_to_eol
 
 rp_after_label:
         jsr skip_ws_inline
         jsr peek_byte
-        bcs rp_done
+        bcc LBR20
+        jmp rp_done
+LBR20:
         cmp #$000A
-        beq rp_next_line
+        bne LBR21
+        jmp rp_next_line
+LBR21:
         cmp #$000D
-        beq rp_next_line
+        bne LBR22
+        jmp rp_next_line
+LBR22:
         cmp #$003B
-        beq rp_skip_to_eol
-        bra rp_err
+        bne LBR23
+        jmp rp_skip_to_eol
+LBR23:
+        jmp rp_err
 
 rp_skip_to_eol:
         jsr peek_byte
-        bcs rp_done
+        bcc LBR25
+        jmp rp_done
+LBR25:
         cmp #$000A
-        beq rp_next_line
+        bne LBR26
+        jmp rp_next_line
+LBR26:
         inc src_pos & $ffff
-        bra rp_skip_to_eol
+        jmp rp_skip_to_eol
 
 rp_next_line:
         inc src_pos & $ffff
-        bra rp_line
+        jmp rp_line
 
 rp_err:
         sec
@@ -180,71 +224,127 @@ rp_done:
 dispatch_stmt:
         ; Implied instructions
         jsr match_nop
-        beq ds_nop
+        bne LBR29
+        jmp ds_nop
+LBR29:
         jsr match_rts
-        beq ds_rts
+        bne LBR30
+        jmp ds_rts
+LBR30:
         jsr match_clc
-        beq ds_clc
+        bne LBR31
+        jmp ds_clc
+LBR31:
         jsr match_sec
-        beq ds_sec
+        bne LBR32
+        jmp ds_sec
+LBR32:
         jsr match_pha
-        beq ds_pha
+        bne LBR33
+        jmp ds_pha
+LBR33:
         jsr match_phx
-        beq ds_phx
+        bne LBR34
+        jmp ds_phx
+LBR34:
         jsr match_phy
-        beq ds_phy
+        bne LBR35
+        jmp ds_phy
+LBR35:
         jsr match_pla
-        beq ds_pla
+        bne LBR36
+        jmp ds_pla
+LBR36:
         jsr match_plx
-        beq ds_plx
+        bne LBR37
+        jmp ds_plx
+LBR37:
         jsr match_ply
-        beq ds_ply
+        bne LBR38
+        jmp ds_ply
+LBR38:
 
         ; INC: implied ("INC" or "INC A") or abs/dp
         jsr match_inc
-        beq ds_inc
+        bne LBR39
+        jmp ds_inc
+LBR39:
 
         ; Immediate 8-bit instructions: COP, SEP, REP
         jsr match_cop
-        beq ds_cop
+        bne LBR40
+        jmp ds_cop
+LBR40:
         jsr match_sep
-        beq ds_sep
+        bne LBR41
+        jmp ds_sep
+LBR41:
         jsr match_rep
-        beq ds_rep
+        bne LBR42
+        jmp ds_rep
+LBR42:
 
         ; M-width immediate/abs/dp instructions: LDA, AND, ORA
         jsr match_lda
-        beq ds_lda
+        bne LBR43
+        jmp ds_lda
+LBR43:
         jsr match_and
-        beq ds_and
+        bne LBR44
+        jmp ds_and
+LBR44:
         jsr match_ora
-        beq ds_ora
+        bne LBR45
+        jmp ds_ora
+LBR45:
 
         ; X-width immediate/abs/dp instructions: LDX, LDY
         jsr match_ldx
-        beq ds_ldx
+        bne LBR46
+        jmp ds_ldx
+LBR46:
         jsr match_ldy
-        beq ds_ldy
+        bne LBR47
+        jmp ds_ldy
+LBR47:
 
         ; Store / jump / branch / directive
         jsr match_sta
-        beq ds_sta
+        bne LBR48
+        jmp ds_sta
+LBR48:
         jsr match_stz
-        beq ds_stz
+        bne LBR49
+        jmp ds_stz
+LBR49:
         jsr match_jsr
-        beq ds_jsr
+        bne LBR50
+        jmp ds_jsr
+LBR50:
         jsr match_bne
-        beq ds_bne
+        bne LBR51
+        jmp ds_bne
+LBR51:
         jsr match_beq
-        beq ds_beq
+        bne LBR52
+        jmp ds_beq
+LBR52:
         jsr match_bcs
-        beq ds_bcs
+        bne LBR53
+        jmp ds_bcs
+LBR53:
         jsr match_bcc
-        beq ds_bcc
+        bne LBR54
+        jmp ds_bcc
+LBR54:
         jsr match_bra
-        beq ds_bra
+        bne LBR55
+        jmp ds_bra
+LBR55:
         jsr match_dot_byte
-        beq ds_dot_byte
+        bne LBR56
+        jmp ds_dot_byte
+LBR56:
 
         sec
         rts
@@ -283,17 +383,29 @@ ds_ply:
 ds_inc:
         jsr skip_ws_inline
         jsr peek_byte
-        bcs ds_inc_impl
+        bcc LBR57
+        jmp ds_inc_impl
+LBR57:
         cmp #$000A
-        beq ds_inc_impl
+        bne LBR58
+        jmp ds_inc_impl
+LBR58:
         cmp #$000D
-        beq ds_inc_impl
+        bne LBR59
+        jmp ds_inc_impl
+LBR59:
         cmp #$003B
-        beq ds_inc_impl
+        bne LBR60
+        jmp ds_inc_impl
+LBR60:
         cmp #$0041              ; 'A'
-        beq ds_inc_acc
+        bne LBR61
+        jmp ds_inc_acc
+LBR61:
         jsr parse_operand_addr
-        bcs ds_inc_err
+        bcc LBR62
+        jmp ds_inc_err
+LBR62:
         lda #$00EE              ; INC abs
         jmp emit_op_addr16
 ds_inc_acc:
@@ -307,7 +419,9 @@ ds_inc_err:
 
 ds_cop:
         jsr parse_imm_val
-        bcs ds_fail
+        bcc LBR63
+        jmp ds_fail
+LBR63:
         pha
         lda #$0002
         jsr emit_byte_val
@@ -316,41 +430,57 @@ ds_cop:
 
 ds_sep:
         jsr parse_imm_val
-        bcs ds_fail
+        bcc LBR64
+        jmp ds_fail
+LBR64:
         sta op_val & $ffff
         and #$0020
-        beq ds_sep_chk_x
+        bne LBR65
+        jmp ds_sep_chk_x
+LBR65:
         stz m16_flag & $ffff
 ds_sep_chk_x:
         lda op_val & $ffff
         and #$0010
-        beq ds_sep_emit
+        bne LBR66
+        jmp ds_sep_emit
+LBR66:
         stz x16_flag & $ffff
 ds_sep_emit:
         lda #$00E2
         jsr emit_byte_val
-        bcs ds_fail
+        bcc LBR67
+        jmp ds_fail
+LBR67:
         lda op_val & $ffff
         jmp emit_byte_val
 
 ds_rep:
         jsr parse_imm_val
-        bcs ds_fail
+        bcc LBR68
+        jmp ds_fail
+LBR68:
         sta op_val & $ffff
         and #$0020
-        beq ds_rep_chk_x
+        bne LBR69
+        jmp ds_rep_chk_x
+LBR69:
         lda #$0001
         sta m16_flag & $ffff
 ds_rep_chk_x:
         lda op_val & $ffff
         and #$0010
-        beq ds_rep_emit
+        bne LBR70
+        jmp ds_rep_emit
+LBR70:
         lda #$0001
         sta x16_flag & $ffff
 ds_rep_emit:
         lda #$00C2
         jsr emit_byte_val
-        bcs ds_fail
+        bcc LBR71
+        jmp ds_fail
+LBR71:
         lda op_val & $ffff
         jmp emit_byte_val
 
@@ -401,19 +531,25 @@ ds_ldy:
 
 ds_sta:
         jsr parse_operand_addr
-        bcs ds_fail
+        bcc LBR72
+        jmp ds_fail
+LBR72:
         lda #$008D              ; STA abs
         jmp emit_op_addr16
 
 ds_stz:
         jsr parse_operand_addr
-        bcs ds_fail
+        bcc LBR73
+        jmp ds_fail
+LBR73:
         lda #$009C              ; STZ abs
         jmp emit_op_addr16
 
 ds_jsr:
         jsr parse_operand_addr
-        bcs ds_fail
+        bcc LBR74
+        jmp ds_fail
+LBR74:
         lda #$0020              ; JSR abs
         jmp emit_op_addr16
 
@@ -436,7 +572,9 @@ ds_bra:
 ds_dot_byte:
         jsr skip_ws_inline
         jsr parse_num
-        bcs ds_fail
+        bcc LBR75
+        jmp ds_fail
+LBR75:
         jmp emit_byte_val
 
 ds_fail:
@@ -450,34 +588,50 @@ ds_fail:
 emit_m_or_x_arg:
         jsr skip_ws_inline
         jsr peek_byte
-        bcs emx_err
+        bcc LBR76
+        jmp emx_err
+LBR76:
         cmp #$0023              ; '#'
-        beq emx_imm
+        bne LBR77
+        jmp emx_imm
+LBR77:
 
         jsr parse_operand_addr
-        bcs emx_err
+        bcc LBR78
+        jmp emx_err
+LBR78:
         lda abs_op & $ffff
         jmp emit_op_addr16
 
 emx_imm:
         inc src_pos & $ffff
         jsr parse_num
-        bcs emx_err
+        bcc LBR79
+        jmp emx_err
+LBR79:
         sta op_val & $ffff
 
         lda imm_op & $ffff
         jsr emit_byte_val
-        bcs emx_err
+        bcc LBR80
+        jmp emx_err
+LBR80:
 
         lda op_val & $ffff
         jsr emit_byte_val
-        bcs emx_err
+        bcc LBR81
+        jmp emx_err
+LBR81:
 
         lda width16_cur & $ffff
-        beq emx_done
+        bne LBR82
+        jmp emx_done
+LBR82:
         lda op_val+1 & $ffff
         jsr emit_byte_val
-        bcs emx_err
+        bcc LBR83
+        jmp emx_err
+LBR83:
 
 emx_done:
         clc
@@ -492,9 +646,13 @@ emx_err:
 parse_imm_val:
         jsr skip_ws_inline
         jsr peek_byte
-        bcs piv_err
+        bcc LBR84
+        jmp piv_err
+LBR84:
         cmp #$0023              ; '#'
-        bne piv_err
+        beq LBR85
+        jmp piv_err
+LBR85:
         inc src_pos & $ffff
         jmp parse_num
 piv_err:
@@ -508,17 +666,25 @@ piv_err:
 parse_operand_addr:
         jsr skip_ws_inline
         jsr parse_num
-        bcc poa_have_num
+        bcs LBR86
+        jmp poa_have_num
+LBR86:
 
         jsr parse_token
-        beq poa_err
+        bne LBR87
+        jmp poa_err
+LBR87:
 
         jsr lookup_symbol
-        bcc poa_have_sym
+        bcs LBR88
+        jmp poa_have_sym
+LBR88:
 
         lda pass_num & $ffff
         cmp #1
-        bne poa_err
+        beq LBR89
+        jmp poa_err
+LBR89:
         lda #$0000
         sta op_val & $ffff
         clc
@@ -543,10 +709,14 @@ poa_err:
 ; -------------------------------------------------------------------
 emit_op_addr16:
         jsr emit_byte_val
-        bcs eoa_err
+        bcc LBR90
+        jmp eoa_err
+LBR90:
         lda op_val & $ffff
         jsr emit_byte_val
-        bcs eoa_err
+        bcc LBR91
+        jmp eoa_err
+LBR91:
         lda op_val+1 & $ffff
         jmp emit_byte_val
 eoa_err:
@@ -560,7 +730,9 @@ eoa_err:
 emit_rel8:
         sta rel_op & $ffff
         jsr parse_operand_addr
-        bcs er_err
+        bcc LBR92
+        jmp er_err
+LBR92:
 
         lda op_val & $ffff
         sec
@@ -571,7 +743,9 @@ emit_rel8:
 
         lda rel_op & $ffff
         jsr emit_byte_val
-        bcs er_err
+        bcc LBR93
+        jmp er_err
+LBR93:
         lda op_val & $ffff
         jmp emit_byte_val
 er_err:
@@ -585,12 +759,16 @@ er_err:
 emit_byte_val:
         ldx code_len & $ffff
         cpx #MAX_CODE
-        bcs ebv_full
+        bcc LBR94
+        jmp ebv_full
+LBR94:
 
         sta tmp_byte & $ffff
         lda pass_num & $ffff
         cmp #2
-        bne ebv_inc
+        beq LBR95
+        jmp ebv_inc
+LBR95:
 
         sep #$20
         lda tmp_byte & $ffff
@@ -617,7 +795,9 @@ try_label_def:
 tl_scan:
         lda scan_pos & $ffff
         cmp src_len & $ffff
-        bcs tl_not_label
+        bcc LBR96
+        jmp tl_not_label
+LBR96:
 
         ldx scan_pos & $ffff
         sep #$20
@@ -626,21 +806,35 @@ tl_scan:
         and #$00FF
 
         cmp #$003A              ; ':'
-        beq tl_found_colon
+        bne LBR97
+        jmp tl_found_colon
+LBR97:
         cmp #$0020
-        beq tl_not_label
+        bne LBR98
+        jmp tl_not_label
+LBR98:
         cmp #$0009
-        beq tl_not_label
+        bne LBR99
+        jmp tl_not_label
+LBR99:
         cmp #$000A
-        beq tl_not_label
+        bne LBR100
+        jmp tl_not_label
+LBR100:
         cmp #$000D
-        beq tl_not_label
+        bne LBR101
+        jmp tl_not_label
+LBR101:
         cmp #$003B
-        beq tl_not_label
+        bne LBR102
+        jmp tl_not_label
+LBR102:
 
         lda tok_len & $ffff
         cmp #(SYM_LEN - 1)
-        bcs tl_err
+        bcc LBR103
+        jmp tl_err
+LBR103:
 
         ldx scan_pos & $ffff
         sep #$20
@@ -650,18 +844,24 @@ tl_scan:
         rep #$30
         inc tok_len & $ffff
         inc scan_pos & $ffff
-        bra tl_scan
+        jmp tl_scan
 
 tl_found_colon:
         lda tok_len & $ffff
-        beq tl_err
+        bne LBR105
+        jmp tl_err
+LBR105:
 
         lda pass_num & $ffff
         cmp #1
-        bne tl_adv
+        beq LBR106
+        jmp tl_adv
+LBR106:
 
         jsr add_symbol
-        bcs tl_err
+        bcc LBR107
+        jmp tl_err
+LBR107:
 
 tl_adv:
         inc scan_pos & $ffff
@@ -682,7 +882,9 @@ tl_err:
 add_symbol:
         lda sym_cnt & $ffff
         cmp #MAX_SYM
-        bcs as_full
+        bcc LBR108
+        jmp as_full
+LBR108:
 
         asl a
         asl a
@@ -693,7 +895,9 @@ add_symbol:
         ldx #0
 as_copy:
         cpx tok_len & $ffff
-        bcs as_pad
+        bcc LBR109
+        jmp as_pad
+LBR109:
 
         sep #$20
         lda tok_buf & $ffff,x
@@ -705,7 +909,7 @@ as_copy:
         sta sym_names & $ffff,x
         plx
         rep #$30
-        bra as_next
+        jmp as_next
 
 as_pad:
         sep #$20
@@ -722,7 +926,9 @@ as_pad:
 as_next:
         inx
         cpx #SYM_LEN
-        bcc as_copy
+        bcs LBR111
+        jmp as_copy
+LBR111:
 
         ldx sym_cnt & $ffff
         txa
@@ -742,7 +948,9 @@ lookup_symbol:
 ls_loop:
         lda sym_idx & $ffff
         cmp sym_cnt & $ffff
-        bcs ls_miss
+        bcc LBR112
+        jmp ls_miss
+LBR112:
 
         asl a
         asl a
@@ -753,7 +961,9 @@ ls_loop:
         ldx #0
 ls_cmp:
         cpx tok_len & $ffff
-        beq ls_check_end
+        bne LBR113
+        jmp ls_check_end
+LBR113:
 
         sep #$20
         lda tok_buf & $ffff,x
@@ -765,9 +975,11 @@ ls_cmp:
         cmp sym_names & $ffff,x
         plx
         rep #$30
-        bne ls_next
+        beq LBR114
+        jmp ls_next
+LBR114:
         inx
-        bra ls_cmp
+        jmp ls_cmp
 
 ls_check_end:
         sep #$20
@@ -778,7 +990,9 @@ ls_check_end:
         lda sym_names & $ffff,x
         rep #$30
         and #$00FF
-        bne ls_next
+        beq LBR116
+        jmp ls_next
+LBR116:
 
         ldx sym_idx & $ffff
         txa
@@ -790,7 +1004,7 @@ ls_check_end:
 
 ls_next:
         inc sym_idx & $ffff
-        bra ls_loop
+        jmp ls_loop
 ls_miss:
         sec
         rts
@@ -802,23 +1016,35 @@ parse_token:
         stz tok_len & $ffff
 pt_loop:
         jsr peek_byte
-        bcs pt_end
+        bcc LBR118
+        jmp pt_end
+LBR118:
         cmp #$0021
-        bcc pt_end
+        bcs LBR119
+        jmp pt_end
+LBR119:
         cmp #$003B
-        beq pt_end
+        bne LBR120
+        jmp pt_end
+LBR120:
 
         cmp #$0061
-        bcc pt_store
+        bcs LBR121
+        jmp pt_store
+LBR121:
         cmp #$007B
-        bcs pt_store
+        bcc LBR122
+        jmp pt_store
+LBR122:
         sec
         sbc #$0020
 
 pt_store:
         ldx tok_len & $ffff
         cpx #(SYM_LEN - 1)
-        bcs pt_adv
+        bcc LBR123
+        jmp pt_adv
+LBR123:
         sep #$20
         sta tok_buf & $ffff,x
         rep #$30
@@ -826,7 +1052,7 @@ pt_store:
 
 pt_adv:
         inc src_pos & $ffff
-        bra pt_loop
+        jmp pt_loop
 
 pt_end:
         ldx tok_len & $ffff
@@ -842,33 +1068,51 @@ parse_num:
         stz num_digits & $ffff
 
         jsr peek_byte
-        bcs pn_fail
+        bcc LBR125
+        jmp pn_fail
+LBR125:
         cmp #$0024              ; '$' hex
-        bne pn_dec_loop
+        beq LBR126
+        jmp pn_dec_loop
+LBR126:
 
         inc src_pos & $ffff
 pn_hex_loop:
         jsr peek_byte
-        bcs pn_check_cnt
+        bcc LBR127
+        jmp pn_check_cnt
+LBR127:
         cmp #$0030
-        bcc pn_check_cnt
+        bcs LBR128
+        jmp pn_check_cnt
+LBR128:
         cmp #$003A
-        bcc pn_hex_0_9
+        bcs LBR129
+        jmp pn_hex_0_9
+LBR129:
         cmp #$0041
-        bcc pn_check_cnt
+        bcs LBR130
+        jmp pn_check_cnt
+LBR130:
         cmp #$0047
-        bcc pn_hex_A_F
+        bcs LBR131
+        jmp pn_hex_A_F
+LBR131:
         cmp #$0061
-        bcc pn_check_cnt
+        bcs LBR132
+        jmp pn_check_cnt
+LBR132:
         cmp #$0067
-        bcs pn_check_cnt
+        bcc LBR133
+        jmp pn_check_cnt
+LBR133:
         sec
         sbc #$0057
-        bra pn_hex_add
+        jmp pn_hex_add
 pn_hex_A_F:
         sec
         sbc #$0037
-        bra pn_hex_add
+        jmp pn_hex_add
 pn_hex_0_9:
         sec
         sbc #$0030
@@ -887,15 +1131,21 @@ pn_hex_add:
         plx
         inc num_digits & $ffff
         inc src_pos & $ffff
-        bra pn_hex_loop
+        jmp pn_hex_loop
 
 pn_dec_loop:
         jsr peek_byte
-        bcs pn_check_cnt
+        bcc LBR137
+        jmp pn_check_cnt
+LBR137:
         cmp #$0030
-        bcc pn_check_cnt
+        bcs LBR138
+        jmp pn_check_cnt
+LBR138:
         cmp #$003A
-        bcs pn_check_cnt
+        bcc LBR139
+        jmp pn_check_cnt
+LBR139:
         sec
         sbc #$0030
         phx
@@ -915,11 +1165,13 @@ pn_dec_loop:
         plx
         inc num_digits & $ffff
         inc src_pos & $ffff
-        bra pn_dec_loop
+        jmp pn_dec_loop
 
 pn_check_cnt:
         lda num_digits & $ffff
-        beq pn_fail
+        bne LBR141
+        jmp pn_fail
+LBR141:
         lda num_acc & $ffff
         clc
         rts
@@ -933,17 +1185,25 @@ pn_fail:
 match_nop:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR142
+        jmp mn_no
+LBR142:
         sep #$20
         lda tok_buf & $ffff
         cmp #'N'
-        bne mn_no8
+        beq LBR143
+        jmp mn_no8
+LBR143:
         lda tok_buf+1 & $ffff
         cmp #'O'
-        bne mn_no8
+        beq LBR144
+        jmp mn_no8
+LBR144:
         lda tok_buf+2 & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR145
+        jmp mn_no8
+LBR145:
         rep #$30
         lda #0
         rts
@@ -951,17 +1211,25 @@ match_nop:
 match_rts:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR146
+        jmp mn_no
+LBR146:
         sep #$20
         lda tok_buf & $ffff
         cmp #'R'
-        bne mn_no8
+        beq LBR147
+        jmp mn_no8
+LBR147:
         lda tok_buf+1 & $ffff
         cmp #'T'
-        bne mn_no8
+        beq LBR148
+        jmp mn_no8
+LBR148:
         lda tok_buf+2 & $ffff
         cmp #'S'
-        bne mn_no8
+        beq LBR149
+        jmp mn_no8
+LBR149:
         rep #$30
         lda #0
         rts
@@ -969,17 +1237,25 @@ match_rts:
 match_clc:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR150
+        jmp mn_no
+LBR150:
         sep #$20
         lda tok_buf & $ffff
         cmp #'C'
-        bne mn_no8
+        beq LBR151
+        jmp mn_no8
+LBR151:
         lda tok_buf+1 & $ffff
         cmp #'L'
-        bne mn_no8
+        beq LBR152
+        jmp mn_no8
+LBR152:
         lda tok_buf+2 & $ffff
         cmp #'C'
-        bne mn_no8
+        beq LBR153
+        jmp mn_no8
+LBR153:
         rep #$30
         lda #0
         rts
@@ -987,17 +1263,25 @@ match_clc:
 match_sec:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR154
+        jmp mn_no
+LBR154:
         sep #$20
         lda tok_buf & $ffff
         cmp #'S'
-        bne mn_no8
+        beq LBR155
+        jmp mn_no8
+LBR155:
         lda tok_buf+1 & $ffff
         cmp #'E'
-        bne mn_no8
+        beq LBR156
+        jmp mn_no8
+LBR156:
         lda tok_buf+2 & $ffff
         cmp #'C'
-        bne mn_no8
+        beq LBR157
+        jmp mn_no8
+LBR157:
         rep #$30
         lda #0
         rts
@@ -1005,17 +1289,25 @@ match_sec:
 match_pha:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR158
+        jmp mn_no
+LBR158:
         sep #$20
         lda tok_buf & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR159
+        jmp mn_no8
+LBR159:
         lda tok_buf+1 & $ffff
         cmp #'H'
-        bne mn_no8
+        beq LBR160
+        jmp mn_no8
+LBR160:
         lda tok_buf+2 & $ffff
         cmp #'A'
-        bne mn_no8
+        beq LBR161
+        jmp mn_no8
+LBR161:
         rep #$30
         lda #0
         rts
@@ -1023,17 +1315,25 @@ match_pha:
 match_phx:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR162
+        jmp mn_no
+LBR162:
         sep #$20
         lda tok_buf & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR163
+        jmp mn_no8
+LBR163:
         lda tok_buf+1 & $ffff
         cmp #'H'
-        bne mn_no8
+        beq LBR164
+        jmp mn_no8
+LBR164:
         lda tok_buf+2 & $ffff
         cmp #'X'
-        bne mn_no8
+        beq LBR165
+        jmp mn_no8
+LBR165:
         rep #$30
         lda #0
         rts
@@ -1041,17 +1341,25 @@ match_phx:
 match_phy:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR166
+        jmp mn_no
+LBR166:
         sep #$20
         lda tok_buf & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR167
+        jmp mn_no8
+LBR167:
         lda tok_buf+1 & $ffff
         cmp #'H'
-        bne mn_no8
+        beq LBR168
+        jmp mn_no8
+LBR168:
         lda tok_buf+2 & $ffff
         cmp #'Y'
-        bne mn_no8
+        beq LBR169
+        jmp mn_no8
+LBR169:
         rep #$30
         lda #0
         rts
@@ -1059,17 +1367,25 @@ match_phy:
 match_pla:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR170
+        jmp mn_no
+LBR170:
         sep #$20
         lda tok_buf & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR171
+        jmp mn_no8
+LBR171:
         lda tok_buf+1 & $ffff
         cmp #'L'
-        bne mn_no8
+        beq LBR172
+        jmp mn_no8
+LBR172:
         lda tok_buf+2 & $ffff
         cmp #'A'
-        bne mn_no8
+        beq LBR173
+        jmp mn_no8
+LBR173:
         rep #$30
         lda #0
         rts
@@ -1077,17 +1393,25 @@ match_pla:
 match_plx:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR174
+        jmp mn_no
+LBR174:
         sep #$20
         lda tok_buf & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR175
+        jmp mn_no8
+LBR175:
         lda tok_buf+1 & $ffff
         cmp #'L'
-        bne mn_no8
+        beq LBR176
+        jmp mn_no8
+LBR176:
         lda tok_buf+2 & $ffff
         cmp #'X'
-        bne mn_no8
+        beq LBR177
+        jmp mn_no8
+LBR177:
         rep #$30
         lda #0
         rts
@@ -1095,17 +1419,25 @@ match_plx:
 match_ply:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR178
+        jmp mn_no
+LBR178:
         sep #$20
         lda tok_buf & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR179
+        jmp mn_no8
+LBR179:
         lda tok_buf+1 & $ffff
         cmp #'L'
-        bne mn_no8
+        beq LBR180
+        jmp mn_no8
+LBR180:
         lda tok_buf+2 & $ffff
         cmp #'Y'
-        bne mn_no8
+        beq LBR181
+        jmp mn_no8
+LBR181:
         rep #$30
         lda #0
         rts
@@ -1113,17 +1445,25 @@ match_ply:
 match_inc:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR182
+        jmp mn_no
+LBR182:
         sep #$20
         lda tok_buf & $ffff
         cmp #'I'
-        bne mn_no8
+        beq LBR183
+        jmp mn_no8
+LBR183:
         lda tok_buf+1 & $ffff
         cmp #'N'
-        bne mn_no8
+        beq LBR184
+        jmp mn_no8
+LBR184:
         lda tok_buf+2 & $ffff
         cmp #'C'
-        bne mn_no8
+        beq LBR185
+        jmp mn_no8
+LBR185:
         rep #$30
         lda #0
         rts
@@ -1131,17 +1471,25 @@ match_inc:
 match_cop:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR186
+        jmp mn_no
+LBR186:
         sep #$20
         lda tok_buf & $ffff
         cmp #'C'
-        bne mn_no8
+        beq LBR187
+        jmp mn_no8
+LBR187:
         lda tok_buf+1 & $ffff
         cmp #'O'
-        bne mn_no8
+        beq LBR188
+        jmp mn_no8
+LBR188:
         lda tok_buf+2 & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR189
+        jmp mn_no8
+LBR189:
         rep #$30
         lda #0
         rts
@@ -1149,17 +1497,25 @@ match_cop:
 match_sep:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR190
+        jmp mn_no
+LBR190:
         sep #$20
         lda tok_buf & $ffff
         cmp #'S'
-        bne mn_no8
+        beq LBR191
+        jmp mn_no8
+LBR191:
         lda tok_buf+1 & $ffff
         cmp #'E'
-        bne mn_no8
+        beq LBR192
+        jmp mn_no8
+LBR192:
         lda tok_buf+2 & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR193
+        jmp mn_no8
+LBR193:
         rep #$30
         lda #0
         rts
@@ -1167,17 +1523,25 @@ match_sep:
 match_rep:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR194
+        jmp mn_no
+LBR194:
         sep #$20
         lda tok_buf & $ffff
         cmp #'R'
-        bne mn_no8
+        beq LBR195
+        jmp mn_no8
+LBR195:
         lda tok_buf+1 & $ffff
         cmp #'E'
-        bne mn_no8
+        beq LBR196
+        jmp mn_no8
+LBR196:
         lda tok_buf+2 & $ffff
         cmp #'P'
-        bne mn_no8
+        beq LBR197
+        jmp mn_no8
+LBR197:
         rep #$30
         lda #0
         rts
@@ -1185,17 +1549,25 @@ match_rep:
 match_lda:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR198
+        jmp mn_no
+LBR198:
         sep #$20
         lda tok_buf & $ffff
         cmp #'L'
-        bne mn_no8
+        beq LBR199
+        jmp mn_no8
+LBR199:
         lda tok_buf+1 & $ffff
         cmp #'D'
-        bne mn_no8
+        beq LBR200
+        jmp mn_no8
+LBR200:
         lda tok_buf+2 & $ffff
         cmp #'A'
-        bne mn_no8
+        beq LBR201
+        jmp mn_no8
+LBR201:
         rep #$30
         lda #0
         rts
@@ -1203,17 +1575,25 @@ match_lda:
 match_and:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR202
+        jmp mn_no
+LBR202:
         sep #$20
         lda tok_buf & $ffff
         cmp #'A'
-        bne mn_no8
+        beq LBR203
+        jmp mn_no8
+LBR203:
         lda tok_buf+1 & $ffff
         cmp #'N'
-        bne mn_no8
+        beq LBR204
+        jmp mn_no8
+LBR204:
         lda tok_buf+2 & $ffff
         cmp #'D'
-        bne mn_no8
+        beq LBR205
+        jmp mn_no8
+LBR205:
         rep #$30
         lda #0
         rts
@@ -1221,17 +1601,25 @@ match_and:
 match_ora:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR206
+        jmp mn_no
+LBR206:
         sep #$20
         lda tok_buf & $ffff
         cmp #'O'
-        bne mn_no8
+        beq LBR207
+        jmp mn_no8
+LBR207:
         lda tok_buf+1 & $ffff
         cmp #'R'
-        bne mn_no8
+        beq LBR208
+        jmp mn_no8
+LBR208:
         lda tok_buf+2 & $ffff
         cmp #'A'
-        bne mn_no8
+        beq LBR209
+        jmp mn_no8
+LBR209:
         rep #$30
         lda #0
         rts
@@ -1239,17 +1627,25 @@ match_ora:
 match_ldx:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR210
+        jmp mn_no
+LBR210:
         sep #$20
         lda tok_buf & $ffff
         cmp #'L'
-        bne mn_no8
+        beq LBR211
+        jmp mn_no8
+LBR211:
         lda tok_buf+1 & $ffff
         cmp #'D'
-        bne mn_no8
+        beq LBR212
+        jmp mn_no8
+LBR212:
         lda tok_buf+2 & $ffff
         cmp #'X'
-        bne mn_no8
+        beq LBR213
+        jmp mn_no8
+LBR213:
         rep #$30
         lda #0
         rts
@@ -1257,17 +1653,25 @@ match_ldx:
 match_ldy:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR214
+        jmp mn_no
+LBR214:
         sep #$20
         lda tok_buf & $ffff
         cmp #'L'
-        bne mn_no8
+        beq LBR215
+        jmp mn_no8
+LBR215:
         lda tok_buf+1 & $ffff
         cmp #'D'
-        bne mn_no8
+        beq LBR216
+        jmp mn_no8
+LBR216:
         lda tok_buf+2 & $ffff
         cmp #'Y'
-        bne mn_no8
+        beq LBR217
+        jmp mn_no8
+LBR217:
         rep #$30
         lda #0
         rts
@@ -1275,17 +1679,25 @@ match_ldy:
 match_sta:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR218
+        jmp mn_no
+LBR218:
         sep #$20
         lda tok_buf & $ffff
         cmp #'S'
-        bne mn_no8
+        beq LBR219
+        jmp mn_no8
+LBR219:
         lda tok_buf+1 & $ffff
         cmp #'T'
-        bne mn_no8
+        beq LBR220
+        jmp mn_no8
+LBR220:
         lda tok_buf+2 & $ffff
         cmp #'A'
-        bne mn_no8
+        beq LBR221
+        jmp mn_no8
+LBR221:
         rep #$30
         lda #0
         rts
@@ -1293,17 +1705,25 @@ match_sta:
 match_stz:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR222
+        jmp mn_no
+LBR222:
         sep #$20
         lda tok_buf & $ffff
         cmp #'S'
-        bne mn_no8
+        beq LBR223
+        jmp mn_no8
+LBR223:
         lda tok_buf+1 & $ffff
         cmp #'T'
-        bne mn_no8
+        beq LBR224
+        jmp mn_no8
+LBR224:
         lda tok_buf+2 & $ffff
         cmp #'Z'
-        bne mn_no8
+        beq LBR225
+        jmp mn_no8
+LBR225:
         rep #$30
         lda #0
         rts
@@ -1311,17 +1731,25 @@ match_stz:
 match_jsr:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR226
+        jmp mn_no
+LBR226:
         sep #$20
         lda tok_buf & $ffff
         cmp #'J'
-        bne mn_no8
+        beq LBR227
+        jmp mn_no8
+LBR227:
         lda tok_buf+1 & $ffff
         cmp #'S'
-        bne mn_no8
+        beq LBR228
+        jmp mn_no8
+LBR228:
         lda tok_buf+2 & $ffff
         cmp #'R'
-        bne mn_no8
+        beq LBR229
+        jmp mn_no8
+LBR229:
         rep #$30
         lda #0
         rts
@@ -1329,17 +1757,25 @@ match_jsr:
 match_bne:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR230
+        jmp mn_no
+LBR230:
         sep #$20
         lda tok_buf & $ffff
         cmp #'B'
-        bne mn_no8
+        beq LBR231
+        jmp mn_no8
+LBR231:
         lda tok_buf+1 & $ffff
         cmp #'N'
-        bne mn_no8
+        beq LBR232
+        jmp mn_no8
+LBR232:
         lda tok_buf+2 & $ffff
         cmp #'E'
-        bne mn_no8
+        beq LBR233
+        jmp mn_no8
+LBR233:
         rep #$30
         lda #0
         rts
@@ -1347,17 +1783,25 @@ match_bne:
 match_beq:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR234
+        jmp mn_no
+LBR234:
         sep #$20
         lda tok_buf & $ffff
         cmp #'B'
-        bne mn_no8
+        beq LBR235
+        jmp mn_no8
+LBR235:
         lda tok_buf+1 & $ffff
         cmp #'E'
-        bne mn_no8
+        beq LBR236
+        jmp mn_no8
+LBR236:
         lda tok_buf+2 & $ffff
         cmp #'Q'
-        bne mn_no8
+        beq LBR237
+        jmp mn_no8
+LBR237:
         rep #$30
         lda #0
         rts
@@ -1365,17 +1809,25 @@ match_beq:
 match_bcs:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR238
+        jmp mn_no
+LBR238:
         sep #$20
         lda tok_buf & $ffff
         cmp #'B'
-        bne mn_no8
+        beq LBR239
+        jmp mn_no8
+LBR239:
         lda tok_buf+1 & $ffff
         cmp #'C'
-        bne mn_no8
+        beq LBR240
+        jmp mn_no8
+LBR240:
         lda tok_buf+2 & $ffff
         cmp #'S'
-        bne mn_no8
+        beq LBR241
+        jmp mn_no8
+LBR241:
         rep #$30
         lda #0
         rts
@@ -1383,17 +1835,25 @@ match_bcs:
 match_bcc:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR242
+        jmp mn_no
+LBR242:
         sep #$20
         lda tok_buf & $ffff
         cmp #'B'
-        bne mn_no8
+        beq LBR243
+        jmp mn_no8
+LBR243:
         lda tok_buf+1 & $ffff
         cmp #'C'
-        bne mn_no8
+        beq LBR244
+        jmp mn_no8
+LBR244:
         lda tok_buf+2 & $ffff
         cmp #'C'
-        bne mn_no8
+        beq LBR245
+        jmp mn_no8
+LBR245:
         rep #$30
         lda #0
         rts
@@ -1401,17 +1861,25 @@ match_bcc:
 match_bra:
         lda tok_len & $ffff
         cmp #3
-        bne mn_no
+        beq LBR246
+        jmp mn_no
+LBR246:
         sep #$20
         lda tok_buf & $ffff
         cmp #'B'
-        bne mn_no8
+        beq LBR247
+        jmp mn_no8
+LBR247:
         lda tok_buf+1 & $ffff
         cmp #'R'
-        bne mn_no8
+        beq LBR248
+        jmp mn_no8
+LBR248:
         lda tok_buf+2 & $ffff
         cmp #'A'
-        bne mn_no8
+        beq LBR249
+        jmp mn_no8
+LBR249:
         rep #$30
         lda #0
         rts
@@ -1419,23 +1887,35 @@ match_bra:
 match_dot_byte:
         lda tok_len & $ffff
         cmp #5
-        bne mn_no
+        beq LBR250
+        jmp mn_no
+LBR250:
         sep #$20
         lda tok_buf & $ffff
         cmp #'.'
-        bne mn_no8
+        beq LBR251
+        jmp mn_no8
+LBR251:
         lda tok_buf+1 & $ffff
         cmp #'B'
-        bne mn_no8
+        beq LBR252
+        jmp mn_no8
+LBR252:
         lda tok_buf+2 & $ffff
         cmp #'Y'
-        bne mn_no8
+        beq LBR253
+        jmp mn_no8
+LBR253:
         lda tok_buf+3 & $ffff
         cmp #'T'
-        bne mn_no8
+        beq LBR254
+        jmp mn_no8
+LBR254:
         lda tok_buf+4 & $ffff
         cmp #'E'
-        bne mn_no8
+        beq LBR255
+        jmp mn_no8
+LBR255:
         rep #$30
         lda #0
         rts
@@ -1456,7 +1936,9 @@ eo_zero_hdr:
         inx
         inx
         cpx #32
-        bcc eo_zero_hdr
+        bcs LBR256
+        jmp eo_zero_hdr
+LBR256:
 
         sep #$20
         lda #$01
@@ -1499,21 +1981,29 @@ eo_zero_hdr:
         ldx #(o65_hdr & $ffff)
         ldy #26
         cop #IO_WRITE
-        bcs eo_err
+        bcc LBR257
+        jmp eo_err
+LBR257:
 
         lda #1
         ldx #(o65_tlv & $ffff)
         ldy #7
         cop #IO_WRITE
-        bcs eo_err
+        bcc LBR258
+        jmp eo_err
+LBR258:
 
         lda code_len & $ffff
-        beq eo_ok
+        bne LBR259
+        jmp eo_ok
+LBR259:
         tay
         lda #1
         ldx #(out_code & $ffff)
         cop #IO_WRITE
-        bcs eo_err
+        bcc LBR260
+        jmp eo_err
+LBR260:
 
 eo_ok:
         clc
@@ -1528,21 +2018,29 @@ eo_err:
 skip_ws_inline:
 sw_loop:
         jsr peek_byte
-        bcs sw_done
+        bcc LBR261
+        jmp sw_done
+LBR261:
         cmp #$0020
-        beq sw_adv
+        bne LBR262
+        jmp sw_adv
+LBR262:
         cmp #$0009
-        beq sw_adv
+        bne LBR263
+        jmp sw_adv
+LBR263:
 sw_done:
         rts
 sw_adv:
         inc src_pos & $ffff
-        bra sw_loop
+        jmp sw_loop
 
 peek_byte:
         lda src_pos & $ffff
         cmp src_len & $ffff
-        bcs pb_eof
+        bcc LBR265
+        jmp pb_eof
+LBR265:
         sep #$20
         ldx src_pos & $ffff
         lda src_buf & $ffff,x
