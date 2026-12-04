@@ -869,15 +869,33 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   and pipe-from-external-producer do not wire yet, so the test feeds stdin
   via `<` and reads the image on the console.
 
-## D50 — child fd inheritance off-by-one fixed; native .x65 pipeline works end-to-end (2026-12-04)
-- load_image li_fdc computed the child fd-cell address as childDP+FDTBL+fd
-  (Y held 2*fd after `asl`, but the code did `lsr a`), so the 16-bit store
-  landed one byte early per fd: child fd0=$0100, fd1=con. External `>`
-  redirects therefore never reached the child (shell wired fd 1 correctly;
-  the child didn't inherit it). Fixed by keeping Y=2*fd.
-- Verified end-to-end in the emulator: `asm618 < /bin/t4.src.x65 > /prog.x65`
-  writes a byte-exact 47-byte o65 (crc32 9F5C7914 = host crc of the expected
-  bytes). t03pipe golden regenerated (BBBB now lands in /g.txt, not console).
-- rebuild.sh 13/13 green.
-- Native .x65 production path: `asm618 < /src.asm > /prog.x65` now works;
-  running it needs the file under /bin (shell spawns /bin/<name>).
+## D51 — asm618 syntax gaps closed: label+stmt on one line, .BYTE lists, .WORD/.RES/.ASCII, lowercase OK (2026-12-04)
+- run_pass: after a label, a statement on the same line is now parsed
+  (rp_after_label falls through to rp_stmt instead of erroring).
+- ds_dot_byte loops over comma-separated values; new ds_dot_word
+  (comma-separated 16-bit LE words), ds_dot_res (zero-fill n bytes, both
+  passes), ds_dot_ascii ("..." string bytes); match_dot_word/res/ascii.
+- parse_num: `stz num_acc` left the high byte stale in the emulator
+  (STZ is a 1-byte store there, D48) — e.g. .RES after .WORD $BEEF made
+  res_cnt $BE03 and the loop ran to MAX_CODE. 16-bit clear via lda #0/sta.
+- Lowercase mnemonics already work (parse_token uppercases a-z).
+- Emulator-verified byte-exact incl. a full program mixing all of the
+  above. rebuild.sh 13/13 green.
+
+## D52 — asm618 opcode batch + two pass-2 corruption bugs fixed (2026-12-04)
+- New opcodes via compact match_name (string table in DATA): ADC SBC CMP
+  EOR BIT (imm/abs, M width), CPX CPY (X width), STX STY JMP (abs), INX
+  INY DEX DEY TAX TXA TAY TYA TSX TXS CLV CLD SED CLI SEI (implied),
+  DEC/ASL/LSR/ROL/ROR (A or abs via acc_or_abs), BMI BPL BVC BVS (rel8).
+- Bug: main reset src_pos/code_len with `stz` before each pass; emulator
+  STZ is 1 byte, so sources >255 bytes left src_pos=$0100 in pass 2.
+  16-bit clears now. (D48 trap again.)
+- Bug: ds_dec/asl/lsr/rol/ror did `jsr x_lookup` then unconditionally
+  emitted an abs op -> every acc/abs shift op emitted garbage extra bytes.
+  Now tail `jmp x_lookup`.
+- Verified byte-exact vs host ca65 (16-bit mode) on a 39-line program
+  covering all new opcodes; /out.x65 on disk is byte-identical to the
+  reference o65. rebuild.sh 13/13 green.
+- Known issue: crc32 of a file written earlier in the SAME session can be
+  nondeterministic (stale/async SD visibility after write) — file on disk
+  is correct; fresh-boot read is correct. Track with the async-SD item.
