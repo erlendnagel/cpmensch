@@ -899,3 +899,34 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Known issue: crc32 of a file written earlier in the SAME session can be
   nondeterministic (stale/async SD visibility after write) — file on disk
   is correct; fresh-boot read is correct. Track with the async-SD item.
+
+## D53 — PROC_WAIT resume path repaired; child_free/slot-bitmap fixes; K-cell/DP collision removed (2026-12-04)
+- k_wait stored S_WAIT with X clobbered by child_exists -> wrote the child's
+  PCB, leaving the parent S_RUN but unqueued (deadlock after first spawn).
+  Reload ldx K_CUR before the state store.
+- k_block_at patched the saved frame PC at P_SP+8; with S pointing one below
+  the top byte the PC actually lives at +9..10 (PBR +11). Resume landed on
+  (cop_resume>>8,0) in the caller's bank. Fixed to ldy #9.
+- cop_resume now: sei first (IRQ between dispatch rti and kop_exit would
+  save_ctx with D=KDP into P_DP), tsc/sec/sbc #10/tcs to land on the COP
+  handler frame, restores cop_ret at 1,s/2,s (k_block_at's pla/phb/jsr
+  clobbered it), and restores the user PC/PBR + caller DP/DBR saved per-task
+  at P_RESUME+2..+7 (K_CDP/K_CDBR are shared and the next COP clobbers them;
+  without this the shell resumed with the wrong DP/DBR and closed fd 0).
+- k_block/k_block_at restore D from K_CDP before save_ctx, which otherwise
+  stored KDP into P_DP for any task blocking inside a COP handler.
+- child_free: final S_NEW store used X = bitmap byte index (wrote slot 0,
+  freeing idle); now reloads the child offset from K_TMP2. Slot/DP bitmap
+  clears had eor #$FFFF before and #$00FF, so the 16-bit AND mask had a zero
+  high byte and wiped the neighbouring bitmap byte (byte0 $1F -> $00 on
+  every reap); order swapped and the slot clear now derives byte index from
+  K_SLOT/8 directly (pla had also eaten the mask).
+- K_LBA/K_DST/K_OP/K_CDP/K_FDP and K_P*/K_L*/K_CADDR/K_PTR* moved from KDP
+  $60-$A6 to $A8-$EE: the shell runs with DP=$0200=KDP, and task-DP $60 is
+  the kernel-owned cwd cell, so SD LBA writes clobbered the shell's cwd.
+- Goldens t01soak/t02pipe/t02utils/t03pipe/t04applets regenerated: the
+  shell now synchronously waits for spawned commands (D50), so child
+  output precedes the next prompt; t01soak MEM_INFO slot mask reflects
+  correct slot freeing. t02utils budget raised to 30M steps.
+- rebuild.sh 12/12 green incl. t02cp (cp/mv byte-exact, fsck clean) — the
+  same-session read-after-write deadlock is fixed.
