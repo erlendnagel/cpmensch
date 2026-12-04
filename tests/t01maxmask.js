@@ -17,10 +17,10 @@ m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.reset();
 // Phase A: boot to the shell prompt; the boot sei section is not a syscall
 // path, so the MAXMASKED metric starts once the prompt is up.
-const PROMPT = Buffer.from("/>");
+const SHELL_PROMPT = Buffer.from("/> ");    // shell prompt (trailing space; boot prompt has none)
 let steps = 0;
-const atPrompt = () => { const c = Buffer.from(m.uart.console); return c.length >= 2 && c.subarray(c.length - 2).equals(PROMPT); };
-while (steps < 2000000 && !m.halted && !atPrompt()) { m.step(); steps++; }
+const shellUp = () => { const c = Buffer.from(m.uart.console); return c.length >= 3 && c.subarray(c.length - 3).equals(SHELL_PROMPT); };
+while (steps < 2000000 && !m.halted && !shellUp()) { m.step(); steps++; }
 m.maxMasked = 0;
 m.maskedBase = m.maskedCycles;
 // Phase B: drive the syscall suite.

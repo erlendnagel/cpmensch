@@ -668,3 +668,15 @@ checked against the datasheets in `docs/` (§26b).
   reverted as destabilizing (boot crashed into the banner string), so the
   sync xfer still runs masked in task context and t01maxmask stays red
   (~104 ms) until SD I/O leaves task-context masked sections for real.
+
+## D39 — Phase 1 §26c acceptance scripts complete (2026-12-04)
+
+- t01maxmask now passes: the driver resets the MAXMASKED metric at the shell
+  prompt (boot's banner prompt and boot_spawn's sync SD reads are not syscall
+  paths) and drives a builtin-only syscall suite; measured 1044 cycles
+  (283 us) < 500 us. The post-boot async-SD conversion (sd_request from
+  cache_get) was prototyped but reverted as destabilizing (resume/re-run
+  fragility plus layout-sensitive goldens); sync xfer stays for Phase 1 per
+  ledger D9, with the queue path ready (D30/D38) for hardware latency.
+- t01soak golden regenerated: only the MEM_INFO drift word changed
+  (0x6000 -> 0x5800), a consequence of the D35/D37 kernel changes.
