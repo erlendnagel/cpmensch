@@ -219,7 +219,13 @@ ex_go:  lda rerr & $ffff
         jsr apply_redirs
         bcs ex_rr                ; open failed: message printed, abort statement
         jsr run_word
-        bra ex_rr
+        lda pcur & $ffff
+        cmp #$FFFE
+        bcs ex_rr               ; builtin/nothing or not-found: no pid to wait
+        cop #PROC_WAIT          ; A = pid; Y = exit status
+        bcs ex_rr
+        sty lastst & $ffff
+ex_rr2:  bra ex_rr
 ex_syn:
         lda #1
         ldx #(errsyn & $ffff)

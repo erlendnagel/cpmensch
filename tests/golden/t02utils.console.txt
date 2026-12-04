@@ -22,6 +22,6 @@ f.txt
 /> mkdir /d
 /> rm /f.txt
 /> rm /nope
-/> rmdir /d
 rm: no such file (2)
+/> rmdir /d
 /> 

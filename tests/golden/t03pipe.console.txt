@@ -8,3 +8,6 @@
     SD: MOUNTED (hd6fs v3)
 />CP/MENSCH READY
 /> echo BBBB | cat > /g.txt
+/> cat /g.txt
+BBBB
+/> 

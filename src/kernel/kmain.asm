@@ -66,8 +66,11 @@ P_WDELTA= $26                   ; sleep wake tick / rendz tag
 P_WARG  = $28                   ; blocked IO buffer (DBR-off)
 P_WLEN  = $2A                   ; blocked IO length
 P_RLINK = $2C                   ; rendz list link (slot offset)
-P_RESUME= $13                   ; k_block_at resume label (per-task; the shared
-                                ; K_TMP3 cell got clobbered by the next blocker)
+P_RESUME= $13                   ; k_block_at resume label + saved user PC/PBR
+                                ; ($15-$17) + saved caller DP ($18-$19) + saved
+                                ; caller DBR ($1A); the shared K_TMP3 cell got
+                                ; clobbered by the next blocker, K_CDP/K_CDBR by
+                                ; the next COP (ledger D53)
 PCB_SZ  = $30
 
 S_NEW = 0
@@ -178,36 +181,40 @@ K_CACHE_LRU  = $4F
 K_PIPE_FREE  = $51
 K_CONH       = $53
 K_CONTAIL    = $55
-K_CDP        = $68              ; caller DP page (bank-0 addr), saved by k_cop
-K_FDP        = $6A              ; callerDP+FDTBL, set by k_cop
-K_LBA        = $60              ; u32 SD lba
-K_DST        = $64              ; u16 bank-0 destination
-K_OP         = $66
-K_P0  = $70
-K_P1  = $72
-K_P2  = $74
-K_P3  = $76
-K_P4  = $78
-K_P5  = $7A
-K_P6  = $7C
-K_P7  = $7E
-K_P8  = $80
-K_P9  = $82
-K_P10 = $84
-K_P11 = $86
-K_L0  = $88                 ; handler-local cells, never touched by helpers
-K_L1  = $8A
-K_L2  = $8C
-K_L3  = $8E
-K_L4  = $90
-K_L5  = $92
-K_L6  = $94
-K_L7  = $96
-K_L8  = $98
-K_L9  = $9A
-K_CADDR = $9C               ; cache_get output: cache data offset (bank 0)
-K_PTR  = $A0                ; 3-byte source pointer for copy24
-K_PTR2 = $A4                ; 3-byte dest pointer for copy24
+; NB: $40-$9F of KDP doubles as a task DP page (the shell runs with DP=$0200),
+; and the kernel owns task-DP $40+ (FDTBL $40, cwd $60). SD/IO working cells
+; therefore live at $A8+ so they can never alias a task's fd table or cwd
+; (ledger D53: K_LBA at $60 clobbered the shell's cwd[0]).
+K_LBA        = $A8              ; u32 SD lba
+K_DST        = $AC              ; u16 bank-0 destination
+K_OP         = $AE
+K_CDP        = $B0              ; caller DP page (bank-0 addr), saved by k_cop
+K_FDP        = $B2              ; callerDP+FDTBL, set by k_cop
+K_P0  = $B8
+K_P1  = $BA
+K_P2  = $BC
+K_P3  = $BE
+K_P4  = $C0
+K_P5  = $C2
+K_P6  = $C4
+K_P7  = $C6
+K_P8  = $C8
+K_P9  = $CA
+K_P10 = $CC
+K_P11 = $CE
+K_L0  = $D0                 ; handler-local cells, never touched by helpers
+K_L1  = $D2
+K_L2  = $D4
+K_L3  = $D6
+K_L4  = $D8
+K_L5  = $DA
+K_L6  = $DC
+K_L7  = $DE
+K_L8  = $E0
+K_L9  = $E2
+K_CADDR = $E4               ; cache_get output: cache data offset (bank 0)
+K_PTR  = $E8                ; 3-byte source pointer for copy24
+K_PTR2 = $EC                ; 3-byte dest pointer for copy24
 
         .segment "CODE"
 
@@ -556,11 +563,13 @@ rp_set: stx K_CUR
 ; k_block: blocking-syscall tail; resumes in USER code after the COP.
 ; k_block_at: same, but the saved frame's PC is patched to K_TMP3, so the
 ;   handler resumes at that label with the COP frame back on the stack top
-;   minus 11 bytes (resume code: tsc/sec/sbc #11/tcs, then jmp kop_exit).
+;   minus 10 bytes (resume code: tsc/sec/sbc #10/tcs, then jmp kop_exit).
 ; Both entered with the JSR (KJTAB,x) ret at 0-1,S. State/wchan set by caller.
 k_block:
         pla                     ; drop KJTAB dispatch ret
         phb
+        lda a:KDP+K_CDP         ; COP handlers run with D=KDP: restore the caller
+        tcd                     ; DP so save_ctx stores the task's real P_DP
         jsr save_ctx
         tsc
         ldx K_CUR
@@ -581,6 +590,8 @@ kb_go:  jsr rq_pick
 k_block_at:
         pla
         phb
+        lda a:KDP+K_CDP         ; COP handlers run with D=KDP: restore the caller
+        tcd                     ; DP so save_ctx stores the task's real P_DP
         jsr save_ctx
         tsc
         ldx K_CUR
@@ -589,12 +600,30 @@ k_block_at:
         sta a:PCB_POOL+P_RESUME,x   ; per-task resume label (ledger D29)
         lda a:PCB_POOL+P_SP,x
         sta K_TMP
-        ldy #8                  ; frame: DBR 0, X 1-2, Y 3-4, A 5-6, P 7, PC 8-9, PBR 10
+        ldy #9                  ; frame from P_SP (S points one below top byte):
+                                ; DBR 1, X 2-3, Y 4-5, A 6-7, P 8, PC 9-10, PBR 11
+        sep #$20
+        lda (K_TMP),y           ; save the user resume PC/PBR: cop_resume restores
+        sta a:PCB_POOL+P_RESUME+2,x ; them into the frame before jumping to the
+        iny                     ; resume label (the patch below clobbers them)
+        lda (K_TMP),y
+        sta a:PCB_POOL+P_RESUME+3,x
+        iny
+        lda (K_TMP),y
+        sta a:PCB_POOL+P_RESUME+4,x
+        rep #$30
+        lda a:KDP+K_CDP         ; caller DP: K_CDP is shared and the next COP
+        sta a:PCB_POOL+P_RESUME+5,x ; clobbers it before resume (ledger D53)
+        sep #$20
+        lda a:KDP+K_CDBR        ; caller DBR: K_CDBR likewise (shell resumed in
+        sta a:PCB_POOL+P_RESUME+7,x ; the wrong bank and closed fd 0)
+        rep #$30
+        ldy #9
         lda #cop_resume
-        sta (K_TMP),y           ; frame PC lo
+        sta (K_TMP),y           ; frame PC lo+hi (16-bit store)
         iny
         lda #cop_resume>>8
-        sta (K_TMP),y           ; frame PC hi
+        sta (K_TMP),y           ; frame PC hi + PBR 0
         jsr rq_pick
         jmp switch_out
 
@@ -807,13 +836,35 @@ ke_st:  sts 3                 ; propagate handler C into stacked P
 ; cop_resume: entered via rti from switch_out after k_block_at.
 ; PBR=0, DBR=task bank, D=task DP here; handlers need DBR=0, D=KDP.
 cop_resume:
+        sei                     ; no IRQ between the dispatch rti and kop_exit:
+                                ; k_irq would save_ctx with D=KDP into P_DP
         phb
         lda #0
         pha
         plb                     ; DBR = 0
         lda #KDP
         tcd                     ; D = KDP
+        tsc
+        sec
+        sbc #10                 ; drop phb/pha + saved frame: leave s at the COP
+        tcs                     ; handler-entry frame base so sts/rts hit the cells
         ldx K_CUR
+        lda a:PCB_POOL+P_RESUME+5,x ; restore this task's caller DP into K_CDP so
+        sta a:KDP+K_CDP         ; kop_exit's tcd returns to the right DP page
+        lda a:PCB_POOL+P_RESUME+7,x ; and caller DBR into K_CDBR so kop_exit's
+        sta a:KDP+K_CDBR        ; plb returns to the right bank
+        sep #$20
+        lda #<cop_ret
+        sta 1,s                 ; restore the dispatch ret k_block_at clobbered
+        lda #>cop_ret
+        sta 2,s
+        lda a:PCB_POOL+P_RESUME+2,x ; restore the user resume PC/PBR saved by
+        sta 10,s                ; k_block_at, so kop_exit's rti returns to the
+        lda a:PCB_POOL+P_RESUME+3,x ; task code after the COP
+        sta 11,s
+        lda a:PCB_POOL+P_RESUME+4,x
+        sta 12,s
+        rep #$30
         lda a:PCB_POOL+P_RESUME,x
         sta JTVEC
         lda a:PCB_POOL+P_RESUME+1,x
@@ -1049,8 +1100,9 @@ kw_retry:                       ; block: on resume K_P0 is scratch-clobbered, so
         sta K_P0
         jsr child_scan          ; X = dead child slot offset, C=1 none
         bcc kw_reap
-        jsr child_exists
+        jsr child_exists        ; clobbers X: reload K_CUR before the state store
         bcs kw_echild
+        ldx K_CUR
         sep #$20
         lda #S_WAIT
         sta a:PCB_POOL+P_STATE,x
@@ -1128,6 +1180,7 @@ ce_next:inc K_SLOT
 
 ; child_free: X = slot offset: free slot bitmap, DP bitmap
 child_free:
+        stx K_TMP2              ; X is clobbered by the bitmap math below
         lda a:PCB_POOL+P_DP,x
         sec
         sbc #DP_POOL
@@ -1152,26 +1205,30 @@ child_free:
         and #$0007
         tay
         lda bitmask,y
-        eor #$FFFF
-        and #$00FF
+        and #$00FF              ; byte table: kill hi byte before inverting so the
+        eor #$FFFF              ; 16-bit RMW keeps the neighbouring bitmap byte
         and a:KDP+K_BM_DP,x
         sta a:KDP+K_BM_DP,x
-        txa
-        pha
         lda K_SLOT
+        pha
+        lsr a
+        lsr a
+        lsr a                   ; /8 = bitmap byte index
+        tax
+        pla
         and #$0007
         tay
         lda bitmask,y
-        eor #$FFFF
-        and #$00FF
-        pla
-        tax
+        and #$00FF              ; byte table: kill hi byte before inverting so the
+        eor #$FFFF              ; 16-bit RMW keeps the neighbouring bitmap byte
         and a:KDP+K_BM_SLOT,x
         sta a:KDP+K_BM_SLOT,x
-        lda #S_NEW
+        rep #$30
+        ldx K_TMP2              ; child slot offset (X was the bitmap byte index)
         sep #$20
-        sta a:PCB_POOL+P_STATE,x   ; NB: X here is the bitmap byte index, not the
-        rep #$30                   ; child offset — known issue, ledger D29
+        lda #S_NEW
+        sta a:PCB_POOL+P_STATE,x
+        rep #$30
         rts
 
 k_sleep:                        ; sig 8: A = ticks (0 = yield)
