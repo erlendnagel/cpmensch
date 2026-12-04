@@ -868,3 +868,16 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   uppercase-only; 16-bit M/X assumed (D47); external stdout `>` redirect
   and pipe-from-external-producer do not wire yet, so the test feeds stdin
   via `<` and reads the image on the console.
+
+## D50 — child fd inheritance off-by-one fixed; native .x65 pipeline works end-to-end (2026-12-04)
+- load_image li_fdc computed the child fd-cell address as childDP+FDTBL+fd
+  (Y held 2*fd after `asl`, but the code did `lsr a`), so the 16-bit store
+  landed one byte early per fd: child fd0=$0100, fd1=con. External `>`
+  redirects therefore never reached the child (shell wired fd 1 correctly;
+  the child didn't inherit it). Fixed by keeping Y=2*fd.
+- Verified end-to-end in the emulator: `asm618 < /bin/t4.src.x65 > /prog.x65`
+  writes a byte-exact 47-byte o65 (crc32 9F5C7914 = host crc of the expected
+  bytes). t03pipe golden regenerated (BBBB now lands in /g.txt, not console).
+- rebuild.sh 13/13 green.
+- Native .x65 production path: `asm618 < /src.asm > /prog.x65` now works;
+  running it needs the file under /bin (shell spawns /bin/<name>).
