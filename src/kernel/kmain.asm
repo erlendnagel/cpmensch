@@ -3173,10 +3173,11 @@ fs_mount:
         lda a:SBUF+4
         cmp #3
         bne fm_fail
-        rep #$30
-        ; copy fields to KDP cells
+        ; copy fields to KDP cells, byte-wide: in 16-bit mode each +1 store
+        ; spans two bytes and the last one clobbers K_CACHE_LRU lo (ledger D36)
         ; superblock fields are u32 LE (mksd): low u16 hi byte is at +1, not +2
         ; (reading +2 took the high word of the u32 -- icount=1024 loaded as 0)
+        sep #$20
         lda a:SBUF+8
         sta K_SB_BLOCKS
         lda a:SBUF+9
@@ -3201,6 +3202,7 @@ fs_mount:
         sta K_SB_DSTART
         lda a:SBUF+29
         sta K_SB_DSTART+1
+        rep #$30
         lda #1
         sta K_FS_ROOT
         sta K_FS_MOUNTED
@@ -3817,6 +3819,12 @@ fw_bm:  lda K_L5
         jsr fs_inode_write
         jmp fw_re
 fw_ind:
+        ; save this fb's data chunk ptr (K_L5 = datbase+8 here): the ind-block
+        ; allocation below overwrites K_L5 (ledger D35)
+        lda K_L5
+        sec
+        sbc #7
+        sta K_L6                ; datbase+1
         ; single indirect
         lda a:INOBUF+20
         ora a:INOBUF+22
@@ -3838,14 +3846,14 @@ fw_ib:  lda K_L5
         pla
         lda K_L5
         sec
-        sbc #8
-        clc
-        adc #1
-        sta a:INOBUF+20
-        stz a:INOBUF+22
-        ; zero the indirect block
+        sbc #8                  ; ind chunk base
         sta K_LBA
         stz K_LBA+2
+        clc
+        adc #1
+        sta a:INOBUF+20         ; stored ptr = indbase+1
+        stz a:INOBUF+22
+        ; zero the indirect block (indbase, not indbase+1 -- ledger D35)
         jsr cache_get
         lda #512
         sta K_P0
@@ -3881,16 +3889,14 @@ fw_ind2:
         clc
         adc K_CADDR
         sta K_TMP
-        lda K_L5
-        sec
-        sbc #8
-        clc
-        adc #1
+        rep #$30
+        lda K_L6                ; data chunk ptr (datbase+1), not the ind block (ledger D35)
         ldy #0
-        sta (K_TMP),y
+        sta (K_TMP),y           ; 16-bit store covers +0,+1
+        iny
         iny
         lda #0
-        sta (K_TMP),y
+        sta (K_TMP),y           ; zero the upper word; iny once would hit the hi byte
         lda K_CADDR
         sta K_DST
         jsr sd_write_block

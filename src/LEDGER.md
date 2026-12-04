@@ -620,3 +620,27 @@ checked against the datasheets in `docs/` (§26b).
   (the +8 clobber masks a stale-entry effect), so the original pattern was
   kept; the latent +8 overlap remains documented here for a later cache
   rework.
+
+## D35 — fs_write fw_ind: indirect block aliased as data, wrong zero target, truncated entries (2026-12-04)
+
+- Symptom: for a hole at file block >= 3, fw_ind allocated a data chunk and
+  then an indirect chunk, but fw_ind2 linked entry[fb-3] to the *indirect*
+  block (K_L5-8+1 after the ind allocation), leaking the data chunk (bitmap
+  set, never referenced); the "zero the indirect block" step stored indbase+1
+  into K_LBA, zeroing the wrong block; and the entry store `sta / iny / lda #0
+  / sta` zeroed the high byte of the 16-bit entry, truncating ptrs >= $0100.
+  Net effect: block aliasing ("referenced twice" in fsck after one write pass)
+  and garbage LBAs mid-rewrite (t01cut crash, LBA 0x6872).
+- Fix: save the data chunk ptr in K_L6 before the ind allocation, zero
+  indbase (not indbase+1), link the entry to the data chunk, and store the
+  entry as a 16-bit value plus a zeroed upper word (`iny` twice). Guarded by
+  t01cut (100 power cuts) and t01race.
+
+## D36 — fs_mount superblock field copy used overlapping 16-bit stores (2026-12-04)
+
+- Symptom: after `rep #$30`, each `lda a:SBUF+n` / `sta K_SB_*+m` pair was
+  16-bit, so every "+1" store spanned two bytes; fields ended up correct
+  (each own store landed last) except the final `sta K_SB_DSTART+1` ($4E),
+  which clobbered K_CACHE_LRU lo ($4F) with SBUF+30.
+- Fix: the field copy runs under `sep #$20` (byte-wide), `rep #$30` after.
+  Guarded by t00boot/t01race (mount values feed the bitmap/inode math).

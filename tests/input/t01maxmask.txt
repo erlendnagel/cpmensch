@@ -1,0 +1,6 @@
+echo hello > /f.txt
+cat /f.txt
+hd /f.txt
+crc32 /f.txt
+strings /f.txt
+echo piped | cat
