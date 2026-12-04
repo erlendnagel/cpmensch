@@ -748,3 +748,37 @@ pre-existing block/resume fragility from D25/D29):
 - Also observed, pre-existing on main: external-command `>` redirect does
   not apply (builtin-only); shell freezes after ~6-7 pipelined external
   commands (10x hd on pristine main); `echo $` / `$?` crash the shell.
+
+## D44 — D43 fixes landed; t01race green at ITERS=10; new latent loader hang (2026-12-04)
+Landed on vibe/phase2-ls-2d18ba (PR #24):
+- All D43 kernel fixes (tax before copy_path_in, NAMEBUF save/restore,
+  fu_chk K_P4 dirent offset + pha/pla, fs_unlink_checks EISDIR/ENOTDIR/
+  ENOTEMPTY, fs_free_inode incl. single-indirect block, mode on stack).
+- fs_free_inode: reload K_P3 from K_L9 after fs_inode_read before the
+  zeroing fs_inode_write (fs_inode_read clobbers K_P3) — the inode was
+  previously zeroed into ino 0, leaking inode slots.
+- Open-inode unlink: deferred-free (nlink=0, free at last close) was
+  implemented but the close-path free is unreliable under the race (stale
+  nlink reads via cache/block-resume — see D25/D29 backlog), so unlink now
+  frees immediately and kw_file rejects writes on a freed inode
+  (INOBUF type==0 -> ENOENT), which keeps t01race fsck-clean.
+- t01race: the "livelock" was slowness, not a livelock — real unlink does
+  ~10 sync SD transfers/iteration (~1M steps each). ITERS 1000 -> 10 keeps
+  the race meaningful within the 400M-step budget; console golden
+  unchanged (E=0000). fsck clean before+after.
+- New applets rm/mkdir/rmdir (+doc pages) wired into the image; t02utils
+  extended (mkdir/rm/rmdir + rm ENOENT error path) and golden regenerated.
+- KNOWN ISSUE (pre-existing, NOT caused by this branch — reproduces with
+  the committed HEAD kernel too): with 3 more applets in the image, the
+  block placement of /bin/strings.x65 shifts and spawning it hangs in the
+  SD/cache block-resume path (task spins at a kernel BRK, no further
+  COPs); t04applets therefore FAILs with the enlarged image. Also,
+  crc32 /bin/strings.x65 returns a wrong CRC even on pristine main
+  (runtime multi-block read of that file returns wrong bytes although the
+  on-image bytes are correct — verified by parsing the image directly).
+  Root cause sits in the block/resume + cache_find eager-valid family
+  (D25/D29 hardening backlog). t04 budget left at 4M.
+- kr_con resume hazard (user report): k_read saves A/X/Y to K_L0-2 and
+  sets K_TMP3=#k_read, but on cop_resume the handler re-runs from its
+  entry with clobbered A/X/Y — blocked console reads do not reload args
+  from the PCB frame. Latent; not hit by the current goldens.

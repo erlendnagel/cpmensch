@@ -37,6 +37,7 @@ SBUF      = $1080               ; mounted superblock copy, 64 B
 SDQ       = $1100               ; SD request queue, 8 entries x 8 B
 PIPETAB   = $1400               ; 4 pipes x 4 B (head/tail into PIPERINGS)
 PATHBUF   = $1700               ; 128 B kernel path buffer
+NAMEBUF   = $1840               ; 32 B saved name (fs_lookup_path clobbers COMPBUF, D43)
 STAGE     = $1800               ; 64 B loader staging
 INOBUF    = $1900               ; 64 B inode buffer
 ZEROBUF   = $1A00               ; 512 B zeros (MVN source)
@@ -113,6 +114,7 @@ ENOSPC=28
 ESPIPE=29
 EPIPE=32
 ENAMETOOLONG=36
+ENOTEMPTY=39
 ENOSYS=40
 
 ERRNO_DP = $00                  ; errno cell in the caller's DP (canvas 17)
@@ -4293,7 +4295,26 @@ fsp_n3: lda a:PATHBUF,x
         sta a:COMPBUF,y
         inx                     ; no iny: Y already holds the new len (ledger D15b)
         bra fsp_n3
-fsp_ne: rep #$30
+fsp_ne: ldy #0
+fsp_sv: lda a:COMPBUF,y
+        sta a:NAMEBUF,y
+        iny
+        cpy #32
+        bne fsp_sv
+        rep #$30
+        rts
+
+fs_restore_name:
+        pha
+        sep #$30
+        ldy #0
+frn_l:  lda a:NAMEBUF,y
+        sta a:COMPBUF,y
+        iny
+        cpy #32
+        bne frn_l
+        rep #$30
+        pla
         rts
 
 ; fs_create_inode: K_L2 = dir ino, COMPBUF = name, A = type -> K_P3 = new ino
@@ -4390,6 +4411,8 @@ fcp_cwd:ldx K_CUR
 fcp_chk:lda K_L2
         pha                     ; dir ino: fs_dir_find/fs_read clobber K_L* (ledger D16b)
         sta K_P3
+        jsr fs_restore_name
+        lda K_P3
         jsr fs_dir_find
         bcc fcp_eexist_pop
         pla
@@ -4442,6 +4465,8 @@ fmd_cwd:ldx K_CUR
 fmd_chk:lda K_L2
         pha                     ; dir ino: fs_dir_find/fs_read clobber K_L* (ledger D16b)
         sta K_P3
+        jsr fs_restore_name
+        lda K_P3
         jsr fs_dir_find
         bcc fmd_eexist_pop
         pla
@@ -4466,6 +4491,137 @@ fmd_eexist:
         lda #EEXIST
         sta K_P9
         sec
+        rts
+
+; fs_dir_empty: A = dir ino -> C=1 if no non-zero dirent, else C=0.
+; Clobbers K_P3-10, K_L0-7; preserves K_L8/K_L9.
+fs_dir_empty:
+        sta K_P8
+        sta K_P3
+        jsr fs_size
+        lda K_P4
+        sta K_P9
+        lda #0
+        sta K_P10
+fde_l:  lda K_P10
+        cmp K_P9
+        bcs fde_yes
+        lda K_P8
+        sta K_P3
+        lda K_P10
+        sta K_P4
+        lda #32
+        sta K_P5
+        lda #0
+        sta K_P6
+        lda #DIRBUF
+        sta K_P7
+        jsr fs_read
+        lda a:DIRBUF
+        bne fde_no
+        lda K_P10
+        clc
+        adc #32
+        sta K_P10
+        bra fde_l
+fde_yes: sec
+        rts
+fde_no:  clc
+        rts
+
+; fs_unlink_checks: A = mode (0 unlink, 1 rmdir), K_L9 = child ino.
+; -> C=1 ok / C=0 + K_P9 errno. Preserves K_L8/K_L9. (D43)
+fs_unlink_checks:
+        pha
+        lda K_L8
+        pha
+        lda K_L9
+        pha
+        lda K_L9
+        sta K_P3
+        jsr fs_inode_read
+        lda a:INOBUF
+        cmp #T_DIR
+        beq fuc_dir
+        lds 5
+        bne fuc_notdir
+        bra fuc_ok
+fuc_dir:
+        lds 5
+        beq fuc_isdir
+        lda K_L9
+        jsr fs_dir_empty
+        bcs fuc_ok
+        lda #ENOTEMPTY
+        sta K_P9
+        clc
+        bra fuc_x
+fuc_notdir:
+        lda #ENOTDIR
+        sta K_P9
+        clc
+        bra fuc_x
+fuc_isdir:
+        lda #EISDIR
+        sta K_P9
+        clc
+        bra fuc_x
+fuc_ok: sec
+fuc_x:  pla
+        sta K_L9
+        pla
+        sta K_L8
+        pla
+        rts
+
+; fs_free_inode: K_P3 = ino -> frees data + indirect blocks, zeroes inode. (D43)
+fs_free_inode:
+        sta K_L9
+        jsr fs_inode_read
+        lda a:INOBUF+4
+        sta K_L6
+        lda K_L6
+        clc
+        adc #511
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        sta K_L7
+        lda #0
+        sta K_P7
+ffi_fb: lda K_P7
+        cmp K_L7
+        bcs ffi_fi
+        lda K_P7
+        jsr fs_get_ptr
+        lda K_P6
+        beq ffi_fn
+        lda K_P6
+        jsr fs_bm_clear
+ffi_fn: inc K_P7
+        bra ffi_fb
+ffi_fi: lda K_L7
+        cmp #3
+        bcc ffi_ni
+        lda a:INOBUF+20
+        beq ffi_ni
+        sec
+        sbc #1
+        jsr fs_bm_clear
+ffi_ni: lda K_L9
+        sta K_P3
+        jsr fs_inode_read
+        lda K_L9
+        sta K_P3                ; fs_inode_read clobbers K_P3 (ledger D16)
+        stz a:INOBUF
+        stz a:INOBUF+1
+        jsr fs_inode_write
         rts
 
 ; fs_unlink_path: PATHBUF -> C=0/1 (K_P9)
@@ -4497,14 +4653,25 @@ fu_cwd: ldx K_CUR
         lda a:PCB_POOL+P_CWD,x
         sta K_L2
 fu_chk: lda K_L2
+        pha                     ; dir ino: fs_dir_find clobbers K_L0-7 (ledger D16b)
         sta K_P3
+        jsr fs_restore_name
+        lda K_P3
         jsr fs_dir_find
-        bcs fu_enoent
-        sta K_P8                ; dirent offset (K_P4)
+        bcc brfix0_43
+        pla
+        jmp fu_enoent
+brfix0_43:
+        lda K_P4
+        sta K_P8                ; dirent offset (A on return = child ino, D43)
         lda K_P3
         sta K_L9                ; child ino
-        lda K_L2
-        sta K_L8                ; dir ino (K_L0-7 clobbered by fs_write)
+        pla
+        sta K_L8                ; dir ino
+        lds 3                   ; A = mode (1,s = jsr retaddr)
+        jsr fs_unlink_checks
+        bcc fu_err
+fu_zero:
         ; zero the dirent
         lda K_L8
         sta K_P3
@@ -4517,47 +4684,14 @@ fu_chk: lda K_L2
         lda #ZEROBUF
         sta K_P7
         jsr fs_write
-        ; free child blocks + inode
+        ; free child blocks + inode (incl. indirect block, D43). Open-fd
+        ; writes on the freed inode are rejected in kw_file (type == 0).
         lda K_L9
         sta K_P3
-        jsr fs_inode_read
-        lda a:INOBUF+4
-        sta K_L6                ; size lo
-        lda K_L6
+        jsr fs_free_inode
         clc
-        adc #511
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        sta K_L7                ; nblocks
-        lda #0
-        sta K_P7
-fu_fb:  lda K_P7
-        cmp K_L7
-        bcs fu_fi
-        lda K_P7
-        jsr fs_get_ptr
-        lda K_P6
-        beq fu_fn
-        ; K_P6 = fs block; clear bitmap bit
-        lda K_P6
-        jsr fs_bm_clear
-fu_fn:  inc K_P7
-        bra fu_fb
-fu_fi:  ; clear inode
-        lda K_L9
-        sta K_P3
-        jsr fs_inode_read
-        stz a:INOBUF
-        stz a:INOBUF+1
-        jsr fs_inode_write
-        clc
+        rts
+fu_err: sec
         rts
 fu_enoent:
         lda #ENOENT
@@ -5363,6 +5497,19 @@ kw_eisdir:
         rts
 kw_file:
         ldx K_L3
+        txa
+        pha                     ; OFT off on stack: helpers clobber K_L* (D12)
+        lda a:OFT_POOL+O_INO,x
+        sta K_P3
+        jsr fs_inode_read       ; guard: inode freed by a concurrent unlink (D43)
+        lda a:INOBUF
+        bne kw_go
+        pla
+        lda #ENOENT
+        sec
+        rts
+kw_go:  pla
+        tax                     ; X = OFT off
         lda a:OFT_POOL+O_INO,x
         sta K_P3
         lda a:OFT_POOL+O_POS,x
@@ -5373,7 +5520,7 @@ kw_file:
         sta K_P6
         lda K_L1
         sta K_P7
-        lda K_L3
+        txa
         pha                     ; fs_write clobbers K_L3: save OFT off
         jsr fs_write
         pla
@@ -5725,17 +5872,20 @@ kc_rd_end:
 kc_unlink:
         ldy #2
         lda (K_CDP),y
-        sta K_P0
+        tax                     ; copy_path_in takes the path ptr in X (D41)
         jsr copy_path_in
         bcs kc_ntl
+        lda #0
+        pha                     ; mode 0 = unlink (on stack; K_P10 unreliable, D43)
         jsr fs_unlink_path
+        pla
         bcs kc_err
         clc
         rts
 kc_mkdir:
         ldy #2
         lda (K_CDP),y
-        sta K_P0
+        tax                     ; copy_path_in takes the path ptr in X (D41)
         jsr copy_path_in
         bcs kc_ntl
         jsr fs_mkdir_path
@@ -5745,10 +5895,13 @@ kc_mkdir:
 kc_rmdir:
         ldy #2
         lda (K_CDP),y
-        sta K_P0
+        tax                     ; copy_path_in takes the path ptr in X (D41)
         jsr copy_path_in
         bcs kc_ntl
+        lda #1
+        pha                     ; mode 1 = rmdir (D43)
         jsr fs_unlink_path
+        pla
         bcs kc_err
         clc
         rts

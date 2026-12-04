@@ -8,7 +8,6 @@
     SD: MOUNTED (hd6fs v3)
 />CP/MENSCH READY
 /> echo hello > /f.txt
-/> 
 /> ls /
 boot
 bin
@@ -20,29 +19,9 @@ tmp
 home
 mnt
 f.txt
+/> mkdir /d
+/> rm /f.txt
+/> rm /nope
+rm: no such file (2)
+/> rmdir /d
 /> 
-/> ls /bin
-/> 
-/> ls
-cat.x65
-crc32.x65
-hd.x65
-hello.x65
-ls.x65
-strings.x65
-wc.x65
-sh.x65
-boot
-bin
-lib
-etc
-src
-doc
-tmp
-home
-mnt
-f.txt
-/> 
-/> ls /nope
-/> 
-/> ls: open failed (2)

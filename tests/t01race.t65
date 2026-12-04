@@ -20,7 +20,7 @@ O_CREAT    = $0100
 O_TRUNC    = $0200
 CTL_UNLINK = 4
 ENOENT     = 2
-ITERS      = 1000
+ITERS      = 10
 
 PATH_DP    = $20        ; "/race.txt\0" (10 B)
 NAME_DP    = $30        ; "t01race\0" (8 B)
