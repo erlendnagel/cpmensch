@@ -560,3 +560,34 @@ checked against the datasheets in `docs/` (§26b).
   parenthesized/hoisted operands (`(sym + 4) & $ffff`, or a separate index
   register). Guarded by t04applets.js (applets must assemble for the
   golden to match).
+
+## D29 — P_WCHAN 16-bit writes stored the low byte into both bytes (2026-12-04)
+
+- Symptom: blocking paths (k_sleep, sd_request, kr_con, krp_blk, kwp_blk)
+  wrote wait-channel values with 8-bit `lda #WCHAN_*` + two 8-bit stores, so
+  WCHAN_SLEEP=$0002 became $0202, WCHAN_SD $0101, WCHAN_CON $0404; readers
+  comparing against $0004 in wake_con_readers would never match.
+- Fix: store the 16-bit value once, or 8-bit store + explicit `stz` of the
+  high byte. Guarded by t01race/t01soak.
+
+## D30 — SDQ 8-byte entries written with overlapping 16-bit stores (2026-12-04)
+
+- Symptom: sd_request ran in 16-bit mode, so `sta a:SDQ+1,x` (K_LBA+2)
+  clobbered the LBA high byte, `sta a:SDQ+4,x` spanned op+owner, and
+  `jsr cur_slot` clobbered X before `sta a:SDQ+5,x`, storing the owner at
+  SDQ+slot+5 instead of the entry. sd_start then read `lda a:SDQ+4,x` as a
+  16-bit word (op | owner<<8), dispatching any read owned by a non-zero slot
+  as a write; sd_complete read the owner as 16-bit spanning a stale +6.
+- Fix: compute the owner before `tax` into K_TMP, store all six entry fields
+  byte-wide under `sep #$20`, and mask op/owner reads with `and #$00FF`.
+  The async queue is dormant under the emulator (sync sd_xfer_sync), so this
+  is latent there but live on hardware.
+
+## D31 — k_seek/kc_rewind mixed-width stores destroyed O_POS (2026-12-04)
+
+- Symptom: ksk_file stored the 16-bit O_POS words then executed 16-bit `stz`
+  on +1/+3, each clearing two bytes — O_POS collapsed to K_L1 & $FF, so any
+  seek past byte 255 was lost. kc_rewind's four 8-bit-style `stz` in 16-bit
+  mode cleared O_POS+0..+4, zeroing the O_INO low byte at O_POS+4.
+- Fix: ksk_file keeps just the two 16-bit stores; kc_rewind uses two 16-bit
+  `stz` (+0 and +2). All other OFT_POOL stz sites sit inside `sep #$20`.

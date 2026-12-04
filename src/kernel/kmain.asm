@@ -2706,6 +2706,7 @@ sd_start:
         asl a                   ; *8
         tax                     ; X = entry offset in SDQ
         lda a:SDQ+4,x
+        and #$00FF              ; op byte only: 16-bit load spans the owner byte (ledger D30)
         beq ss_read
         lda #CMD_DISK_WRITE
         bra ss_cmd
@@ -2740,21 +2741,27 @@ cs_d2:  txa
 ; sd_request: K_LBA (u32) / K_DST (u16 bank 0) / K_OP (0 rd, 1 wr).
 ; Enqueues, starts if idle, then blocks the caller on WCHAN_SD.
 sd_request:
+        jsr cur_slot
+        sta K_TMP               ; owner slot (cur_slot clobbers X: compute before tax)
         lda K_SDQ_TAIL
         asl a
         asl a
         asl a
-        tax
-        lda K_LBA
+        tax                     ; X = entry offset in SDQ
+        sep #$20                ; byte-wide field stores: 16-bit stores overlap the
+        lda K_LBA               ; 8 B entry fields (+0..+5) (ledger D30)
         sta a:SDQ,x
-        lda K_LBA+2
+        lda K_LBA+1
         sta a:SDQ+1,x
         lda K_DST
         sta a:SDQ+2,x
+        lda K_DST+1
+        sta a:SDQ+3,x
         lda K_OP
         sta a:SDQ+4,x
-        jsr cur_slot
+        lda K_TMP
         sta a:SDQ+5,x
+        rep #$30
         lda K_SDQ_TAIL
         inc a
         and #$07
@@ -2891,6 +2898,7 @@ sd_complete:
         asl a
         tax
         lda a:SDQ+5,x
+        and #$00FF              ; owner byte only: 16-bit load spans stale +6 (ledger D30)
         pha                     ; owner slot
         ; advance head
         lda K_SDQ_HEAD
@@ -5544,12 +5552,10 @@ ks_badf:lda #EBADF
 ksk_file:
         ldx K_L3
         lda K_L1
-        sta a:OFT_POOL+O_POS,x
+        sta a:OFT_POOL+O_POS,x      ; 16-bit store covers +0,+1 (ledger D31)
         lda K_L2
-        sta a:OFT_POOL+O_POS+2,x
-        stz a:OFT_POOL+O_POS+1,x
-        stz a:OFT_POOL+O_POS+3,x
-        clc
+        sta a:OFT_POOL+O_POS+2,x    ; 16-bit store covers +2,+3; stz here would
+        clc                         ; clear two bytes and destroy the stored word
         rts
 
 ; k_ctl (70): A = fd, Y = cmd. 1 GETDEV 2 REWINDDIR 3 READDIR 4 UNLINK 5 MKDIR 6 RMDIR
@@ -5593,11 +5599,9 @@ kc_getdev:
         rts
 kc_rewind:
         ldx K_L3
-        stz a:OFT_POOL+O_POS,x
-        stz a:OFT_POOL+O_POS+1,x
-        stz a:OFT_POOL+O_POS+2,x
-        stz a:OFT_POOL+O_POS+3,x
-        clc
+        stz a:OFT_POOL+O_POS,x      ; 16-bit stz clears +0,+1 (ledger D31)
+        stz a:OFT_POOL+O_POS+2,x    ; ... and +2,+3; four 8-bit-style stz would
+        clc                         ; also clear O_INO lo at O_POS+4
         rts
 kc_readdir:
         ; copy next dirent (32 B) at pos into caller DP $08; A = ino or 0
