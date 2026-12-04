@@ -5675,11 +5675,11 @@ kc_readdir:
         lda a:OFT_POOL+O_INO,x
         sta K_P3
         lda a:OFT_POOL+O_POS,x
-        sta K_P4
-        jsr fs_size
-        lda K_P4
-        cmp a:OFT_POOL+O_POS,x
-        bcc kc_rd_end
+        sta K_L4                ; pos for the end check (fs_size clobbers K_P4)
+        jsr fs_size             ; K_P4/K_P5 = size
+        lda K_L4
+        cmp K_P4
+        bcs kc_rd_end           ; pos >= size -> end
         ldx K_L3
         lda a:OFT_POOL+O_INO,x
         sta K_P3
@@ -5691,7 +5691,11 @@ kc_readdir:
         sta K_P6
         lda #DIRBUF
         sta K_P7
+        lda K_L3
+        pha                     ; fs_read clobbers K_L3 (ledger D12): save OFT off
         jsr fs_read
+        pla
+        tax                     ; X = OFT offset
         ; copy DIRBUF -> caller DP $08 (32 B)
         lda a:KDP+K_CDP
         clc
@@ -5704,7 +5708,6 @@ kc_rdc:lda a:DIRBUF,y
         cpy #32
         bne kc_rdc
         ; advance pos
-        ldx K_L3
         lda a:OFT_POOL+O_POS,x
         clc
         adc #32
