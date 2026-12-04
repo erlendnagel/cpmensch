@@ -152,6 +152,7 @@ class Machine {
     this.a = 0; this.x = 0; this.y = 0; this.s = 0x01FF;
     this.d = 0; this.dbr = 0; this.pbr = 0; this.pc = 0; this.p = 0x34; // e=0 native, M=X=1 at reset
     this.halted = false;
+    this.irqStack = [];                        // true = hardware-IRQ frame (MAXMASKED excludes ISR time)
     this.onCOP = null;                            // host hook for COP (Phase 1+)
     this.onBRK = null;
     this.irqStat = 0;                             // IRQ_STAT register (canvas 18 replica)
@@ -221,6 +222,7 @@ class Machine {
     this.pc = this.read16(this.K.VEC_RESET);
   }
   irq(vector) {                       // native IRQ/COP/BRK entry (§15)
+    this.irqStack.push(vector === this.K.VEC_IRQ);
     this.push8(this.pbr); this.push16(this.pc); this.push8(this.p);
     this.p = (this.p | I) & ~D; this.pbr = 0;
     this.pc = this.read16(vector);
@@ -452,7 +454,7 @@ class Machine {
       case 0xFC: { const p = this.fetch16(); this.push16(this.pc); this.pc = this.read16((p + this.getXY("x")) & 0xFFFF); break; }
       case 0x60: this.pc = this.pull16(); break;   // JSR pushes post-operand PC here
       case 0x6B: { const a = this.pull16(); this.pbr = this.pull8(); this.pc = a; break; }
-      case 0x40: { this.p = this.pull8() & ~0x100; this.pc = this.pull16(); this.pbr = this.pull8(); break; }
+      case 0x40: { this.irqStack.pop(); this.p = this.pull8() & ~0x100; this.pc = this.pull16(); this.pbr = this.pull8(); break; }
       case 0x80: branch(true); break;
       case 0x82: { const o = this.fetch16(); this.pc = (this.pc + o) & 0xFFFF; break; }
       case 0x10: branch(!(this.p & N)); break;
@@ -499,8 +501,9 @@ class Machine {
         throw new Error(`unimplemented opcode $${op.toString(16).padStart(2, "0")} at $${((this.pbr << 16) | pc0).toString(16).padStart(6, "0")}`);
     }
     this.cycles += 2;   // rough per-instruction cost; tick math only needs order of magnitude in Phase 0
-    if (this.p & I) {                           // MAXMASKED instrumentation (canvas 15)
-      this.maskedCycles += 2;
+    const inISR = this.irqStack.length > 0 && this.irqStack[this.irqStack.length - 1];
+    if ((this.p & I) && !inISR) {               // MAXMASKED instrumentation (canvas 15):
+      this.maskedCycles += 2;                   // task-context masked time only
       if (this.maskedCycles - this.maskedBase > this.maxMasked) this.maxMasked = this.maskedCycles - this.maskedBase;
     } else this.maskedBase = this.maskedCycles;
     this.pollIRQ();

@@ -126,6 +126,7 @@ WCHAN_CON   = $0004
 WCHAN_PIPE_RD = $4000           ; | pipe id
 WCHAN_PIPE_WR = $6000           ; | pipe id
 WCHAN_RENDZ   = $8000           ; | tag
+WCHAN_SDQ     = $0008           ; SD queue full
 
 ; open flags
 O_RDONLY=$0001
@@ -2759,6 +2760,30 @@ cs_d2:  txa
 ; sd_request: K_LBA (u32) / K_DST (u16 bank 0) / K_OP (0 rd, 1 wr).
 ; Enqueues, starts if idle, then blocks the caller on WCHAN_SD.
 sd_request:
+        lda K_SDQ_TAIL
+        inc a
+        and #$07
+        cmp K_SDQ_HEAD
+        bne sr_notfull
+        ; queue full: block until sd_complete pops an entry (ledger D38)
+        lda #sr_retry
+        sta K_TMP3
+        ldx K_CUR
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        lda #WCHAN_SDQ
+        sta a:PCB_POOL+P_WCHAN,x
+        stz a:PCB_POOL+P_WCHAN+1,x
+        rep #$30
+        jmp k_block_at
+sr_retry:
+        tsc
+        sec
+        sbc #11
+        tcs                     ; COP frame back on stack top
+        jmp sd_request
+sr_notfull:
         jsr cur_slot
         sta K_TMP               ; owner slot (cur_slot clobbers X: compute before tax)
         lda K_SDQ_TAIL
@@ -2929,6 +2954,23 @@ sd_complete:
         sta K_SLOT
         jsr slot_off
         jsr wake_slot
+        ; a popped entry frees a slot: wake any task blocked on a full queue
+        lda #0
+        sta K_SLOT
+sc_w:   jsr slot_off
+        sep #$20
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_WAIT
+        rep #$30
+        bne sc_wn
+        lda a:PCB_POOL+P_WCHAN,x
+        cmp #WCHAN_SDQ
+        bne sc_wn
+        jsr wake_slot
+sc_wn:  inc K_SLOT
+        lda K_SLOT
+        cmp #32
+        bne sc_w
         lda K_SDQ_HEAD
         cmp K_SDQ_TAIL
         beq sc_idle

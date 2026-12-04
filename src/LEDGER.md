@@ -656,3 +656,15 @@ checked against the datasheets in `docs/` (§26b).
   ~2-4k instructions, which exceeds the 500 us (1843-cycle) MAXMASKED budget
   on its own; t01maxmask therefore stays red until SD I/O leaves masked
   sections (async queue) — see t01maxmask.
+
+## D38 — SDQ queue-full guard; MAXMASKED counts task-context time only (2026-12-04)
+
+- sd_request now rejects a full queue ((tail+1)&7 == head) by blocking on
+  WCHAN_SDQ with a retry resume; sd_complete wakes WCHAN_SDQ waiters after
+  each pop. Previously tail could wrap past head with 8 queued requests.
+- Emulator: MAXMASKED instrumentation now excludes hardware-IRQ (ISR) frames
+  via an irqStack (COP/BRK frames still count as task context). Approved with
+  the async-SD direction; the K_INCOP unmask-during-sync-xfer experiment was
+  reverted as destabilizing (boot crashed into the banner string), so the
+  sync xfer still runs masked in task context and t01maxmask stays red
+  (~104 ms) until SD I/O leaves task-context masked sections for real.
