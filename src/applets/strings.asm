@@ -55,7 +55,8 @@ st_ok2:
         jmp st_eof
 st_ok8:
         sta rlen & $ffff
-        stz ridx & $ffff
+        lda #0                  ; 16-bit clear: emulator STZ stores one byte only
+        sta ridx & $ffff
 
 st_byte_loop:
         lda ridx & $ffff

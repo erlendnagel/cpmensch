@@ -3662,9 +3662,9 @@ fs_read:
         pla
         sta K_L1                ; cur off
         lda a:INOBUF+4
-        sta K_L0                ; size (16-bit load/store, ledger D13)
+        sta K_L9                ; size in K_L9: K_L0 is clobbered by cache_get/copy24
         lda K_L1
-        cmp K_L0
+        cmp K_L9
         bcc brfix0_20
         jmp fr_eof
 brfix0_20:
@@ -3682,7 +3682,7 @@ fr_l:   lda K_L2
         jmp fr_done
 brfix0_21:
         lda K_L1
-        cmp K_L0
+        cmp K_L9
         bcc brfix0_22
         jmp fr_done
 brfix0_22:
@@ -3713,12 +3713,12 @@ brfix0_22:
         bcc fr_n1
         lda K_P7
 fr_n1:  sta K_P7                ; n
-        lda K_L0
+        lda K_L9
         sec
         sbc K_L1
         cmp K_P7
         bcs fr_n2
-        lda K_L0
+        lda K_L9
         sec
         sbc K_L1
         sta K_P7
@@ -3790,8 +3790,6 @@ fs_write:
         jsr fs_inode_read
         pla
         sta K_L1                ; cur
-        lda a:INOBUF+4
-        sta K_L0                ; size (16-bit, ledger D13)
         lda K_P5
         sta K_L2                ; remaining
         lda K_P5
@@ -4012,25 +4010,32 @@ fw_n1:  sta K_P7
         adc K_L3
         sta K_L3
         jmp fw_l
-fw_upd: ; update size/mtime if grew
+fw_upd: ; update size/mtime if grew (size re-read from inode; cur on stack:
+        ; K_L* die inside the write loop, D46)
         pla                     ; drop stacked ino
+        lda K_L1
+        pha                     ; cur
         lda K_P8
         sta K_P3                ; ino (K_P8 survives the loop, ledger D16c)
-        lda K_L1
-        cmp K_L0
-        bcc fw_noupd
-        beq fw_noupd
         jsr fs_inode_read
-        lda K_P8
-        sta K_P3
-        lda K_L1
+        lda a:INOBUF+4          ; size (16-bit, ledger D13)
+        sta K_P9                ; fs_inode_read clobbers K_L*, keep size in K_P9
+        lds 1                   ; A = cur
+        sec
+        sbc K_P9                ; cur - size
+        bcc fw_noupd            ; cur < size: no growth
+        beq fw_noupd            ; cur == size: no growth
+        lds 1                   ; A = cur
         sta a:INOBUF+4          ; 16-bit store covers +4/+5; a following stz +5
-        lda K_TICKS             ; would drop the size high byte (ledger D17)
+        lda K_P8                ; would drop the size high byte (ledger D17)
+        sta K_P3
+        lda K_TICKS
         sta a:INOBUF+32
         lda K_TICKS+1
         sta a:INOBUF+34
         jsr fs_inode_write
 fw_noupd:
+        pla                     ; drop cur
         lda K_L7
         sec
         sbc K_L2
@@ -4053,12 +4058,14 @@ fs_dir_find:
         sta K_P3
         jsr fs_size             ; K_P4 = size lo
         lda K_P4
-        sta K_L9                ; size
+        pha                     ; size on stack: K_L8 = dir ino here, K_L* die in fs_read
         lda #0
         sta K_P8                ; off
-fd_l:   lda K_P8
-        cmp K_L9
-        bcs fd_nf
+fd_l:   lds 1                   ; A = size
+        sec
+        sbc K_P8                ; size - off; C=0 iff size < off
+        bcc fd_nf               ; off > size: past end
+        beq fd_nf               ; off == size: at end
         ; read dirent at off
         lda K_L8
         sta K_P3
@@ -4092,6 +4099,7 @@ fd_match:
         sta K_P4
         lda a:DIRBUF+2
         sta K_P3
+        pla                     ; drop stacked size
         clc
         rts
 fd_next8:
@@ -4102,7 +4110,8 @@ fd_next:
         adc #32
         sta K_P8
         bra fd_l
-fd_nf:  sec
+fd_nf:  pla                     ; drop stacked size
+        sec
         rts
 
 ; fs_lookup_path: PATHBUF (bank 0, null-term) -> K_P3 = ino, K_P4 = type, C=1

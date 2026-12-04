@@ -59,7 +59,8 @@ crc_rd_ok:
         jmp crc_done
 crc_rd_nz:
         sta rlen & $ffff
-        stz ridx & $ffff
+        lda #0                  ; 16-bit clear: emulator STZ stores one byte only
+        sta ridx & $ffff
 
 crc_byte_loop:
         lda ridx & $ffff
