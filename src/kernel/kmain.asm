@@ -584,9 +584,9 @@ k_block_at:
         sta a:PCB_POOL+P_RESUME,x   ; per-task resume label (ledger D29)
         lda a:PCB_POOL+P_SP,x
         sta K_TMP
-        ldy #9
+        ldy #8                  ; frame: DBR 0, X 1-2, Y 3-4, A 5-6, P 7, PC 8-9, PBR 10
         lda #cop_resume
-        sta (K_TMP),y           ; frame PC lo (stub: DBR=0, D=KDP, jmp K_TMP3)
+        sta (K_TMP),y           ; frame PC lo
         iny
         lda #cop_resume>>8
         sta (K_TMP),y           ; frame PC hi
@@ -1161,8 +1161,8 @@ child_free:
         sta a:KDP+K_BM_SLOT,x
         lda #S_NEW
         sep #$20
-        sta a:PCB_POOL+P_STATE,x
-        rep #$30
+        sta a:PCB_POOL+P_STATE,x   ; NB: X here is the bitmap byte index, not the
+        rep #$30                   ; child offset — known issue, ledger D29
         rts
 
 k_sleep:                        ; sig 8: A = ticks (0 = yield)
