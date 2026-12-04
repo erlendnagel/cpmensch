@@ -847,3 +847,24 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Emulator: implemented cmp (dp,s) = $C3 and sbc (dp,s) = $E3 (previously
   unimplemented; $C3 crashed with "unimplemented opcode"). Unit-checked in
   8- and 16-bit modes. Kernel can now use cmp n,s / sbc n,s directly.
+
+## D49 — o65asm renamed to asm618, ships in image, emulator-verified (2026-12-04)
+- Renamed src/applets/o65asm.asm -> src/applets/asm618.asm (messages too);
+  removed from SKIP_WIP in tools/host/build.sh so it builds and ships as
+  /bin/asm618.x65; doc/asm618.MD added and packed into the image.
+- Three real bugs fixed (all would misbehave on hardware too):
+  1. emit_o65 wrote o65 mode word $1A00 (obj bit set) — loader rejects
+     obj; now $8A00 (CPU65816|simple|bsszero), matching mko65.py.
+  2. add_symbol as_copy/as_pad: `txa` between load and store clobbered A,
+     so sym_names got the index, not the name chars. Fixed by saving the
+     data byte across the address computation (pha/pla).
+  3. lookup_symbol ls_cmp: `beq` came after `plx`, and PLX sets Z from the
+     pulled X — the branch tested X==0, not the cmp. beq moved before plx.
+- Emulator-verified (byte-exact o65 on console via `asm618 < /bin/tN.src.x65`):
+  NOP/RTS, LDA #imm16 / STA abs / INC abs / .BYTE / RTS, labels, and
+  BNE label both backward (D0 FD) and forward (D0 00). rebuild.sh 13/13.
+- Known gaps (D46 backlog, unchanged): labels must be alone on their line;
+  .BYTE emits only the first value of a comma list; mnemonics are
+  uppercase-only; 16-bit M/X assumed (D47); external stdout `>` redirect
+  and pipe-from-external-producer do not wire yet, so the test feeds stdin
+  via `<` and reads the image on the console.
