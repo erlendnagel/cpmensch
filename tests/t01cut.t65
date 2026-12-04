@@ -1,0 +1,107 @@
+; t01cut.t65 - Phase 1 acceptance helper for canvas 26c t01cut.js: creates
+; /cut.txt, writes NBLK 512 B blocks (block i: u32 LE marker i + fill), prints
+; "T01CUT READY", then rewrites the whole file forever (seek 0, rewrite), so a
+; power cut at any point lands mid-write. The driver snapshots the SD image
+; at 100 random step offsets and fscks each (clean or fsck-repair clean).
+; Entry ABI (canvas 19): A=0, X=argv table DP off, Y=argc, fd 0/1/2 = con.
+        .setcpu "65816"
+        .p816
+        .smart  on
+
+PROC_EXIT = 4
+IO_OPEN   = 60
+IO_CLOSE  = 62
+IO_WRITE  = 66
+IO_SEEK   = 68
+O_WRONLY  = $0002
+O_CREAT   = $0100
+O_TRUNC   = $0200
+NBLK      = 64
+
+PATH_DP   = $20        ; "/cut.txt\0" (9 B)
+PTR       = $22
+
+        .segment "CODE"
+start:
+        rep #$30
+        tdc
+        sta dpbase & $ffff
+        lda #(path_s & $ffff)
+        sta PTR
+        ldx #0
+        ldy #0
+c_cp:   lda (PTR),y
+        sta PATH_DP,x
+        inx
+        iny
+        cpx #9
+        bne c_cp
+        lda dpbase & $ffff
+        clc
+        adc #PATH_DP
+        sta pathabs & $ffff
+        ; first pass: create + write
+        jsr cut_open
+        jsr cut_pass
+        lda fd & $ffff
+        cop #IO_CLOSE
+        ldx #(msg_ready & $ffff)
+        ldy #msg_ready_len
+        jsr prstr
+        ; rewrite forever: truncate + rewrite, power cut lands mid-write
+c_loop: jsr cut_open
+        jsr cut_pass
+        lda fd & $ffff
+        cop #IO_CLOSE
+        bra c_loop
+
+cut_open:
+        lda #O_WRONLY|O_CREAT|O_TRUNC
+        ldx pathabs & $ffff
+        cop #IO_OPEN
+        bcs c_fail
+        sta fd & $ffff
+        rts
+c_fail: lda #1
+        cop #PROC_EXIT
+
+; cut_pass: write NBLK blocks; block i = u32 LE i at +0, fill 0xA5
+cut_pass:
+        stz blk & $ffff
+cp_l:   lda blk & $ffff
+        cmp #NBLK
+        bcs cp_done
+        ; fill wbuf: [i u32][0xA5 ...]
+        lda blk & $ffff
+        sta wbuf & $ffff
+        stz wbuf+1 & $ffff
+        stz wbuf+2 & $ffff
+        stz wbuf+3 & $ffff
+        lda #$A5
+        ldx #4
+cp_f:   sta wbuf & $ffff,x
+        inx
+        cpx #512
+        bne cp_f
+        lda fd & $ffff
+        ldx #(wbuf & $ffff)
+        ldy #512
+        cop #IO_WRITE
+        bcs c_fail
+        inc blk & $ffff
+        bra cp_l
+cp_done: rts
+
+prstr:  lda #1                  ; X = DBR-off string, Y = len
+        cop #IO_WRITE
+        rts
+
+        .segment "DATA"
+dpbase:  .word 0
+pathabs: .word 0
+fd:      .word 0
+blk:     .word 0
+msg_ready: .byte "T01CUT READY",13,10
+msg_ready_len = *-msg_ready
+path_s:  .byte "/cut.txt",0
+wbuf:    .res 512
