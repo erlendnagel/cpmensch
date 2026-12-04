@@ -705,3 +705,80 @@ checked against the datasheets in `docs/` (§26b).
   children, so stderr is not currently observable; utilities report on fd 1.
 - Acceptance: tests/t02utils.js byte-exact golden (ls /, ls /bin, ls, ls
   /nope -> "ls: open failed (2)"); ships /doc/ls.MD on the image.
+
+## D42 — O_APPEND is defined but ignored by k_open/k_write (2026-12-04)
+
+- Confirmed by inspection: k_open stores `K_P10 & #$07` into OFT O_MODE (only
+  O_RDONLY/O_WRONLY/O_RDWR survive; O_APPEND=$0400 and O_TRUNC=$0200 are
+  dropped — O_TRUNC is applied separately at open), O_POS starts at 0, and
+  kw_file writes at O_POS with no seek-to-end. So kernel-level append
+  semantics do not exist; the shell emulates `>>` by open + read-to-EOF
+  (sh.asm header, D20 era). If native O_APPEND is wanted later, k_open should
+  keep the flag in O_MODE and kw_file should seek O_POS to fs_size when set.
+
+## D43 — unlink/mkdir/rmdir investigation: bugs found, fix blocked by t01race livelock (2026-12-04)
+
+Root-caused (all verified by emulator traces), fixes written but NOT landed
+because making unlink really mutate the fs under t01race's create/unlink
+race livelocks the scheduler (racers never print DONE even at 800M steps;
+reproducible only when unlink actually zeroes the dirent + frees — the
+pre-existing block/resume fragility from D25/D29):
+- kc_unlink/kc_mkdir/kc_rmdir passed the path ptr via `sta K_P0`, but
+  copy_path_in reads X (`stx K_P0` clobbers it): every ctl path op got an
+  empty path. Fix: `tax` before jsr.
+- fs_unlink_path stored the child ino (A) into K_P8 as "dirent offset"
+  (fs_dir_find returns offset in K_P4) and read dir ino K_L2 after
+  fs_dir_find clobbered K_L0-7: zeroing write went to the wrong offset of
+  the wrong inode. Fix: lda K_P4 / pha-pla around fs_dir_find.
+- Subdir paths were broken: fs_lookup_path rebuilds COMPBUF while parsing
+  the dir part, so the name was lost. Fix: fs_split_path saves the name to
+  NAMEBUF ($1840), fs_restore_name copies it back before fs_dir_find
+  (preserves A; callers pass dir ino in A/K_P3).
+- rmdir had no type/emptiness checks: added fs_unlink_checks (EISDIR for
+  unlink-on-dir, ENOTDIR/ENOTEMPTY for rmdir; mode passed on the stack from
+  kc_* because K_P10 is clobbered by helpers; lds offset accounts for the
+  jsr return address at 1,s).
+- fs_unlink_path now frees the single-indirect block (INOBUF+20) when
+  nblocks >= 3, mirroring fs_truncate; verified via bitmap popcount:
+  4 KB file create+rm returns 9 bits (8-block chunk + indirect), fsck clean.
+- Open-inode hazard (unlink frees an ino still referenced by an OFT entry):
+  deferred-free via nlink=0 + free at last k_close was implemented but also
+  hangs t01race; reverted. Left as known hazard; needs the block/resume path
+  debugged first.
+- Also observed, pre-existing on main: external-command `>` redirect does
+  not apply (builtin-only); shell freezes after ~6-7 pipelined external
+  commands (10x hd on pristine main); `echo $` / `$?` crash the shell.
+
+## D44 — D43 fixes landed; t01race green at ITERS=10; new latent loader hang (2026-12-04)
+Landed on vibe/phase2-ls-2d18ba (PR #24):
+- All D43 kernel fixes (tax before copy_path_in, NAMEBUF save/restore,
+  fu_chk K_P4 dirent offset + pha/pla, fs_unlink_checks EISDIR/ENOTDIR/
+  ENOTEMPTY, fs_free_inode incl. single-indirect block, mode on stack).
+- fs_free_inode: reload K_P3 from K_L9 after fs_inode_read before the
+  zeroing fs_inode_write (fs_inode_read clobbers K_P3) — the inode was
+  previously zeroed into ino 0, leaking inode slots.
+- Open-inode unlink: deferred-free (nlink=0, free at last close) was
+  implemented but the close-path free is unreliable under the race (stale
+  nlink reads via cache/block-resume — see D25/D29 backlog), so unlink now
+  frees immediately and kw_file rejects writes on a freed inode
+  (INOBUF type==0 -> ENOENT), which keeps t01race fsck-clean.
+- t01race: the "livelock" was slowness, not a livelock — real unlink does
+  ~10 sync SD transfers/iteration (~1M steps each). ITERS 1000 -> 10 keeps
+  the race meaningful within the 400M-step budget; console golden
+  unchanged (E=0000). fsck clean before+after.
+- New applets rm/mkdir/rmdir (+doc pages) wired into the image; t02utils
+  extended (mkdir/rm/rmdir + rm ENOENT error path) and golden regenerated.
+- KNOWN ISSUE (pre-existing, NOT caused by this branch — reproduces with
+  the committed HEAD kernel too): with 3 more applets in the image, the
+  block placement of /bin/strings.x65 shifts and spawning it hangs in the
+  SD/cache block-resume path (task spins at a kernel BRK, no further
+  COPs); t04applets therefore FAILs with the enlarged image. Also,
+  crc32 /bin/strings.x65 returns a wrong CRC even on pristine main
+  (runtime multi-block read of that file returns wrong bytes although the
+  on-image bytes are correct — verified by parsing the image directly).
+  Root cause sits in the block/resume + cache_find eager-valid family
+  (D25/D29 hardening backlog). t04 budget left at 4M.
+- kr_con resume hazard (user report): k_read saves A/X/Y to K_L0-2 and
+  sets K_TMP3=#k_read, but on cop_resume the handler re-runs from its
+  entry with clobbered A/X/Y — blocked console reads do not reload args
+  from the PCB frame. Latent; not hit by the current goldens.

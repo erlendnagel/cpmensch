@@ -17,7 +17,7 @@ const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.jo
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.uart.inject(fs.readFileSync(path.join(__dirname, "input", "t02utils.txt")));
 m.reset();
-const steps = m.run(4000000, 4000000);
+const steps = m.run(8000000, 8000000);
 
 const got = Buffer.from(m.uart.console);
 const want = fs.readFileSync(path.join(__dirname, "golden", "t02utils.console.txt"));

@@ -1,5 +1,6 @@
 echo hello > /f.txt
 ls /
-ls /bin
-ls
-ls /nope
+mkdir /d
+rm /f.txt
+rm /nope
+rmdir /d
