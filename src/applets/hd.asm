@@ -108,7 +108,8 @@ rl_loop:
         cmp #0
         beq rl_full
         sta rlen & $ffff
-        stz ridx & $ffff
+        lda #0                  ; 16-bit clear: emulator STZ stores one byte only
+        sta ridx & $ffff
 
 rl_take_byte:
         sep #$20

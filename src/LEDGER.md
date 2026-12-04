@@ -815,3 +815,35 @@ Landed on vibe/phase2-ls-2d18ba (PR #24):
   (C711EDC8 vs actual 5B63F229) — multi-block fs_read/cache path returns
   wrong bytes; this also explains spawned large applets landing on `halt`.
   Next dig: per-block fs_read/cache_get trace on that file.
+
+## D47 — o65asm improvement note: track M/X widths across REP/SEP (2026-12-04)
+When extending o65asm.asm, remember that REP/SEP change the M ($20) and X
+($10) accumulator/index widths; the assembler must track current M/X state
+per instruction so immediate/addressing-mode operand widths are emitted
+correctly (e.g. LDA #$1234 is 2-byte imm in 16-bit M, error/1-byte in 8-bit).
+Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
+
+## D48 — multi-block read hang root-caused and fixed; emulator gains cmp/sbc (dp,s) (2026-12-04)
+- Kernel side: fs_read kept the file size in K_L0, which cache_get/copy24
+  clobber inside the read loop, so the EOF clamp compared against garbage.
+  Size moved to K_L9 (preserved by cache_get/copy24/fs_get_ptr). fs_write
+  no longer keeps size in a K_L cell either: fw_upd re-reads the inode and
+  compares the stacked cur against INOBUF+4 (size saved in K_P9).
+  fs_dir_find keeps the dir size on the stack (pha / lds 1) because K_L8
+  holds the dir ino there. An inverted loop-exit branch in fd_l
+  (bcs instead of bcc/beq after computing size-off) made every lookup
+  return not-found and hung the shell's first open; fixed.
+- Applet side (the actual multi-block corruption): crc32/strings/hd reset
+  their read index with `stz ridx` after a 512-byte block. The emulator
+  implements STZ as a 1-byte store (hardware clears 2 bytes in 16-bit M),
+  so ridx stayed $0200 and the next block's byte loop was skipped — crc32
+  of a 2-block file returned the crc of its first 512 bytes, strings on a
+  3-block file never terminated. Fixed with explicit 16-bit clears
+  (lda #0 / sta ridx) in crc32.asm, strings.asm, hd.asm.
+- Verified: crc32 /bin/ls.x65 = F94C0CD7, /bin/strings.x65 = 4AA72DE4,
+  /bin/sh.x65 (16 blocks) = C1F82AE0, all matching host zlib crc32 of the
+  on-image bytes. rebuild.sh 13/13 green; t04 golden regenerated (single
+  space position in the racy echo/output interleave shifted).
+- Emulator: implemented cmp (dp,s) = $C3 and sbc (dp,s) = $E3 (previously
+  unimplemented; $C3 crashed with "unimplemented opcode"). Unit-checked in
+  8- and 16-bit modes. Kernel can now use cmp n,s / sbc n,s directly.
