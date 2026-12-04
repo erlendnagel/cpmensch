@@ -126,6 +126,7 @@ WCHAN_CON   = $0004
 WCHAN_PIPE_RD = $4000           ; | pipe id
 WCHAN_PIPE_WR = $6000           ; | pipe id
 WCHAN_RENDZ   = $8000           ; | tag
+WCHAN_SDQ     = $0008           ; SD queue full
 
 ; open flags
 O_RDONLY=$0001
@@ -465,8 +466,8 @@ spawn_idle:
         inc K_NEXT_PID
         lda #QUANTUM_TICKS
         sta a:PCB_POOL+P_QUAN,x
-        jsr rq_link_tail
-        rts
+        rts                       ; idle (slot 0) is never in the READY queue:
+                                  ; rq_pick's empty-queue fallback dispatches it (ledger D33)
 
 ; ================= context switch =================
 save_ctx:                       ; A/X/Y/DBR pushed on the task stack, D = task DP, DBR = 0
@@ -518,6 +519,8 @@ rq_rotate:                      ; CUR -> READY at tail, then pick head
         lda #S_READY
         sta a:PCB_POOL+P_STATE,x
         rep #$30
+        cpx #0
+        beq rq_pick               ; never enqueue idle: empty queue means slot 0 (ledger D33)
         jsr rq_link_tail
         ; fall through
 rq_pick:                        ; queue head -> RUN; empty queue -> idle slot 0
@@ -958,9 +961,13 @@ find_by_pid:
         lda #0
         sta K_SLOT
 fbp_l:  jsr slot_off
+        lda a:PCB_POOL+P_STATE,x
+        and #$00FF              ; byte cell: 16-bit load spans P_PID lo (ledger D32)
+        beq fbp_skip            ; S_NEW = unused slot: stale PID must not match
         lda a:PCB_POOL+P_PID,x
         cmp K_P1
         beq fbp_found
+fbp_skip:
         inc K_SLOT
         lda K_SLOT
         cmp #32
@@ -1469,9 +1476,21 @@ blk2addr:
 ; copy24: K_P0 = count (0 = 65536), K_P1 = src bank, K_P2 = src off,
 ;          K_P3 = dst bank, K_P4 = dst off. Clobbers A/X/Y, K_TMP/K_TMP2.
 copy24:
-        rep #$30                ; 16-bit A/X; X = byte counter (0 = 65536, do-while)
+        rep #$30                ; 16-bit A/X/Y
+        lda K_P1
+        ora K_P3
+        bne c24_slow            ; cross-bank: byte loop (MVN banks are immediates)
         lda K_P0
-        tax
+        dec a                   ; count-1; 0 -> $FFFF = 65536 bytes
+        ldx K_P2                ; src off
+        ldy K_P4                ; dst off
+        phb                     ; MVN sets DBR = dst bank
+        mvn $00,$00             ; bank-0 -> bank-0 block move, one instruction (ledger D37)
+        plb
+        rts
+c24_slow:
+        lda K_P0
+        tax                     ; X = byte counter (0 = 65536, do-while)
         sep #$20                ; 8-bit A: exact byte copy, explicit pointer bytes (ledger D11)
         lda K_P2
         sta K_PTR
@@ -1500,7 +1519,7 @@ c24_a:  inc K_PTR2
         inc K_PTR2+2
 c24_b:  dex
         bne c24_l
-c24_d:  rep #$30
+        rep #$30
         rts
 
 ; ================= PROC_RFORK (sig 10) =================
@@ -2706,6 +2725,7 @@ sd_start:
         asl a                   ; *8
         tax                     ; X = entry offset in SDQ
         lda a:SDQ+4,x
+        and #$00FF              ; op byte only: 16-bit load spans the owner byte (ledger D30)
         beq ss_read
         lda #CMD_DISK_WRITE
         bra ss_cmd
@@ -2741,20 +2761,50 @@ cs_d2:  txa
 ; Enqueues, starts if idle, then blocks the caller on WCHAN_SD.
 sd_request:
         lda K_SDQ_TAIL
+        inc a
+        and #$07
+        cmp K_SDQ_HEAD
+        bne sr_notfull
+        ; queue full: block until sd_complete pops an entry (ledger D38)
+        lda #sr_retry
+        sta K_TMP3
+        ldx K_CUR
+        sep #$20
+        lda #S_WAIT
+        sta a:PCB_POOL+P_STATE,x
+        lda #WCHAN_SDQ
+        sta a:PCB_POOL+P_WCHAN,x
+        stz a:PCB_POOL+P_WCHAN+1,x
+        rep #$30
+        jmp k_block_at
+sr_retry:
+        tsc
+        sec
+        sbc #11
+        tcs                     ; COP frame back on stack top
+        jmp sd_request
+sr_notfull:
+        jsr cur_slot
+        sta K_TMP               ; owner slot (cur_slot clobbers X: compute before tax)
+        lda K_SDQ_TAIL
         asl a
         asl a
         asl a
-        tax
-        lda K_LBA
+        tax                     ; X = entry offset in SDQ
+        sep #$20                ; byte-wide field stores: 16-bit stores overlap the
+        lda K_LBA               ; 8 B entry fields (+0..+5) (ledger D30)
         sta a:SDQ,x
-        lda K_LBA+2
+        lda K_LBA+1
         sta a:SDQ+1,x
         lda K_DST
         sta a:SDQ+2,x
+        lda K_DST+1
+        sta a:SDQ+3,x
         lda K_OP
         sta a:SDQ+4,x
-        jsr cur_slot
+        lda K_TMP
         sta a:SDQ+5,x
+        rep #$30
         lda K_SDQ_TAIL
         inc a
         and #$07
@@ -2891,6 +2941,7 @@ sd_complete:
         asl a
         tax
         lda a:SDQ+5,x
+        and #$00FF              ; owner byte only: 16-bit load spans stale +6 (ledger D30)
         pha                     ; owner slot
         ; advance head
         lda K_SDQ_HEAD
@@ -2903,6 +2954,23 @@ sd_complete:
         sta K_SLOT
         jsr slot_off
         jsr wake_slot
+        ; a popped entry frees a slot: wake any task blocked on a full queue
+        lda #0
+        sta K_SLOT
+sc_w:   jsr slot_off
+        sep #$20
+        lda a:PCB_POOL+P_STATE,x
+        cmp #S_WAIT
+        rep #$30
+        bne sc_wn
+        lda a:PCB_POOL+P_WCHAN,x
+        cmp #WCHAN_SDQ
+        bne sc_wn
+        jsr wake_slot
+sc_wn:  inc K_SLOT
+        lda K_SLOT
+        cmp #32
+        bne sc_w
         lda K_SDQ_HEAD
         cmp K_SDQ_TAIL
         beq sc_idle
@@ -3159,10 +3227,11 @@ fs_mount:
         lda a:SBUF+4
         cmp #3
         bne fm_fail
-        rep #$30
-        ; copy fields to KDP cells
+        ; copy fields to KDP cells, byte-wide: in 16-bit mode each +1 store
+        ; spans two bytes and the last one clobbers K_CACHE_LRU lo (ledger D36)
         ; superblock fields are u32 LE (mksd): low u16 hi byte is at +1, not +2
         ; (reading +2 took the high word of the u32 -- icount=1024 loaded as 0)
+        sep #$20
         lda a:SBUF+8
         sta K_SB_BLOCKS
         lda a:SBUF+9
@@ -3187,6 +3256,7 @@ fs_mount:
         sta K_SB_DSTART
         lda a:SBUF+29
         sta K_SB_DSTART+1
+        rep #$30
         lda #1
         sta K_FS_ROOT
         sta K_FS_MOUNTED
@@ -3803,6 +3873,12 @@ fw_bm:  lda K_L5
         jsr fs_inode_write
         jmp fw_re
 fw_ind:
+        ; save this fb's data chunk ptr (K_L5 = datbase+8 here): the ind-block
+        ; allocation below overwrites K_L5 (ledger D35)
+        lda K_L5
+        sec
+        sbc #7
+        sta K_L6                ; datbase+1
         ; single indirect
         lda a:INOBUF+20
         ora a:INOBUF+22
@@ -3824,14 +3900,14 @@ fw_ib:  lda K_L5
         pla
         lda K_L5
         sec
-        sbc #8
-        clc
-        adc #1
-        sta a:INOBUF+20
-        stz a:INOBUF+22
-        ; zero the indirect block
+        sbc #8                  ; ind chunk base
         sta K_LBA
         stz K_LBA+2
+        clc
+        adc #1
+        sta a:INOBUF+20         ; stored ptr = indbase+1
+        stz a:INOBUF+22
+        ; zero the indirect block (indbase, not indbase+1 -- ledger D35)
         jsr cache_get
         lda #512
         sta K_P0
@@ -3867,16 +3943,14 @@ fw_ind2:
         clc
         adc K_CADDR
         sta K_TMP
-        lda K_L5
-        sec
-        sbc #8
-        clc
-        adc #1
+        rep #$30
+        lda K_L6                ; data chunk ptr (datbase+1), not the ind block (ledger D35)
         ldy #0
-        sta (K_TMP),y
+        sta (K_TMP),y           ; 16-bit store covers +0,+1
+        iny
         iny
         lda #0
-        sta (K_TMP),y
+        sta (K_TMP),y           ; zero the upper word; iny once would hit the hi byte
         lda K_CADDR
         sta K_DST
         jsr sd_write_block
@@ -5544,12 +5618,10 @@ ks_badf:lda #EBADF
 ksk_file:
         ldx K_L3
         lda K_L1
-        sta a:OFT_POOL+O_POS,x
+        sta a:OFT_POOL+O_POS,x      ; 16-bit store covers +0,+1 (ledger D31)
         lda K_L2
-        sta a:OFT_POOL+O_POS+2,x
-        stz a:OFT_POOL+O_POS+1,x
-        stz a:OFT_POOL+O_POS+3,x
-        clc
+        sta a:OFT_POOL+O_POS+2,x    ; 16-bit store covers +2,+3; stz here would
+        clc                         ; clear two bytes and destroy the stored word
         rts
 
 ; k_ctl (70): A = fd, Y = cmd. 1 GETDEV 2 REWINDDIR 3 READDIR 4 UNLINK 5 MKDIR 6 RMDIR
@@ -5593,11 +5665,9 @@ kc_getdev:
         rts
 kc_rewind:
         ldx K_L3
-        stz a:OFT_POOL+O_POS,x
-        stz a:OFT_POOL+O_POS+1,x
-        stz a:OFT_POOL+O_POS+2,x
-        stz a:OFT_POOL+O_POS+3,x
-        clc
+        stz a:OFT_POOL+O_POS,x      ; 16-bit stz clears +0,+1 (ledger D31)
+        stz a:OFT_POOL+O_POS+2,x    ; ... and +2,+3; four 8-bit-style stz would
+        clc                         ; also clear O_INO lo at O_POS+4
         rts
 kc_readdir:
         ; copy next dirent (32 B) at pos into caller DP $08; A = ino or 0
@@ -5967,9 +6037,11 @@ task1:  ldx #1
         bra demo
 task2:  ldx #2
 demo:   jsr log_slot
-        lda CNT,x
-        inc a
+        sep #$20                ; 8-bit: one-byte counter per slot, no overlap
+        lda CNT,x               ; (16-bit lda/sta made adjacent slots' counters
+        inc a                   ;  share a byte -- ledger D37)
         sta CNT,x
+        rep #$30
         cop #$06                ; PROC_YIELD
         bra demo
 

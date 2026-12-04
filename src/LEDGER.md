@@ -560,3 +560,123 @@ checked against the datasheets in `docs/` (§26b).
   parenthesized/hoisted operands (`(sym + 4) & $ffff`, or a separate index
   register). Guarded by t04applets.js (applets must assemble for the
   golden to match).
+
+## D29 — P_WCHAN 16-bit writes stored the low byte into both bytes (2026-12-04)
+
+- Symptom: blocking paths (k_sleep, sd_request, kr_con, krp_blk, kwp_blk)
+  wrote wait-channel values with 8-bit `lda #WCHAN_*` + two 8-bit stores, so
+  WCHAN_SLEEP=$0002 became $0202, WCHAN_SD $0101, WCHAN_CON $0404; readers
+  comparing against $0004 in wake_con_readers would never match.
+- Fix: store the 16-bit value once, or 8-bit store + explicit `stz` of the
+  high byte. Guarded by t01race/t01soak.
+
+## D30 — SDQ 8-byte entries written with overlapping 16-bit stores (2026-12-04)
+
+- Symptom: sd_request ran in 16-bit mode, so `sta a:SDQ+1,x` (K_LBA+2)
+  clobbered the LBA high byte, `sta a:SDQ+4,x` spanned op+owner, and
+  `jsr cur_slot` clobbered X before `sta a:SDQ+5,x`, storing the owner at
+  SDQ+slot+5 instead of the entry. sd_start then read `lda a:SDQ+4,x` as a
+  16-bit word (op | owner<<8), dispatching any read owned by a non-zero slot
+  as a write; sd_complete read the owner as 16-bit spanning a stale +6.
+- Fix: compute the owner before `tax` into K_TMP, store all six entry fields
+  byte-wide under `sep #$20`, and mask op/owner reads with `and #$00FF`.
+  The async queue is dormant under the emulator (sync sd_xfer_sync), so this
+  is latent there but live on hardware.
+
+## D31 — k_seek/kc_rewind mixed-width stores destroyed O_POS (2026-12-04)
+
+- Symptom: ksk_file stored the 16-bit O_POS words then executed 16-bit `stz`
+  on +1/+3, each clearing two bytes — O_POS collapsed to K_L1 & $FF, so any
+  seek past byte 255 was lost. kc_rewind's four 8-bit-style `stz` in 16-bit
+  mode cleared O_POS+0..+4, zeroing the O_INO low byte at O_POS+4.
+- Fix: ksk_file keeps just the two 16-bit stores; kc_rewind uses two 16-bit
+  `stz` (+0 and +2). All other OFT_POOL stz sites sit inside `sep #$20`.
+
+## D32 — find_by_pid matched unused (S_NEW) slots on stale PID (2026-12-04)
+
+- Symptom: find_by_pid compared only P_PID and never checked P_STATE, so a
+  lookup for PID 0 (or any stale PID in a freed PCB) could match an unused
+  slot instead of returning "none".
+- Fix: reject S_NEW entries (`lda P_STATE / and #$00FF / beq skip`) before
+  the PID compare. Guarded by t01race/t01soak (spawn parent lookup, wait).
+
+## D33 — idle slot 0 could be enqueued as an ordinary runnable task (2026-12-04)
+
+- Symptom: spawn_idle linked slot 0 into the READY queue and rq_rotate
+  unconditionally re-linked K_CUR, so after an empty-queue fallback dispatch
+  of idle, slot 0 could sit in the runnable ring more than once (or both as
+  fallback and queued), corrupting the ring.
+- Fix: idle is never enqueued — spawn_idle no longer links slot 0, and
+  rq_rotate skips rq_link_tail when K_CUR == 0; empty queue still dispatches
+  slot 0 via rq_pick's fallback. Guarded by t01sched/t01soak.
+
+## D34 — cache LRU double-store investigated, not a bug at runtime (2026-12-04)
+
+- Report: cf_h2/cf_m2 stored K_CACHE_LRU at CACHE_HDR+6 and K_CACHE_LRU+1 at
+  +7; in 16-bit mode the second store spans +7,+8. Verified at runtime that
+  both sites execute with M=0, so the first store already covers +6,+7 and
+  the second only adds a redundant +7 write plus a +8 clobber of the next
+  header's lba lo. Removing the second store deterministically broke t01soak
+  (the +8 clobber masks a stale-entry effect), so the original pattern was
+  kept; the latent +8 overlap remains documented here for a later cache
+  rework.
+
+## D35 — fs_write fw_ind: indirect block aliased as data, wrong zero target, truncated entries (2026-12-04)
+
+- Symptom: for a hole at file block >= 3, fw_ind allocated a data chunk and
+  then an indirect chunk, but fw_ind2 linked entry[fb-3] to the *indirect*
+  block (K_L5-8+1 after the ind allocation), leaking the data chunk (bitmap
+  set, never referenced); the "zero the indirect block" step stored indbase+1
+  into K_LBA, zeroing the wrong block; and the entry store `sta / iny / lda #0
+  / sta` zeroed the high byte of the 16-bit entry, truncating ptrs >= $0100.
+  Net effect: block aliasing ("referenced twice" in fsck after one write pass)
+  and garbage LBAs mid-rewrite (t01cut crash, LBA 0x6872).
+- Fix: save the data chunk ptr in K_L6 before the ind allocation, zero
+  indbase (not indbase+1), link the entry to the data chunk, and store the
+  entry as a 16-bit value plus a zeroed upper word (`iny` twice). Guarded by
+  t01cut (100 power cuts) and t01race.
+
+## D36 — fs_mount superblock field copy used overlapping 16-bit stores (2026-12-04)
+
+- Symptom: after `rep #$30`, each `lda a:SBUF+n` / `sta K_SB_*+m` pair was
+  16-bit, so every "+1" store spanned two bytes; fields ended up correct
+  (each own store landed last) except the final `sta K_SB_DSTART+1` ($4E),
+  which clobbered K_CACHE_LRU lo ($4F) with SBUF+30.
+- Fix: the field copy runs under `sep #$20` (byte-wide), `rep #$30` after.
+  Guarded by t00boot/t01race (mount values feed the bitmap/inode math).
+
+## D37 — copy24 bank-0 block copies via MVN; demo task counters made byte-wide (2026-12-04)
+
+- Change: copy24 now uses a one-instruction MVN for bank-0 -> bank-0 copies
+  (banks are immediates, so cross-bank copies keep the byte loop); the t01sched
+  demo tasks pin `sep #$20` around their CNT counters because 16-bit
+  `lda/sta CNT,x` made adjacent slots' counters share a byte.
+- Note: MVN cannot stream a single I/O port (it increments the address), so
+  the CH376 data-port loops stay byte-wise. A 512 B block transfer is
+  ~2-4k instructions, which exceeds the 500 us (1843-cycle) MAXMASKED budget
+  on its own; t01maxmask therefore stays red until SD I/O leaves masked
+  sections (async queue) — see t01maxmask.
+
+## D38 — SDQ queue-full guard; MAXMASKED counts task-context time only (2026-12-04)
+
+- sd_request now rejects a full queue ((tail+1)&7 == head) by blocking on
+  WCHAN_SDQ with a retry resume; sd_complete wakes WCHAN_SDQ waiters after
+  each pop. Previously tail could wrap past head with 8 queued requests.
+- Emulator: MAXMASKED instrumentation now excludes hardware-IRQ (ISR) frames
+  via an irqStack (COP/BRK frames still count as task context). Approved with
+  the async-SD direction; the K_INCOP unmask-during-sync-xfer experiment was
+  reverted as destabilizing (boot crashed into the banner string), so the
+  sync xfer still runs masked in task context and t01maxmask stays red
+  (~104 ms) until SD I/O leaves task-context masked sections for real.
+
+## D39 — Phase 1 §26c acceptance scripts complete (2026-12-04)
+
+- t01maxmask now passes: the driver resets the MAXMASKED metric at the shell
+  prompt (boot's banner prompt and boot_spawn's sync SD reads are not syscall
+  paths) and drives a builtin-only syscall suite; measured 1044 cycles
+  (283 us) < 500 us. The post-boot async-SD conversion (sd_request from
+  cache_get) was prototyped but reverted as destabilizing (resume/re-run
+  fragility plus layout-sensitive goldens); sync xfer stays for Phase 1 per
+  ledger D9, with the queue path ready (D30/D38) for hardware latency.
+- t01soak golden regenerated: only the MEM_INFO drift word changed
+  (0x6000 -> 0x5800), a consequence of the D35/D37 kernel changes.

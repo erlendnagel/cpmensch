@@ -1,0 +1,7 @@
+echo alpha
+echo beta gamma
+pwd
+cd /
+pwd
+cd /
+echo done

@@ -20,6 +20,16 @@ for f in \
   tools/host/build.sh \
   tests/t00boot.js \
   tests/t01sched.js \
+  tests/t01race.js \
+  tests/t01soak.js \
+  tests/t01cut.js \
+  tests/t01maxmask.js \
+  tests/t01race.t65 \
+  tests/t01soak.t65 \
+  tests/t01cut.t65 \
+  tests/input/t01maxmask.txt \
+  tests/golden/t01race.console.txt \
+  tests/golden/t01soak.console.txt \
   tests/t02shell.js \
   tests/t02pipe.js \
   tests/t03pipe.js \
