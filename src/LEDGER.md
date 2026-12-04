@@ -792,3 +792,26 @@ Landed on vibe/phase2-ls-2d18ba (PR #24):
   external commands in the larger image (D43); tests keep external-command
   counts low. kr_con resume-args hazard (k_read re-runs with clobbered
   A/X/Y after cop_resume) still latent, unexercised by goldens.
+
+## D46 — o65asm.asm compiles; cache LRU header corruption fixed; gap analysis (2026-12-04)
+- o65asm.asm (native 65816 assembler, reads stdin -> o65 on stdout) failed
+  with 135 branch range errors; fixed mechanically by widening every
+  conditional branch (bXX L -> bInv LBRn / jmp L / LBRn:) and bra -> jmp.
+  Now assembles + links cleanly (8977-byte .x65). Structure is sound
+  (read_source, 2 passes, per-mnemonic match_*, symbol table, emit_o65), so
+  it is kept rather than replaced by a skeleton. Kept in SKIP_WIP until
+  functionally verified in the emulator.
+- Supported now: nop rts clc sec pha phx phy pla plx ply inc cop sep rep
+  lda and ora ldx ldy sta stz jsr bne beq bcs bcc bra, .byte, labels.
+- Key gaps: no adc/sbc/cmp/cpx/cpy/eor/bit; no inx/iny/dex/dey; no transfers
+  (tax/txa/...); no asl/lsr/rol/ror; no stx/sty; no jmp/jml; no bmi/bpl/
+  bvc/bvs/brl; no .word/.res/.ascii directives; no expressions beyond
+  hex/dec immediates; addressing modes limited (imm/abs/dp, no indirect).
+- REAL BUG confirmed: cache_find wrote the 16-bit LRU counter with two
+  overlapping 16-bit stores (CACHE_HDR+6 then +7), corrupting the next
+  cache header's LBA byte. Fixed to a single 16-bit store (hit + miss).
+- Still open: crc32 of an 18-block file (/bin/o65asm.x65) read via the
+  kernel mismatches the on-image bytes even after the LRU fix
+  (C711EDC8 vs actual 5B63F229) — multi-block fs_read/cache path returns
+  wrong bytes; this also explains spawned large applets landing on `halt`.
+  Next dig: per-block fs_read/cache_get trace on that file.
