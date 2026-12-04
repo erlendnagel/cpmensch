@@ -37,12 +37,26 @@ echo "build: build/kernel.bin ($(wc -c < build/kernel.bin) bytes)"
 # (MAIN selects the boot applet, default hello).
 MAIN="${MAIN:-sh}"
 APPLETS=""
+# WIP Phase 3 applets that do not assemble yet (committed ahead of their PR;
+# ledger D29): excluded from the image until complete, loudly, so a broken
+# WIP file can never silently ship or silently vanish.
+SKIP_WIP=" cpp grep make "
 for a in src/applets/*.asm src/shell/*.asm; do
   n="$(basename "$a" .asm)"
+  case "$SKIP_WIP" in *" $n "*) echo "build: skipping WIP applet $n (does not assemble yet)"; continue;; esac
   "$CA65" -t none -I src/include -o "build/$n.o" "$a"
   "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
   APPLETS="$APPLETS $n=build/$n.x65"
+done
+# acceptance-test applets (canvas 26c .t65 scripts): built to build/<n>.x65
+# for the tests/ drivers; never packed into the golden sd.img.
+for t in tests/*.t65; do
+  [ -e "$t" ] || continue
+  n="$(basename "$t" .t65)"
+  "$CA65" -t none -I src/include -o "build/$n.o" "$t"
+  "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
+  python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
 done
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup
 printf 'echo CP/MENSCH READY\n' > build/rc.cmd

@@ -206,16 +206,27 @@ def build(out_path, size_kb, files):
     print(f"mksd: {out_path} {blocks} blocks, {len(img)} bytes")
 
 
-def fsck(path):
-    img = open(path, "rb").read()
+def fsck_data(img, repair=False):
+    """Check an hd6fs v3 image (bytes). Returns (errs, img). With repair=True and
+    errors present, applies the recoverable-class fixes (canvas 26c t01cut:
+    'fsck clean or recoverable-in fsck-repair'): drops dirents whose child inode
+    is missing or zeroed (torn create), rebuilds the data-area bitmap from the
+    referenced set, clears the superblock dirty flag and re-syncs its copy, then
+    re-checks. Unrepairable classes (ptr out of range, block referenced twice)
+    still fail."""
+    img = bytearray(img)
     blocks = len(img) // BS
     errs = []
+    dangling = []                     # (dir_block, dirent_off) entries to drop
+    if len(img) < 2 * BS:
+        return ["image shorter than a superblock"], bytes(img), 0
     sb = img[BS:2 * BS]
     if struct.unpack("<I", sb[0:4])[0] != MAGIC:
         errs.append("bad superblock magic")
-        print("fsck: FAIL", errs); return 1
     if struct.unpack("<I", img[(blocks - 1) * BS:(blocks - 1) * BS + 4])[0] != MAGIC:
         errs.append("bad superblock copy magic")
+    if "bad superblock magic" in errs:
+        return errs, bytes(img), 0
     bstart, bblocks = struct.unpack("<II", sb[12:20])
     istart, icount = struct.unpack("<II", sb[20:28])
     dstart = struct.unpack("<I", sb[28:32])[0]
@@ -233,10 +244,16 @@ def fsck(path):
     # walk inodes
     itab = img[istart * BS:(istart + icount // 8) * BS]
     referenced = {}
-    def walk(ino, depth=0):
+    def walk(ino, depth=0, dirblk=None, diroff=0):
         if ino == 0 or ino >= icount or depth > 16:
-            errs.append(f"bad inode ref {ino}"); return
+            errs.append(f"bad inode ref {ino}")
+            if dirblk is not None: dangling.append((dirblk, diroff))
+            return
         raw = itab[ino * INODE_SZ:(ino + 1) * INODE_SZ]
+        if not any(raw) and dirblk is not None:
+            errs.append(f"dirent points at zeroed inode {ino}")
+            dangling.append((dirblk, diroff))
+            return
         typ = struct.unpack("<H", raw[0:2])[0]
         size = struct.unpack("<I", raw[4:8])[0]
         ptrs = list(struct.unpack("<III", raw[8:20])) + [struct.unpack("<I", raw[20:24])[0]]
@@ -265,7 +282,9 @@ def fsck(path):
                 ent = data[off:off + DIRENT_SZ]
                 if ent[0] == 0: continue
                 child = struct.unpack("<H", ent[2:4])[0]
-                walk(child, depth + 1)
+                fb = off // BS
+                p = ptrs[fb] if fb < 3 else struct.unpack("<I", img[(ptrs[3] - 1) * BS + 4 * (fb - 3):(ptrs[3] - 1) * BS + 4 * (fb - 3) + 4])[0] if ptrs[3] else 0
+                walk(child, depth + 1, (p - 1) if p else None, off)
     walk(ROOT_INO)
     # 4 KB allocation granularity: a set bit (chunk of 8 blocks) is valid if
     # at least one block of the chunk is referenced (canvas 10g)
@@ -273,14 +292,62 @@ def fsck(path):
         chunk0 = bit * 8
         if get_bit(chunk0) == 1 and not any(b in referenced for b in range(chunk0, min(chunk0 + 8, blocks))):
             errs.append(f"chunk at block {chunk0} bitmap set but unreferenced")
+    if repair and errs:
+        for (blk, off) in dangling:
+            if blk is not None:
+                img[blk * BS + off:blk * BS + off + DIRENT_SZ] = bytes(DIRENT_SZ)
+        # rebuild data-area bitmap bits (chunk granularity, canvas 10g) from the
+        # referenced set; bits covering metadata blocks are left untouched
+        for bit in range((dstart + 7) // 8, (blocks + 7) // 8):
+            chunk0 = bit * 8
+            byte, mask = bit // 8, 1 << (bit % 8)
+            off = bstart * BS + byte
+            if off >= len(img): continue
+            if any(b in referenced for b in range(chunk0, min(chunk0 + 8, blocks))):
+                img[off] |= mask
+            else:
+                img[off] &= ~mask & 0xFF
+        # superblock: clear dirty flag, re-sync the last-sector copy
+        img[BS + 32] = 0
+        img[(blocks - 1) * BS:blocks * BS] = img[BS:2 * BS]
+        return fsck_data(bytes(img), repair=False)
+    return errs, bytes(img), len(referenced)
+
+
+def _read_image(path):
+    if path == "-":
+        return sys.stdin.buffer.read()
+    return open(path, "rb").read()
+
+
+def fsck(path):
+    data = _read_image(path)
+    errs, _, nref = fsck_data(data)
     if errs:
         print("fsck: FAIL"); [print("  " + e) for e in errs[:20]]; return 1
-    print(f"fsck: clean ({blocks} blocks, {len(referenced)} data blocks referenced)")
+    print(f"fsck: clean ({len(data) // BS} blocks, {nref} data blocks referenced)")
+    return 0
+
+
+def fsck_repair(path):
+    data = _read_image(path)
+    errs, img, nref = fsck_data(data, repair=True)
+    if errs:
+        print("fsck-repair: FAIL (unrecoverable)"); [print("  " + e) for e in errs[:20]]; return 1
+    was = fsck_data(data, repair=False)[0]
+    if was:
+        print(f"fsck-repair: recovered ({len(was)} issue(s) repaired, {len(img) // BS} blocks, {nref} data blocks referenced)")
+        if path != "-":
+            open(path, "wb").write(img)
+    else:
+        print(f"fsck: clean ({len(data) // BS} blocks, {nref} data blocks referenced)")
     return 0
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--fsck":
         sys.exit(fsck(sys.argv[2]))
+    if sys.argv[1] == "--fsck-repair":
+        sys.exit(fsck_repair(sys.argv[2]))
     out, size_kb = sys.argv[1], int(sys.argv[2], 0)
     build(out, size_kb, sys.argv[3:])

@@ -8,4 +8,4 @@
     SD: MOUNTED (hd6fs v3)
 />CP/MENSCH READY
 /> echo hello world | wc
-/> 1 2 13
+1 2 13

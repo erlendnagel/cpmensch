@@ -1,0 +1,265 @@
+; t01race.t65 - Phase 1 acceptance script (canvas 26c): two tasks racing
+; file create/delete ITERS iterations each on the same path /race.txt
+; (the 10f designated metadata-transaction test). The driver tests/t01race.js
+; boots this image as /bin/sh.x65, checks fsck clean before AND after, and
+; compares console output byte-exact against tests/golden/t01race.console.txt.
+; Entry ABI (canvas 19): A=0, X=argv table DP off, Y=argc, fd 0/1/2 = con.
+        .setcpu "65816"
+        .p816
+        .smart  on
+
+PROC_NEW   = 0
+PROC_WAIT  = 2
+PROC_EXIT  = 4
+IO_OPEN    = 60
+IO_CLOSE   = 62
+IO_WRITE   = 66
+IO_CTL     = 70
+O_WRONLY   = $0002
+O_CREAT    = $0100
+O_TRUNC    = $0200
+CTL_UNLINK = 4
+ENOENT     = 2
+ITERS      = 1000
+
+PATH_DP    = $20        ; "/race.txt\0" (10 B)
+NAME_DP    = $30        ; "t01race\0" (8 B)
+ARGA_DP    = $38        ; "a\0"
+ARGB_DP    = $3A        ; "b\0"
+PTR        = $22        ; u16 scratch
+ARGV_TBL   = $E0        ; u16 DP-relative string offsets
+
+        .segment "CODE"
+start:
+        rep #$30
+        stx argvx & $ffff       ; entry X/Y before any staging clobbers them
+        sty argcy & $ffff
+        tdc
+        sta dpbase & $ffff
+        ; stage the strings into the task DP: read via (PTR),y (DBR = image
+        ; bank), store via dp,X — lda (PTR,x) would read the pointer AT
+        ; PTR+x, not the string byte (dpIndX trap)
+        lda #(path_s & $ffff)
+        sta PTR
+        ldx #0
+        ldy #0
+r_cp1:  lda (PTR),y
+        sta PATH_DP,x
+        inx
+        iny
+        cpx #10
+        bne r_cp1
+        lda #(name_s & $ffff)
+        sta PTR
+        ldx #0
+        ldy #0
+r_cp2:  lda (PTR),y
+        sta NAME_DP,x
+        inx
+        iny
+        cpx #8
+        bne r_cp2
+        lda #'a'
+        sta ARGA_DP
+        stz ARGA_DP+1
+        lda #'b'
+        sta ARGB_DP
+        stz ARGB_DP+1
+        ; absolute pointers: IO_OPEN path + IO_CTL DP $02 path cell
+        lda dpbase & $ffff
+        clc
+        adc #PATH_DP
+        sta pathabs & $ffff
+        sta $02
+        lda dpbase+1 & $ffff
+        adc #0
+        sta pathabs+1 & $ffff
+        sta $03
+        lda argcy & $ffff
+        cmp #2
+        bcc r_parent
+        jmp r_child
+
+; ---- parent: spawn two racers, then exit; the driver watches the console
+; for both "DONE" markers and fscks the after-image. The parent deliberately
+; does not PROC_WAIT here: blocking-WAIT-while-children-run exercises the
+; k_block_at resume path, a known issue (ledger D25/D29) — PROC_WAIT is
+; covered by t01soak instead.
+r_parent:
+        ldx #(msg_start & $ffff)
+        ldy #msg_start_len
+        jsr prstr
+        lda #NAME_DP
+        sta ARGV_TBL
+        lda #ARGA_DP
+        sta ARGV_TBL+2
+        jsr spawn
+        bcs r_fail1
+        lda #ARGB_DP
+        sta ARGV_TBL+2
+        jsr spawn
+        bcs r_fail2
+        lda #0
+        cop #PROC_EXIT
+r_fail1: ldx #(msg_f1 & $ffff)
+        ldy #msg_f1_len
+        bra r_failp
+r_fail2: ldx #(msg_f2 & $ffff)
+        ldy #msg_f2_len
+        bra r_failp
+r_fail3: ldx #(msg_f3 & $ffff)
+        ldy #msg_f3_len
+        bra r_failp
+r_failp:
+        jsr prstr
+        sep #$20
+        lda $00                 ; errno
+        rep #$30
+        jsr prhex16
+        ldx #(crlf & $ffff)
+        ldy #2
+        jsr prstr
+        lda #1
+        cop #PROC_EXIT
+
+; spawn: child pid in A (C=1 on error); name is always NAME_DP ("t01race"),
+; argv[1] is the racer id cell already stored at ARGV_TBL+2
+spawn:  lda #NAME_DP
+        clc
+        adc dpbase & $ffff
+        ldx #ARGV_TBL
+        ldy #2
+        cop #PROC_NEW
+        rts
+
+; ---- child: race loop ----
+r_child:
+        ; task id = argv[1][0]; argv table is DP-relative, strings in the same DP
+        lda argvx & $ffff
+        clc
+        adc #2
+        tax
+        lda $00,x               ; DP off of argv[1]
+        tax
+        lda $00,x               ; first char of argv[1]
+        sta taskid & $ffff
+        stz errs & $ffff
+        stz iters & $ffff
+r_loop: lda iters & $ffff
+        cmp #ITERS
+        bcs r_cdone
+        lda #O_WRONLY|O_CREAT|O_TRUNC
+        ldx pathabs & $ffff
+        cop #IO_OPEN
+        bcc r_gotfd
+        inc errs & $ffff
+        bra r_unl
+r_gotfd:sta fd & $ffff
+        lda fd & $ffff
+        ldx #(wbuf & $ffff)
+        ldy #32
+        cop #IO_WRITE
+        bcc r_wok
+        inc errs & $ffff
+r_wok:  lda fd & $ffff
+        cop #IO_CLOSE
+        bcc r_unl
+        inc errs & $ffff
+r_unl:  lda #1
+        ldy #CTL_UNLINK
+        cop #IO_CTL
+        bcc r_next
+        sep #$20
+        lda $00                 ; errno: ENOENT = peer already unlinked (ok)
+        cmp #ENOENT
+        rep #$30
+        beq r_next
+        inc errs & $ffff
+r_next: inc iters & $ffff
+        bra r_loop
+r_cdone:
+        ldx #(msg_c & $ffff)
+        ldy #msg_c_len
+        jsr prstr
+        lda taskid & $ffff
+        and #$00FF
+        sta hbuf & $ffff
+        lda #1
+        ldx #(hbuf & $ffff)
+        ldy #1
+        cop #IO_WRITE
+        ldx #(msg_e & $ffff)
+        ldy #msg_e_len
+        jsr prstr
+        lda errs & $ffff
+        jsr prhex16
+        ldx #(crlf & $ffff)
+        ldy #2
+        jsr prstr
+        lda #0
+        cop #PROC_EXIT
+
+; ---- print helpers ----
+prstr:  lda #1                  ; X = DBR-off string, Y = len
+        cop #IO_WRITE
+        rts
+prhex16:                        ; A = u16 -> 4 hex digits
+        xba
+        jsr prbyte
+        xba
+        jsr prbyte
+        rts
+prbyte: sep #$20
+        pha
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        jsr prnib
+        pla
+        and #$0F
+        jsr prnib
+        rep #$30
+        rts
+prnib:  sep #$20
+        cmp #10
+        bcc prn_d
+        adc #54                 ; C=1: 'A'+nib-10
+        bra prn_w
+prn_d:  clc
+        adc #48                 ; '0'+nib
+prn_w:  sta hbuf & $ffff
+        rep #$30                ; A must be a clean u16 for the COP arg (fd 1)
+        lda #1
+        ldx #(hbuf & $ffff)
+        ldy #1
+        cop #IO_WRITE
+        sep #$20                ; return in 8-bit mode for prbyte's pla
+        rts
+
+        .segment "DATA"
+dpbase:  .word 0
+argvx:   .word 0
+argcy:   .word 0
+pathabs: .word 0
+fd:      .word 0
+iters:   .word 0
+errs:    .word 0
+taskid:  .word 0
+hbuf:    .word 0
+msg_start: .byte "T01RACE START",13,10
+msg_start_len = *-msg_start
+msg_f1:    .byte "T01RACE FAIL SPAWN1 E=",13,10
+msg_f1_len = *-msg_f1
+msg_f2:    .byte "T01RACE FAIL SPAWN2 E=",13,10
+msg_f2_len = *-msg_f2
+msg_f3:    .byte "T01RACE FAIL WAIT E=",13,10
+msg_f3_len = *-msg_f3
+msg_c:     .byte "T01RACE "
+msg_c_len  = *-msg_c
+msg_e:     .byte " DONE E="
+msg_e_len  = *-msg_e
+crlf:      .byte 13,10
+path_s:    .byte "/race.txt",0
+name_s:    .byte "t01race",0
+wbuf:      .res 32
