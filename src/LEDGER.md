@@ -680,3 +680,28 @@ checked against the datasheets in `docs/` (§26b).
   ledger D9, with the queue path ready (D30/D38) for hardware latency.
 - t01soak golden regenerated: only the MEM_INFO drift word changed
   (0x6000 -> 0x5800), a consequence of the D35/D37 kernel changes.
+
+## D40 — Phase 2 for-loops/$var commit missed its ledger entry; `echo $` crashes (2026-12-04)
+
+- Backfill: PR #23 (shell for-loops + $name expansion) cited "ledger D40" in
+  sh.asm but the entry was never written. Also observed while testing Step 8:
+  `echo $`, `echo $?`, `echo x$?y` crash the shell (RTI to $0000, PC spins in
+  iram $0288+); `echo a$b` works. Root cause not yet isolated; $? expansion is
+  not implemented (lastst exists in sh.asm but is not wired into expand_line).
+  Step 8 tests avoid a trailing `$`.
+
+## D41 — kc_readdir used K_L3 after fs_read clobbered it; ls applet + t02utils (2026-12-04)
+
+- Symptom: first use of IO_CTL READDIR (new ls applet, Step 8) looped forever
+  printing the first dirent. Root cause: kc_readdir advanced O_POS through
+  K_L3 after `jsr fs_read`, but fs_read clobbers K_L3 (D12) — same pattern
+  k_read already guards with pha/pla. The end check also compared K_P4 (pos)
+  after fs_size had overwritten K_P4 with size, so it ended one entry late.
+  Fix: save pos in K_L4 for a `pos >= size` end check, and pha/tax around
+  fs_read for the advance (mirrors k_read).
+- ls.x65 (Step 8 first utility): lists a dir via REWIND/READDIR, one name per
+  line, cwd via IO_GETWD when no arg; errors in canvas 13a format
+  `ls: msg (errno)` on fd 1 — fd 2 is $FF (closed) even for the shell's
+  children, so stderr is not currently observable; utilities report on fd 1.
+- Acceptance: tests/t02utils.js byte-exact golden (ls /, ls /bin, ls, ls
+  /nope -> "ls: open failed (2)"); ships /doc/ls.MD on the image.

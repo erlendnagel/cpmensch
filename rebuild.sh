@@ -34,11 +34,14 @@ for f in \
   tests/t02pipe.js \
   tests/t03pipe.js \
   tests/t04applets.js \
+  tests/t02utils.js \
   tests/input/t00boot.txt \
   tests/input/t02shell.txt \
   tests/input/t02pipe.txt \
   tests/input/t03pipe.txt \
   tests/input/t04applets.txt \
+  tests/input/t02utils.txt \
+  tests/golden/t02utils.console.txt \
   tests/golden/t00boot.console.txt \
   tests/golden/t02shell.console.txt \
   tests/golden/t02pipe.console.txt \
