@@ -78,7 +78,7 @@ class CH376 {
   writeCmd(v) {
     const K = this.K;
     if (this.lbaLeft > 0) {                 // LBA u32, low byte first
-      this.lba |= (v & 0xFF) << (8 * (4 - this.lbaLeft));
+      this.lba = (this.lba + (v & 0xFF) * (2 ** (8 * (4 - this.lbaLeft)))) >>> 0;
       this.lbaLeft--;
       if (this.lbaLeft === 0) this.lbaReady();
       return;
@@ -427,7 +427,6 @@ class Machine {
       case 0x3B: this.setA(this.s); break;
       case 0x5B: this.d = this.getA(); break;
       case 0x7B: this.setA(this.d); break;
-      case 0xCB: { const t = this.a & 0xFF; this.a = (this.a & 0xFF) | ((this.a >> 8) << 8) & 0xFF00; this.a = ((this.a & 0xFF) << 8) | (t & 0xFF) | (this.a & 0xFF00); this.setNZ(this.a & 0xFF, 0xFF); break; }
       case 0xEB: { const t = this.a & 0xFF; this.a = ((this.a >> 8) & 0xFF) | (t << 8); this.setNZ(this.a & 0xFF, 0xFF); break; }
       case 0xFB: this.p &= ~0x100; this.p |= 0; break;   // XCE: emulator is native-only (e stays 0)
       /* --- stack --- */
