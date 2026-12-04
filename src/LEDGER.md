@@ -768,17 +768,27 @@ Landed on vibe/phase2-ls-2d18ba (PR #24):
   unchanged (E=0000). fsck clean before+after.
 - New applets rm/mkdir/rmdir (+doc pages) wired into the image; t02utils
   extended (mkdir/rm/rmdir + rm ENOENT error path) and golden regenerated.
-- KNOWN ISSUE (pre-existing, NOT caused by this branch — reproduces with
-  the committed HEAD kernel too): with 3 more applets in the image, the
-  block placement of /bin/strings.x65 shifts and spawning it hangs in the
-  SD/cache block-resume path (task spins at a kernel BRK, no further
-  COPs); t04applets therefore FAILs with the enlarged image. Also,
-  crc32 /bin/strings.x65 returns a wrong CRC even on pristine main
-  (runtime multi-block read of that file returns wrong bytes although the
-  on-image bytes are correct — verified by parsing the image directly).
-  Root cause sits in the block/resume + cache_find eager-valid family
-  (D25/D29 hardening backlog). t04 budget left at 4M.
+- CORRECTION (D45): the t04applets failure attributed here to a "latent
+  block/resume hang" was a stale build/sd.img artifact from a stash/pop
+  shuffle during debugging, NOT a real bug — with a clean rebuild,
+  t04applets PASSES with the enlarged image (835 bytes, 4M steps), and
+  crc32 /bin/strings.x65 mismatches were an artifact of the same stale
+  image. No image-layout sensitivity exists. The real remaining issue is
+  the known shell line-read freeze after a few external commands (D43),
+  which is why t02cp uses only 2 external commands and fsck-after.
 - kr_con resume hazard (user report): k_read saves A/X/Y to K_L0-2 and
   sets K_TMP3=#k_read, but on cop_resume the handler re-runs from its
   entry with clobbered A/X/Y — blocked console reads do not reload args
   from the PCB frame. Latent; not hit by the current goldens.
+
+## D45 — Step 8 cp/mv landed; t04 "hang" was a stale-image artifact (2026-12-04)
+- cp/mv applets (cp = read/write copy; mv = copy + IO_CTL UNLINK) + docs +
+  tests/t02cp.js (echo, cp, mv + fsck-after golden). Verified /c.txt content
+  byte-correct and /b.txt unlinked in the after-image.
+- The t04applets FAIL seen earlier on this branch was caused by a stale
+  build/sd.img left by a git stash/pop during debugging; clean rebuild is
+  fully green incl. t04applets. No latent loader hang exists.
+- Remaining known issue: shell freezes reading a command line after ~2-3
+  external commands in the larger image (D43); tests keep external-command
+  counts low. kr_con resume-args hazard (k_read re-runs with clobbered
+  A/X/Y after cop_resume) still latent, unexercised by goldens.

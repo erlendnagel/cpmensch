@@ -1,0 +1,3 @@
+echo hello > /a.txt
+cp /a.txt /b.txt
+mv /b.txt /c.txt
