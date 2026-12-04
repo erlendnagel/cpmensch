@@ -33,21 +33,25 @@ const m = new Machine(K, sd);
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.reset();
 
-// step until the DONE marker appears (or the budget runs out)
-const DONE = Buffer.from("T01RACE DONE");
+// step until both racers' DONE markers appear (or the budget runs out)
+const DONE_A = Buffer.from("T01RACE a DONE");
+const DONE_B = Buffer.from("T01RACE b DONE");
 const BUDGET = 400000000;
 let steps = 0;
 while (steps < BUDGET && !m.halted) {
   m.step();
   steps++;
-  if ((steps & 0xFFFF) === 0 && Buffer.from(m.uart.console).includes(DONE)) break;
+  if ((steps & 0xFFFF) === 0) {
+    const c = Buffer.from(m.uart.console);
+    if (c.includes(DONE_A) && c.includes(DONE_B)) break;
+  }
 }
 
 const got = Buffer.from(m.uart.console);
 const want = fs.readFileSync(path.join(__dirname, "golden", "t01race.console.txt"));
 const fails = [];
 if (m.halted) fails.push("machine halted");
-if (!got.includes(DONE)) fails.push(`no DONE marker after ${steps} steps`);
+if (!got.includes(DONE_A) || !got.includes(DONE_B)) fails.push(`racer DONE markers missing after ${steps} steps`);
 if (!got.equals(want)) fails.push(`console not byte-exact (got ${got.length} B, want ${want.length} B)`);
 
 // fsck the after-image (power-flushed SD state)

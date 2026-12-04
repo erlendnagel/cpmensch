@@ -65,6 +65,8 @@ P_WDELTA= $26                   ; sleep wake tick / rendz tag
 P_WARG  = $28                   ; blocked IO buffer (DBR-off)
 P_WLEN  = $2A                   ; blocked IO length
 P_RLINK = $2C                   ; rendz list link (slot offset)
+P_RESUME= $13                   ; k_block_at resume label (per-task; the shared
+                                ; K_TMP3 cell got clobbered by the next blocker)
 PCB_SZ  = $30
 
 S_NEW = 0
@@ -578,6 +580,8 @@ k_block_at:
         tsc
         ldx K_CUR
         sta a:PCB_POOL+P_SP,x
+        lda K_TMP3
+        sta a:PCB_POOL+P_RESUME,x   ; per-task resume label (ledger D29)
         lda a:PCB_POOL+P_SP,x
         sta K_TMP
         ldy #9
@@ -804,9 +808,10 @@ cop_resume:
         plb                     ; DBR = 0
         lda #KDP
         tcd                     ; D = KDP
-        lda K_TMP3
+        ldx K_CUR
+        lda a:PCB_POOL+P_RESUME,x
         sta JTVEC
-        lda K_TMP3+1
+        lda a:PCB_POOL+P_RESUME+1,x
         sta JTVEC+1
         jmp (JTVEC)
 
@@ -857,6 +862,7 @@ k_exit:                         ; sig 4: A = status; never returns
         jsr find_by_pid         ; X = parent slot offset, C=1 none
         bcs ke_no_wake
         lda a:PCB_POOL+P_STATE,x
+        and #$00FF              ; byte cell: 16-bit load would include P_PID lo
         cmp #S_WAIT
         bne ke_no_wake
         lda a:PCB_POOL+P_WCHAN,x
@@ -1026,14 +1032,16 @@ ord_done:
 
 k_wait:                         ; sig 2: A = pid (0 = any); block until dead child
         sta K_P0
-kw_retry:
+        ldx K_CUR
+        sta a:PCB_POOL+P_WCHAN,x   ; wchan = requested pid, stored before the
+kw_retry:                       ; block: on resume K_P0 is scratch-clobbered, so
+        ldx K_CUR               ; the key is reloaded from P_WCHAN (ledger D29)
+        lda a:PCB_POOL+P_WCHAN,x
+        sta K_P0
         jsr child_scan          ; X = dead child slot offset, C=1 none
         bcc kw_reap
         jsr child_exists
         bcs kw_echild
-        ldx K_CUR
-        lda K_P0
-        sta a:PCB_POOL+P_WCHAN,x
         sep #$20
         lda #S_WAIT
         sta a:PCB_POOL+P_STATE,x
@@ -1172,8 +1180,8 @@ brfix0_0:
         sta a:PCB_POOL+P_STATE,x
         lda #WCHAN_SLEEP
         sta a:PCB_POOL+P_WCHAN,x
-        sta a:PCB_POOL+P_WCHAN+1,x
-        rep #$30
+        stz a:PCB_POOL+P_WCHAN+1,x  ; 8-bit mode: hi byte must be 0, not a repeat
+        rep #$30                     ; of the lo byte (ledger D29)
         jsr sq_insert
         lda #ks_resume
         sta K_TMP3
@@ -1979,10 +1987,12 @@ li_tlv: lda a:STAGE,y
         iny                     ; land on the $00 terminator like the beq path
         bra li_tlv_done
 li_tlv_skip:
-        txa
-        clc
+        stx K_TMP2              ; K_TMP2 = payload length (scratch cell)
+        tya                     ; A = y (at the type byte); next record at y+1+len
         clc
         adc K_TMP2
+        clc
+        adc #1
         tay
         bra li_tlv
 li_tlv_done:
@@ -2091,7 +2101,11 @@ li_pcbfill:
         inc K_NEXT_PID+1
 li_ni:  ldx K_CUR
         lda a:PCB_POOL+P_PID,x
-        ldy K_TMP5
+        pha                     ; parent pid
+        jsr slot_off            ; X = child slot offset (K_SLOT still intact);
+        txa                     ; a 16-bit ldy K_TMP5 would read K_CDBR ($1E) as
+        tay                     ; the high byte and write the wrong PCB (ledger D29)
+        pla
         sta a:PCB_POOL+P_PPID,y
         ldx K_CUR
         cpx #$FFFF
@@ -2101,10 +2115,8 @@ li_ni:  ldx K_CUR
 li_cwd_par:
         lda a:PCB_POOL+P_CWD,x
 li_cwd_set:
-        ldy K_TMP5
-        sta a:PCB_POOL+P_CWD,y
+        sta a:PCB_POOL+P_CWD,y  ; Y still holds the child slot offset
         lda K_L4
-        ldy K_TMP5
         sta a:PCB_POOL+P_RBASE,y
         lda #64
         sta a:PCB_POOL+P_RLEN,y
@@ -2591,16 +2603,22 @@ kh_l:   lda K_P1
 kh_done:clc
         rts
 
-k_meminfo:                      ; sig 44: X = buffer (DBR-off)
-        stx K_TMP
-        ldy #0
-        lda K_SLOTS
-        sta (K_TMP),y
+k_meminfo:                      ; sig 44: X = buffer (bank-0 abs); writes 7 u16
+        stx K_TMP               ; fields, y advancing 2 per field (ledger D29):
+        ldy #0                  ; +0 slots used, +2 slots free, +4 free 1 KB
+        lda K_SLOTS             ; region blocks, +6 next pid, +8 ticks,
+        and #$00FF              ; +10 rbase, +12 rlen (byte cells need masking
+        sta (K_TMP),y           ; in 16-bit mode)
         iny
+        iny
+        lda K_SLOTS
+        and #$00FF
+        sta K_TMP2
         lda #32
         sec
-        sbc K_SLOTS
+        sbc K_TMP2
         sta (K_TMP),y
+        iny
         iny
         ; free 1 KB region blocks (count clear bits in MEMBIT, 0..1007)
         lda #0
@@ -2619,18 +2637,23 @@ km_fn:  inc K_P1
 km_fd:  lda K_P0
         sta (K_TMP),y
         iny
+        iny
         lda K_NEXT_PID
         sta (K_TMP),y
         iny
+        iny
         lda K_TICKS
         sta (K_TMP),y
+        iny
         iny
         ldx K_CUR
         lda a:PCB_POOL+P_RBASE,x
         sta (K_TMP),y
         iny
+        iny
         lda a:PCB_POOL+P_RLEN,x
         sta (K_TMP),y
+        iny
         iny
         clc
         rts
@@ -2746,7 +2769,7 @@ sr_queued:
         sta a:PCB_POOL+P_STATE,x
         lda #WCHAN_SD
         sta a:PCB_POOL+P_WCHAN,x
-        sta a:PCB_POOL+P_WCHAN+1,x
+        stz a:PCB_POOL+P_WCHAN+1,x  ; 8-bit mode: hi byte 0 (ledger D29)
         rep #$30
         jmp k_block_at          ; caller set K_TMP3 = resume label
 
@@ -4116,12 +4139,36 @@ fl_done0:
 
 PATHBUF2 = $1980                 ; 128 B dir-part staging
 
+        .res $3D0               ; pad over the 0xDF00-0xDF1F internal-I/O window
+                                ; (must cover $1F00-$1F1F for the current layout;
+                                ; tools/host/build.sh fails the build otherwise,
+                                ; ledger D14/D15 — resize/move as code grows)
+
 ; fs_split_path: PATHBUF -> PATHBUF2 = dir part, COMPBUF = name (+0 len).
 ; K_L1 = 1 if a '/' was present, else 0 (relative single component)
 fs_split_path:
-        lda #$FFFF
-        sta K_L0                ; last slash idx = -1
         sep #$30                ; byte-wise path splitting (ledger D11)
+        ; strip trailing slashes first (except root "/"): "/tmp/" splits as
+        ; dir "/", name "tmp" — without this the name part came out empty
+        ldy #0
+fsp_l:  lda a:PATHBUF,y
+        beq fsp_le
+        iny
+        bra fsp_l
+fsp_le: cpy #1
+        bcc fsp_scan            ; empty path
+fsp_strip:
+        dey
+        beq fsp_scan            ; path was "/": keep
+        lda a:PATHBUF,y
+        cmp #'/'
+        bne fsp_scan            ; last char not a slash
+        lda #0
+        sta a:PATHBUF,y
+        bra fsp_strip
+fsp_scan:
+        lda #$FF
+        sta K_L0                ; last slash idx = -1 (byte cell, bmi tests sign)
         lda #0
         sta K_L1
         ldy #0
@@ -4665,8 +4712,6 @@ dl_next:
 ; current layout; tools/host/build.sh verifies the window is still all $FF fill
 ; in kernel.bin and fails the build otherwise (ledger D14). It must stay before
 ; k_open: k_open's short branches reach the ko_* labels, which follow the pad.
-        .res $180               ; pad over the 0xDF00-0xDF1F internal-I/O window
-
 ; copy_path_in: X = path (DBR-off) -> PATHBUF; C=1 ENAMETOOLONG
 copy_path_in:
         stx K_P0
@@ -5004,7 +5049,7 @@ kr_con: ; console read from CONRING; block if empty
         sta a:PCB_POOL+P_STATE,x
         lda #WCHAN_CON
         sta a:PCB_POOL+P_WCHAN,x
-        sta a:PCB_POOL+P_WCHAN+1,x
+        stz a:PCB_POOL+P_WCHAN+1,x  ; 8-bit mode: hi byte 0 (ledger D29)
         rep #$30
         lda K_L1
         sta a:PCB_POOL+P_WARG,x

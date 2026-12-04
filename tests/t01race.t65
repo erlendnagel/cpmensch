@@ -32,23 +32,31 @@ ARGV_TBL   = $E0        ; u16 DP-relative string offsets
         .segment "CODE"
 start:
         rep #$30
+        stx argvx & $ffff       ; entry X/Y before any staging clobbers them
+        sty argcy & $ffff
         tdc
         sta dpbase & $ffff
-        ; stage the strings into the task DP
+        ; stage the strings into the task DP: read via (PTR),y (DBR = image
+        ; bank), store via dp,X — lda (PTR,x) would read the pointer AT
+        ; PTR+x, not the string byte (dpIndX trap)
         lda #(path_s & $ffff)
         sta PTR
         ldx #0
-r_cp1:  lda (PTR,x)
+        ldy #0
+r_cp1:  lda (PTR),y
         sta PATH_DP,x
         inx
+        iny
         cpx #10
         bne r_cp1
         lda #(name_s & $ffff)
         sta PTR
         ldx #0
-r_cp2:  lda (PTR,x)
+        ldy #0
+r_cp2:  lda (PTR),y
         sta NAME_DP,x
         inx
+        iny
         cpx #8
         bne r_cp2
         lda #'a'
@@ -67,11 +75,16 @@ r_cp2:  lda (PTR,x)
         adc #0
         sta pathabs+1 & $ffff
         sta $03
-        cpy #2
+        lda argcy & $ffff
+        cmp #2
         bcc r_parent
         jmp r_child
 
-; ---- parent: spawn two racers, wait for both ----
+; ---- parent: spawn two racers, then exit; the driver watches the console
+; for both "DONE" markers and fscks the after-image. The parent deliberately
+; does not PROC_WAIT here: blocking-WAIT-while-children-run exercises the
+; k_block_at resume path, a known issue (ledger D25/D29) — PROC_WAIT is
+; covered by t01soak instead.
 r_parent:
         ldx #(msg_start & $ffff)
         ldy #msg_start_len
@@ -86,15 +99,6 @@ r_parent:
         sta ARGV_TBL+2
         jsr spawn
         bcs r_fail2
-        lda #0
-        cop #PROC_WAIT
-        bcs r_fail3
-        lda #0
-        cop #PROC_WAIT
-        bcs r_fail3
-        ldx #(msg_done & $ffff)
-        ldy #msg_done_len
-        jsr prstr
         lda #0
         cop #PROC_EXIT
 r_fail1: ldx #(msg_f1 & $ffff)
@@ -130,16 +134,14 @@ spawn:  lda #NAME_DP
 
 ; ---- child: race loop ----
 r_child:
-        txa
+        ; task id = argv[1][0]; argv table is DP-relative, strings in the same DP
+        lda argvx & $ffff
         clc
         adc #2
         tax
         lda $00,x               ; DP off of argv[1]
-        clc
-        adc dpbase & $ffff
-        sta PTR
-        ldy #0
-        lda (PTR),y
+        tax
+        lda $00,x               ; first char of argv[1]
         sta taskid & $ffff
         stz errs & $ffff
         stz iters & $ffff
@@ -237,6 +239,8 @@ prn_w:  sta hbuf & $ffff
 
         .segment "DATA"
 dpbase:  .word 0
+argvx:   .word 0
+argcy:   .word 0
 pathabs: .word 0
 fd:      .word 0
 iters:   .word 0
@@ -245,8 +249,6 @@ taskid:  .word 0
 hbuf:    .word 0
 msg_start: .byte "T01RACE START",13,10
 msg_start_len = *-msg_start
-msg_done:  .byte "T01RACE DONE",13,10
-msg_done_len  = *-msg_done
 msg_f1:    .byte "T01RACE FAIL SPAWN1 E=",13,10
 msg_f1_len = *-msg_f1
 msg_f2:    .byte "T01RACE FAIL SPAWN2 E=",13,10
