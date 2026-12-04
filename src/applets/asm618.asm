@@ -161,7 +161,7 @@ LBR15:
         bne LBR16
         jmp rp_after_label
 LBR16:
-
+rp_stmt:
         jsr parse_token
         bne LBR17
         jmp rp_next_line
@@ -191,7 +191,7 @@ LBR22:
         bne LBR23
         jmp rp_skip_to_eol
 LBR23:
-        jmp rp_err
+        jmp rp_stmt               ; label + statement on one line
 
 rp_skip_to_eol:
         jsr peek_byte
@@ -345,8 +345,80 @@ LBR55:
         bne LBR56
         jmp ds_dot_byte
 LBR56:
+        jsr match_dot_word
+        bne LBR400
+        jmp ds_dot_word
+LBR400:
+        jsr match_dot_res
+        bne LBR401
+        jmp ds_dot_res
+LBR401:
+        jsr match_dot_ascii
+        bne LBR402
+        jmp ds_dot_ascii
+LBR402:
 
         sec
+        rts
+
+ds_dot_word:
+        jsr skip_ws_inline
+        jsr parse_num
+        bcs dsw_fail
+        sta op_val & $ffff
+        jsr emit_byte_val
+        bcs dsw_fail
+        lda op_val+1 & $ffff
+        jsr emit_byte_val
+        bcs dsw_fail
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcs dsw_done
+        cmp #$002C
+        bne dsw_done
+        inc src_pos & $ffff
+        jmp ds_dot_word
+dsw_done:
+        clc
+        rts
+
+ds_dot_res:
+        jsr skip_ws_inline
+        jsr parse_num
+        bcs dsw_fail
+        sta res_cnt & $ffff
+dsw_l:   lda res_cnt & $ffff
+        beq dsw_done
+        lda #0
+        jsr emit_byte_val
+        bcs dsw_fail
+        dec res_cnt & $ffff
+        jmp dsw_l
+
+ds_dot_ascii:
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcs dsw_fail
+        cmp #$0022              ; '"'
+        bne dsw_fail
+        inc src_pos & $ffff
+dsa_l:  jsr peek_byte
+        bcs dsa_done
+        cmp #$0022
+        beq dsa_done
+        cmp #$000A
+        beq dsw_fail
+        sta tmp_byte & $ffff
+        inc src_pos & $ffff
+        lda tmp_byte & $ffff
+        jsr emit_byte_val
+        bcs dsw_fail
+        jmp dsa_l
+dsw_fail:
+        jmp ds_fail
+dsa_done:
+        inc src_pos & $ffff
+        clc
         rts
 
 ds_nop:
@@ -383,17 +455,17 @@ ds_ply:
 ds_inc:
         jsr skip_ws_inline
         jsr peek_byte
-        bcc LBR57
+        bcc LBR410
         jmp ds_inc_impl
-LBR57:
+LBR410:
         cmp #$000A
-        bne LBR58
+        bne LBR411
         jmp ds_inc_impl
-LBR58:
+LBR411:
         cmp #$000D
-        bne LBR59
+        bne LBR412
         jmp ds_inc_impl
-LBR59:
+LBR412:
         cmp #$003B
         bne LBR60
         jmp ds_inc_impl
@@ -575,7 +647,18 @@ ds_dot_byte:
         bcc LBR75
         jmp ds_fail
 LBR75:
-        jmp emit_byte_val
+        jsr emit_byte_val
+        bcs ds_fail
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcs LBR75c
+        cmp #$002C              ; ',' -> another value
+        bne LBR75c
+        inc src_pos & $ffff
+        jmp ds_dot_byte
+LBR75c:
+        clc
+        rts
 
 ds_fail:
         sec
@@ -1070,8 +1153,9 @@ pt_end:
         rts
 
 parse_num:
-        stz num_acc & $ffff
-        stz num_digits & $ffff
+        lda #0                  ; 16-bit clear: emulator STZ stores one byte only
+        sta num_acc & $ffff
+        sta num_digits & $ffff
 
         jsr peek_byte
         bcc LBR125
@@ -1932,6 +2016,114 @@ mn_no:
         lda #1
         rts
 
+match_dot_word:
+        lda tok_len & $ffff
+        cmp #5
+        beq LBR300
+        jmp mn_no
+LBR300:
+        sep #$20
+        lda tok_buf & $ffff
+        cmp #'.'
+        beq LBR301
+        jmp mn_no8
+LBR301:
+        lda tok_buf+1 & $ffff
+        cmp #'W'
+        beq LBR302
+        jmp mn_no8
+LBR302:
+        lda tok_buf+2 & $ffff
+        cmp #'O'
+        beq LBR303
+        jmp mn_no8
+LBR303:
+        lda tok_buf+3 & $ffff
+        cmp #'R'
+        beq LBR304
+        jmp mn_no8
+LBR304:
+        lda tok_buf+4 & $ffff
+        cmp #'D'
+        beq LBR305
+        jmp mn_no8
+LBR305:
+        rep #$30
+        lda #0
+        rts
+
+match_dot_res:
+        lda tok_len & $ffff
+        cmp #4
+        beq LBR306
+        jmp mn_no
+LBR306:
+        sep #$20
+        lda tok_buf & $ffff
+        cmp #'.'
+        beq LBR307
+        jmp mn_no8
+LBR307:
+        lda tok_buf+1 & $ffff
+        cmp #'R'
+        beq LBR308
+        jmp mn_no8
+LBR308:
+        lda tok_buf+2 & $ffff
+        cmp #'E'
+        beq LBR309
+        jmp mn_no8
+LBR309:
+        lda tok_buf+3 & $ffff
+        cmp #'S'
+        beq LBR310
+        jmp mn_no8
+LBR310:
+        rep #$30
+        lda #0
+        rts
+
+match_dot_ascii:
+        lda tok_len & $ffff
+        cmp #6
+        beq LBR311
+        jmp mn_no
+LBR311:
+        sep #$20
+        lda tok_buf & $ffff
+        cmp #'.'
+        beq LBR312
+        jmp mn_no8
+LBR312:
+        lda tok_buf+1 & $ffff
+        cmp #'A'
+        beq LBR313
+        jmp mn_no8
+LBR313:
+        lda tok_buf+2 & $ffff
+        cmp #'S'
+        beq LBR314
+        jmp mn_no8
+LBR314:
+        lda tok_buf+3 & $ffff
+        cmp #'C'
+        beq LBR315
+        jmp mn_no8
+LBR315:
+        lda tok_buf+4 & $ffff
+        cmp #'I'
+        beq LBR316
+        jmp mn_no8
+LBR316:
+        lda tok_buf+5 & $ffff
+        cmp #'I'
+        beq LBR317
+        jmp mn_no8
+LBR317:
+        rep #$30
+        lda #0
+        rts
+
 ; -------------------------------------------------------------------
 ; emit_o65: writes 26-byte header + 7-byte TLV OS header + text bytes.
 ; -------------------------------------------------------------------
@@ -2095,6 +2287,7 @@ abs_op:      .word 0
 rel_op:      .word 0
 op_val:      .word 0
 tmp_byte:    .word 0
+res_cnt:     .word 0
 
 tok_buf:     .res SYM_LEN
 sym_names:   .res MAX_SYM * SYM_LEN

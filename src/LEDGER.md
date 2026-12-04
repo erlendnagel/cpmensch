@@ -868,3 +868,16 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   uppercase-only; 16-bit M/X assumed (D47); external stdout `>` redirect
   and pipe-from-external-producer do not wire yet, so the test feeds stdin
   via `<` and reads the image on the console.
+
+## D51 — asm618 syntax gaps closed: label+stmt on one line, .BYTE lists, .WORD/.RES/.ASCII, lowercase OK (2026-12-04)
+- run_pass: after a label, a statement on the same line is now parsed
+  (rp_after_label falls through to rp_stmt instead of erroring).
+- ds_dot_byte loops over comma-separated values; new ds_dot_word
+  (comma-separated 16-bit LE words), ds_dot_res (zero-fill n bytes, both
+  passes), ds_dot_ascii ("..." string bytes); match_dot_word/res/ascii.
+- parse_num: `stz num_acc` left the high byte stale in the emulator
+  (STZ is a 1-byte store there, D48) — e.g. .RES after .WORD $BEEF made
+  res_cnt $BE03 and the loop ran to MAX_CODE. 16-bit clear via lda #0/sta.
+- Lowercase mnemonics already work (parse_token uppercases a-z).
+- Emulator-verified byte-exact incl. a full program mixing all of the
+  above. rebuild.sh 13/13 green.
