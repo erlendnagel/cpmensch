@@ -40,7 +40,7 @@ APPLETS=""
 # WIP Phase 3 applets that do not assemble yet (committed ahead of their PR;
 # ledger D29): excluded from the image until complete, loudly, so a broken
 # WIP file can never silently ship or silently vanish.
-SKIP_WIP=" cpp grep make o65asm "
+SKIP_WIP=" cpp grep make "
 for a in src/applets/*.asm src/shell/*.asm; do
   n="$(basename "$a" .asm)"
   case "$SKIP_WIP" in *" $n "*) echo "build: skipping WIP applet $n (does not assemble yet)"; continue;; esac
@@ -60,5 +60,5 @@ for t in tests/*.t65; do
 done
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup
 printf 'echo CP/MENSCH READY\n' > build/rc.cmd
-python3 tools/host/mksd.py build/sd.img 4096 $APPLETS "etc/rc.cmd=build/rc.cmd" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD"
+python3 tools/host/mksd.py build/sd.img 4096 $APPLETS "etc/rc.cmd=build/rc.cmd" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD" "doc/asm618.MD=doc/asm618.MD"
 python3 tools/host/mksd.py --fsck build/sd.img

@@ -1,4 +1,4 @@
-; o65asm.asm — Native 65816 assembler emitting .o65 format
+; asm618.asm — Native 65816 assembler emitting .o65 format
 ; Reads input from fd 0 (stdin), writes .o65 image to fd 1 (stdout).
 
         .setcpu "65816"
@@ -902,10 +902,12 @@ LBR109:
         sep #$20
         lda tok_buf & $ffff,x
         phx
+        pha                     ; keep data byte: txa below clobbers A
         txa
         clc
         adc tmp_off & $ffff
         tax
+        pla
         sta sym_names & $ffff,x
         plx
         rep #$30
@@ -913,14 +915,14 @@ LBR109:
 
 as_pad:
         sep #$20
-        lda #0
         phx
         txa
         clc
         adc tmp_off & $ffff
         tax
-        sta sym_names & $ffff,x
         plx
+        lda #0
+        sta sym_names & $ffff,x
         rep #$30
 
 as_next:
@@ -968,16 +970,20 @@ LBR113:
         sep #$20
         lda tok_buf & $ffff,x
         phx
+        pha                     ; keep data byte: txa below clobbers A
         txa
         clc
         adc tmp_off & $ffff
         tax
+        pla
         cmp sym_names & $ffff,x
+        beq LBR114              ; test before plx: PLX sets Z from pulled X
         plx
         rep #$30
-        beq LBR114
         jmp ls_next
 LBR114:
+        plx
+        rep #$30
         inx
         jmp ls_cmp
 
@@ -1955,7 +1961,7 @@ LBR256:
         sta o65_hdr+5 & $ffff
         lda #$00
         sta o65_hdr+6 & $ffff
-        lda #$1A
+        lda #$8A                ; mode word hi: CPU65816(bit15) | simple(bit11) | bsszero(bit9)
         sta o65_hdr+7 & $ffff
         rep #$30
 
@@ -2061,11 +2067,11 @@ write_err:
         rts
 
 msg_io:
-        .byte "o65asm: i/o error", 13, 10
+        .byte "asm618: i/o error", 13, 10
 msg_io_len = * - msg_io
 
 msg_asm:
-        .byte "o65asm: syntax or table error", 13, 10
+        .byte "asm618: syntax or table error", 13, 10
 msg_asm_len = * - msg_asm
 
         .segment "DATA"
