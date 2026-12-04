@@ -9,6 +9,8 @@ PROC_EXIT = 4
 IO_READ   = 64
 IO_WRITE  = 66
 
+PTR       = $10                 ; scratch dp cell for match_name
+
 MAX_SRC   = 2048
 MAX_SYM   = 64
 MAX_CODE  = 2048
@@ -36,8 +38,9 @@ LBR1:
         ; Pass 1: collect labels and compute instruction/data sizes
         lda #1
         sta pass_num & $ffff
-        stz src_pos & $ffff
-        stz code_len & $ffff
+        lda #0                  ; 16-bit clear: emulator STZ stores one byte only
+        sta src_pos & $ffff
+        sta code_len & $ffff
         jsr run_pass
         bcc LBR2
         jmp fail_err
@@ -46,8 +49,9 @@ LBR2:
         ; Pass 2: emit machine code bytes into out_code
         lda #2
         sta pass_num & $ffff
-        stz src_pos & $ffff
-        stz code_len & $ffff
+        lda #0                  ; 16-bit clear: emulator STZ stores one byte only
+        sta src_pos & $ffff
+        sta code_len & $ffff
         jsr run_pass
         bcc LBR3
         jmp fail_err
@@ -357,6 +361,176 @@ LBR401:
         bne LBR402
         jmp ds_dot_ascii
 LBR402:
+        ldx #(nm_adc & $ffff)
+        jsr match_name
+        bne LBR500
+        jmp ds_adc
+LBR500:
+        ldx #(nm_sbc & $ffff)
+        jsr match_name
+        bne LBR501
+        jmp ds_sbc
+LBR501:
+        ldx #(nm_cmp & $ffff)
+        jsr match_name
+        bne LBR502
+        jmp ds_cmp
+LBR502:
+        ldx #(nm_eor & $ffff)
+        jsr match_name
+        bne LBR503
+        jmp ds_eor
+LBR503:
+        ldx #(nm_bit & $ffff)
+        jsr match_name
+        bne LBR504
+        jmp ds_bit
+LBR504:
+        ldx #(nm_cpx & $ffff)
+        jsr match_name
+        bne LBR505
+        jmp ds_cpx
+LBR505:
+        ldx #(nm_cpy & $ffff)
+        jsr match_name
+        bne LBR506
+        jmp ds_cpy
+LBR506:
+        ldx #(nm_stx & $ffff)
+        jsr match_name
+        bne LBR507
+        jmp ds_stx
+LBR507:
+        ldx #(nm_sty & $ffff)
+        jsr match_name
+        bne LBR508
+        jmp ds_sty
+LBR508:
+        ldx #(nm_jmp & $ffff)
+        jsr match_name
+        bne LBR509
+        jmp ds_jmp
+LBR509:
+        ldx #(nm_inx & $ffff)
+        jsr match_name
+        bne LBR510
+        jmp ds_inx
+LBR510:
+        ldx #(nm_iny & $ffff)
+        jsr match_name
+        bne LBR511
+        jmp ds_iny
+LBR511:
+        ldx #(nm_dex & $ffff)
+        jsr match_name
+        bne LBR512
+        jmp ds_dex
+LBR512:
+        ldx #(nm_dey & $ffff)
+        jsr match_name
+        bne LBR513
+        jmp ds_dey
+LBR513:
+        ldx #(nm_tax & $ffff)
+        jsr match_name
+        bne LBR514
+        jmp ds_tax
+LBR514:
+        ldx #(nm_txa & $ffff)
+        jsr match_name
+        bne LBR515
+        jmp ds_txa
+LBR515:
+        ldx #(nm_tay & $ffff)
+        jsr match_name
+        bne LBR516
+        jmp ds_tay
+LBR516:
+        ldx #(nm_tya & $ffff)
+        jsr match_name
+        bne LBR517
+        jmp ds_tya
+LBR517:
+        ldx #(nm_tsx & $ffff)
+        jsr match_name
+        bne LBR518
+        jmp ds_tsx
+LBR518:
+        ldx #(nm_txs & $ffff)
+        jsr match_name
+        bne LBR519
+        jmp ds_txs
+LBR519:
+        ldx #(nm_clv & $ffff)
+        jsr match_name
+        bne LBR520
+        jmp ds_clv
+LBR520:
+        ldx #(nm_cld & $ffff)
+        jsr match_name
+        bne LBR521
+        jmp ds_cld
+LBR521:
+        ldx #(nm_sed & $ffff)
+        jsr match_name
+        bne LBR522
+        jmp ds_sed
+LBR522:
+        ldx #(nm_cli & $ffff)
+        jsr match_name
+        bne LBR523
+        jmp ds_cli
+LBR523:
+        ldx #(nm_sei & $ffff)
+        jsr match_name
+        bne LBR524
+        jmp ds_sei
+LBR524:
+        ldx #(nm_dec & $ffff)
+        jsr match_name
+        bne LBR525
+        jmp ds_dec
+LBR525:
+        ldx #(nm_asl & $ffff)
+        jsr match_name
+        bne LBR526
+        jmp ds_asl
+LBR526:
+        ldx #(nm_lsr & $ffff)
+        jsr match_name
+        bne LBR527
+        jmp ds_lsr
+LBR527:
+        ldx #(nm_rol & $ffff)
+        jsr match_name
+        bne LBR528
+        jmp ds_rol
+LBR528:
+        ldx #(nm_ror & $ffff)
+        jsr match_name
+        bne LBR529
+        jmp ds_ror
+LBR529:
+        ldx #(nm_bmi & $ffff)
+        jsr match_name
+        bne LBR530
+        jmp ds_bmi
+LBR530:
+        ldx #(nm_bpl & $ffff)
+        jsr match_name
+        bne LBR531
+        jmp ds_bpl
+LBR531:
+        ldx #(nm_bvc & $ffff)
+        jsr match_name
+        bne LBR532
+        jmp ds_bvc
+LBR532:
+        ldx #(nm_bvs & $ffff)
+        jsr match_name
+        bne LBR533
+        jmp ds_bvs
+LBR533:
 
         sec
         rts
@@ -640,6 +814,200 @@ ds_bcc:
 ds_bra:
         lda #$0080
         jmp emit_rel8
+ds_bmi:
+        lda #$0030
+        jmp emit_rel8
+ds_bpl:
+        lda #$0010
+        jmp emit_rel8
+ds_bvc:
+        lda #$0050
+        jmp emit_rel8
+ds_bvs:
+        lda #$0070
+        jmp emit_rel8
+
+ds_adc:
+        lda #$0069              ; ADC #imm
+        sta imm_op & $ffff
+        lda #$006D              ; ADC abs
+        sta abs_op & $ffff
+        lda m16_flag & $ffff
+        sta width16_cur & $ffff
+        jmp emit_m_or_x_arg
+ds_sbc:
+        lda #$00E9
+        sta imm_op & $ffff
+        lda #$00ED
+        sta abs_op & $ffff
+        lda m16_flag & $ffff
+        sta width16_cur & $ffff
+        jmp emit_m_or_x_arg
+ds_cmp:
+        lda #$00C9
+        sta imm_op & $ffff
+        lda #$00CD
+        sta abs_op & $ffff
+        lda m16_flag & $ffff
+        sta width16_cur & $ffff
+        jmp emit_m_or_x_arg
+ds_eor:
+        lda #$0049
+        sta imm_op & $ffff
+        lda #$004D
+        sta abs_op & $ffff
+        lda m16_flag & $ffff
+        sta width16_cur & $ffff
+        jmp emit_m_or_x_arg
+ds_bit:
+        lda #$0089
+        sta imm_op & $ffff
+        lda #$002C
+        sta abs_op & $ffff
+        lda m16_flag & $ffff
+        sta width16_cur & $ffff
+        jmp emit_m_or_x_arg
+ds_cpx:
+        lda #$00E0
+        sta imm_op & $ffff
+        lda #$00EC
+        sta abs_op & $ffff
+        lda x16_flag & $ffff
+        sta width16_cur & $ffff
+        jmp emit_m_or_x_arg
+ds_cpy:
+        lda #$00C0
+        sta imm_op & $ffff
+        lda #$00CC
+        sta abs_op & $ffff
+        lda x16_flag & $ffff
+        sta width16_cur & $ffff
+        jmp emit_m_or_x_arg
+ds_stx:
+        jsr parse_operand_addr
+        bcs sx_fail
+        lda #$008E              ; STX abs
+        jmp emit_op_addr16
+ds_sty:
+        jsr parse_operand_addr
+        bcs sx_fail
+        lda #$008C              ; STY abs
+        jmp emit_op_addr16
+ds_jmp:
+        jsr parse_operand_addr
+        bcs sx_fail
+        lda #$004C              ; JMP abs
+        jmp emit_op_addr16
+
+sx_fail:
+        jmp ds_fail
+ds_inx:
+        lda #$00E8
+        jmp emit_byte_val
+ds_iny:
+        lda #$00C8
+        jmp emit_byte_val
+ds_dex:
+        lda #$00CA
+        jmp emit_byte_val
+ds_dey:
+        lda #$0088
+        jmp emit_byte_val
+ds_tax:
+        lda #$00AA
+        jmp emit_byte_val
+ds_txa:
+        lda #$008A
+        jmp emit_byte_val
+ds_tay:
+        lda #$00A8
+        jmp emit_byte_val
+ds_tya:
+        lda #$0098
+        jmp emit_byte_val
+ds_tsx:
+        lda #$00BA
+        jmp emit_byte_val
+ds_txs:
+        lda #$009A
+        jmp emit_byte_val
+ds_clv:
+        lda #$00B8
+        jmp emit_byte_val
+ds_cld:
+        lda #$00D8
+        jmp emit_byte_val
+ds_sed:
+        lda #$00F8
+        jmp emit_byte_val
+ds_cli:
+        lda #$0058
+        jmp emit_byte_val
+ds_sei:
+        lda #$0078
+        jmp emit_byte_val
+
+; ds_acc_or_abs: 'A' -> acc opcode in imm_op, else abs opcode in abs_op
+ds_dec:
+        jmp dec_lookup               ; tail: acc_or_abs emits and returns
+ds_asl:
+        jmp asl_lookup               ; tail: acc_or_abs emits and returns
+ds_lsr:
+        jmp lsr_lookup               ; tail: acc_or_abs emits and returns
+ds_rol:
+        jmp rol_lookup               ; tail: acc_or_abs emits and returns
+ds_ror:
+        jmp ror_lookup               ; tail: acc_or_abs emits and returns
+
+; acc_or_abs pattern: A-operand -> acc opcode, else parse addr -> abs opcode.
+; Uses imm_op/abs_op as scratch for the two opcodes; returns via emit_op_addr16
+; for abs, emit_byte_val for acc. Shared helper: acc_or_abs (X=acc op, Y=abs op)
+acc_or_abs:
+        stx imm_op & $ffff
+        sty abs_op & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcs aoa_err
+        cmp #$0041              ; 'A'
+        beq aoa_acc
+        cmp #$0061              ; 'a'
+        beq aoa_acc
+        jsr parse_operand_addr
+        bcs aoa_err
+        lda abs_op & $ffff
+        jmp emit_op_addr16
+aoa_acc:
+        inc src_pos & $ffff
+        lda imm_op & $ffff
+        jmp emit_byte_val
+aoa_err:
+        sec
+        rts
+dec_lookup:
+        ldx #$003A              ; DEC A
+        ldy #$00CE              ; DEC abs
+        jsr acc_or_abs
+        rts
+asl_lookup:
+        ldx #$000A
+        ldy #$000E
+        jsr acc_or_abs
+        rts
+lsr_lookup:
+        ldx #$004A
+        ldy #$004E
+        jsr acc_or_abs
+        rts
+rol_lookup:
+        ldx #$002A
+        ldy #$002E
+        jsr acc_or_abs
+        rts
+ror_lookup:
+        ldx #$006A
+        ldy #$006E
+        jsr acc_or_abs
+        rts
 
 ds_dot_byte:
         jsr skip_ws_inline
@@ -2016,6 +2384,29 @@ mn_no:
         lda #1
         rts
 
+; match_name: X = name ptr (DATA, null-terminated). A=0 on match, 1 else.
+match_name:
+        stx PTR                 ; dp cell
+        ldy #0
+        sep #$20
+mnm_l:  lda (PTR),y
+        beq mnm_end
+        cpy tok_len & $ffff
+        bcs mnm_no
+        cmp tok_buf & $ffff,y
+        bne mnm_no
+        iny
+        jmp mnm_l
+mnm_end:
+        cpy tok_len & $ffff
+        bne mnm_no
+        rep #$30
+        lda #0
+        rts
+mnm_no: rep #$30
+        lda #1
+        rts
+
 match_dot_word:
         lda tok_len & $ffff
         cmp #5
@@ -2288,6 +2679,41 @@ rel_op:      .word 0
 op_val:      .word 0
 tmp_byte:    .word 0
 res_cnt:     .word 0
+
+nm_adc:      .byte "ADC",0
+nm_sbc:      .byte "SBC",0
+nm_cmp:      .byte "CMP",0
+nm_eor:      .byte "EOR",0
+nm_bit:      .byte "BIT",0
+nm_cpx:      .byte "CPX",0
+nm_cpy:      .byte "CPY",0
+nm_stx:      .byte "STX",0
+nm_sty:      .byte "STY",0
+nm_jmp:      .byte "JMP",0
+nm_inx:      .byte "INX",0
+nm_iny:      .byte "INY",0
+nm_dex:      .byte "DEX",0
+nm_dey:      .byte "DEY",0
+nm_tax:      .byte "TAX",0
+nm_txa:      .byte "TXA",0
+nm_tay:      .byte "TAY",0
+nm_tya:      .byte "TYA",0
+nm_tsx:      .byte "TSX",0
+nm_txs:      .byte "TXS",0
+nm_clv:      .byte "CLV",0
+nm_cld:      .byte "CLD",0
+nm_sed:      .byte "SED",0
+nm_cli:      .byte "CLI",0
+nm_sei:      .byte "SEI",0
+nm_dec:      .byte "DEC",0
+nm_asl:      .byte "ASL",0
+nm_lsr:      .byte "LSR",0
+nm_rol:      .byte "ROL",0
+nm_ror:      .byte "ROR",0
+nm_bmi:      .byte "BMI",0
+nm_bpl:      .byte "BPL",0
+nm_bvc:      .byte "BVC",0
+nm_bvs:      .byte "BVS",0
 
 tok_buf:     .res SYM_LEN
 sym_names:   .res MAX_SYM * SYM_LEN

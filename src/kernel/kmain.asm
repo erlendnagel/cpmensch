@@ -2216,8 +2216,7 @@ li_fdc: tya
         lda (K_FDP),y         ; caller fd cell (u16 OFT index)
         sta K_P0
         phy
-        tya
-        lsr a
+        tya                     ; Y is already 2*fd here (see asl above)
         clc
         adc K_L6
         clc

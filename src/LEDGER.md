@@ -881,3 +881,21 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Lowercase mnemonics already work (parse_token uppercases a-z).
 - Emulator-verified byte-exact incl. a full program mixing all of the
   above. rebuild.sh 13/13 green.
+
+## D52 — asm618 opcode batch + two pass-2 corruption bugs fixed (2026-12-04)
+- New opcodes via compact match_name (string table in DATA): ADC SBC CMP
+  EOR BIT (imm/abs, M width), CPX CPY (X width), STX STY JMP (abs), INX
+  INY DEX DEY TAX TXA TAY TYA TSX TXS CLV CLD SED CLI SEI (implied),
+  DEC/ASL/LSR/ROL/ROR (A or abs via acc_or_abs), BMI BPL BVC BVS (rel8).
+- Bug: main reset src_pos/code_len with `stz` before each pass; emulator
+  STZ is 1 byte, so sources >255 bytes left src_pos=$0100 in pass 2.
+  16-bit clears now. (D48 trap again.)
+- Bug: ds_dec/asl/lsr/rol/ror did `jsr x_lookup` then unconditionally
+  emitted an abs op -> every acc/abs shift op emitted garbage extra bytes.
+  Now tail `jmp x_lookup`.
+- Verified byte-exact vs host ca65 (16-bit mode) on a 39-line program
+  covering all new opcodes; /out.x65 on disk is byte-identical to the
+  reference o65. rebuild.sh 13/13 green.
+- Known issue: crc32 of a file written earlier in the SAME session can be
+  nondeterministic (stale/async SD visibility after write) — file on disk
+  is correct; fresh-boot read is correct. Track with the async-SD item.
