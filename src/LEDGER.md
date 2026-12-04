@@ -815,3 +815,10 @@ Landed on vibe/phase2-ls-2d18ba (PR #24):
   (C711EDC8 vs actual 5B63F229) — multi-block fs_read/cache path returns
   wrong bytes; this also explains spawned large applets landing on `halt`.
   Next dig: per-block fs_read/cache_get trace on that file.
+
+## D47 — o65asm improvement note: track M/X widths across REP/SEP (2026-12-04)
+When extending o65asm.asm, remember that REP/SEP change the M ($20) and X
+($10) accumulator/index widths; the assembler must track current M/X state
+per instruction so immediate/addressing-mode operand widths are emitted
+correctly (e.g. LDA #$1234 is 2-byte imm in 16-bit M, error/1-byte in 8-bit).
+Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
