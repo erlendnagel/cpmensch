@@ -60,5 +60,5 @@ for t in tests/*.t65; do
 done
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup
 printf 'echo CP/MENSCH READY\n' > build/rc.cmd
-python3 tools/host/mksd.py build/sd.img 4096 $APPLETS "etc/rc.cmd=build/rc.cmd" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD"
+python3 tools/host/mksd.py build/sd.img 4096 $APPLETS "etc/rc.cmd=build/rc.cmd" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD"
 python3 tools/host/mksd.py --fsck build/sd.img
