@@ -42,13 +42,14 @@ O_CREAT    = $0100
 O_TRUNC    = $0200
 CTL_UNLINK = 4
 
-; shell DP layout (D-relative):
-;   $18-$19  PTR: image-bank pointer scratch for (PTR),y
-;   $20-$DF  line copy / argv strings / path scratch
-;   $E0-$FF  argv pointer table (u16 DP-relative offsets)
-PTR      = $18
+; shell DP layout (D-relative; kernel owns $40+ in every task DP: FDTBL $40,
+; cwd $60 -- the working line lives in the image bank as linedp, not here):
+;   $00-$3F  line copy (DP; kernel owns $40+ : FDTBL $40, cwd $60)
+;   $D8-$D9  PTR: image-bank pointer scratch for (PTR),y
+;   $E0-$FF  argv pointer table (u16 DP-relative line offsets)
+PTR      = $D8
+LINE_DP  = $00
 ARGV_TBL = $E0
-LINE_DP  = $20
 
         .segment "CODE"
 start:
@@ -142,7 +143,8 @@ emit1:  pha
         phy
         php
         sep #$20
-        sta keybuf & $ffff
+        sta keybuf & $ffff      ; 8-bit: 16-bit store would clobber the next cell
+        rep #$30                ; 16-bit: "lda #1" in 8-bit mode keeps A's high byte
         lda #1
         ldx #(keybuf & $ffff)
         ldy #1
@@ -161,11 +163,20 @@ ex_c:   lda linebuf & $ffff,x
         beq ex_cd
         sta LINE_DP,x           ; dp,X
         inx
-        cpx #191
+        cpx #63
         bne ex_c
 ex_cd:  lda #0
         sta LINE_DP,x
         rep #$30
+        jsr chk_for             ; for bodies keep $name for per-iteration expand
+        bcs ex_for
+        jsr expand_line         ; $name expansion before tokenizing (ledger D40)
+        bra exec_dp
+ex_for: jsr do_for
+        rts
+
+; exec_dp: execute the statement already in LINE_DP (pipeline or single).
+exec_dp:
         lda #$FFFF
         sta rsv0 & $ffff
         sta rsv1 & $ffff
@@ -284,7 +295,7 @@ ex_tend: rep #$30
         jsr ex_endword
         rts
 ex_tn:  inx
-        bra ex_tl
+        jmp ex_tl               ; bra out of range after linedp move
 
 ; run_word: ARGV_TBL/argi ready -> builtin in-process or PROC_NEW.
 ; -> pcur = pid ($FFFF = builtin/nothing, $FFFE = not found)
@@ -340,12 +351,347 @@ rw_pwd: jsr bi_pwd
 rw_exit: lda #0
         cop #PROC_EXIT
 
+; ---- for loops + $name expansion (canvas 28 for_stmt, ledger D40) ----
+; for ( var in w1 w2 ... ) { stmt; stmt }  -- single line, body stmts split on
+; ';'. The loop var lives in varname/varval; $name expands in expand_line.
+; v1: no nested for inside a body (foract blocks re-entry).
+
+; is_namech: C=1 if A is [A-Za-z0-9_]; preserves A. 8-bit.
+is_namech:
+        sep #$20                ; set M so ca65 emits 8-bit immediates below
+        cmp #'A'
+        bcc inc_no
+        cmp #'Z'+1
+        bcc inc_yes
+        cmp #'a'
+        bcc inc_no
+        cmp #'z'+1
+        bcc inc_yes
+        cmp #'0'
+        bcc inc_no
+        cmp #'9'+1
+        bcc inc_yes
+        cmp #'_'
+        beq inc_yes
+inc_no: clc
+        rts
+inc_yes: sec
+        rts
+
+; expand_line: expand $name in LINE_DP (via expbuf), copy back. Enters/exits 16-bit.
+expand_line:
+        sep #$20
+        ldx #0                  ; read idx in LINE_DP (dp,X)
+        ldy #0                  ; write idx in expbuf (image bank)
+xl_l:   lda LINE_DP,x
+        beq xl_done
+        cmp #'$'
+        bne xl_emit
+        ; parse name at x+1 into vartmp
+        inx
+        lda #0
+        sta i & $ffff           ; name length (low byte)
+xl_n:   lda LINE_DP,x
+        beq xl_nend
+        cmp #' '
+        beq xl_nend
+        jsr is_namech
+        bcc xl_nend
+        stx exsav & $ffff       ; X doubles as vartmp index; save line cursor
+        sta ch & $ffff
+        lda i & $ffff
+        tax
+        lda ch & $ffff
+        sta vartmp & $ffff,x
+        inc i & $ffff
+        ldx exsav & $ffff
+        inx
+        bra xl_n
+xl_nend:stx exsav & $ffff
+        lda i & $ffff
+        tax
+        lda #0
+        sta vartmp & $ffff,x
+        lda i & $ffff
+        beq xl_dollar           ; "$" alone: emit literally
+        ; compare vartmp with varname; line cursor already saved in exsav
+        ldx #0
+xl_cmp: lda vartmp & $ffff,x
+        cmp varname & $ffff,x
+        bne xl_unknown
+        cmp #0                  ; A still = vartmp,x: NUL on both -> full match
+        beq xl_match
+        inx
+        bra xl_cmp
+xl_match:
+        ; equal: copy varval into expbuf
+        ldx #0
+xl_v:   lda varval & $ffff,x
+        beq xl_vdone
+        sta expbuf & $ffff,y
+        iny
+        inx
+        bra xl_v
+xl_vdone:
+        ldx exsav & $ffff
+        bra xl_l
+xl_unknown:
+        ; unknown var: expand to empty
+        ldx exsav & $ffff
+        bra xl_l
+xl_dollar:
+        lda #'$'
+        sta expbuf & $ffff,y
+        iny
+        bra xl_l
+xl_emit: sta expbuf & $ffff,y
+        iny
+        inx
+        jmp xl_l                ; bra out of range after linedp move
+xl_done: lda #0
+        sta expbuf & $ffff,y
+        ; copy expbuf back to LINE_DP (cap 191)
+        ldx #0
+xl_c:   lda expbuf & $ffff,x
+        sta LINE_DP,x
+        beq xl_rts
+        inx
+        cpx #63
+        bne xl_c
+        lda #0
+        sta LINE_DP,x
+xl_rts: rep #$30
+        rts
+
+; chk_for: C=1 if LINE_DP starts with "for" + boundary and foract==0. Any mode.
+chk_for:
+        lda foract & $ffff
+        and #$00FF
+        bne cf_no
+        sep #$20
+        lda LINE_DP
+        cmp #'f'
+        bne cf_no
+        lda LINE_DP+1
+        cmp #'o'
+        bne cf_no
+        lda LINE_DP+2
+        cmp #'r'
+        bne cf_no
+        lda LINE_DP+3
+        cmp #' '
+        beq cf_yes
+        cmp #'('
+        beq cf_yes
+cf_no:  rep #$30
+        clc
+        rts
+cf_yes: rep #$30
+        sec
+        rts
+
+; do_for: LINE_DP = "for ( name in words ) { body }".  Enters/exits 16-bit.
+; X = line index (DP cells are dp/dp,X only - never ,y), Y = scratch write
+; index. Positions saved in cells.
+do_for: sep #$20
+        bra df_syn_t0
+df_syn_t: jmp df_syn
+df_syn_t0:
+        ldx #3                  ; past "for"
+df_sp1: lda LINE_DP,x
+        beq df_syn_t
+        cmp #' '
+        beq df_sp1n
+        cmp #'('
+        bne df_syn_t
+        bra df_paren
+df_sp1n: inx
+        bra df_sp1
+df_paren: inx
+df_sp2: lda LINE_DP,x
+        beq df_syn_t
+        cmp #' '
+        beq df_sp2n
+        bra df_name
+df_sp2n: inx
+        bra df_sp2
+df_name: ldy #0
+df_nl:  lda LINE_DP,x
+        beq df_syn_t
+        cmp #' '
+        beq df_nend
+        cmp #')'
+        beq df_nend
+        sta varname & $ffff,y
+        iny
+        inx
+        bra df_nl
+df_nend: lda #0
+        sta varname & $ffff,y
+df_sp3: lda LINE_DP,x
+        beq df_syn_t
+        cmp #' '
+        beq df_sp3n
+        bra df_in
+df_sp3n: inx
+        bra df_sp3
+df_in:  lda LINE_DP,x
+        cmp #'i'
+        bne df_syn_t
+        lda LINE_DP+1,x
+        cmp #'n'
+        bne df_syn_t
+        lda LINE_DP+2,x
+        cmp #' '
+        beq df_inok
+        cmp #0
+        beq df_syn_t
+        bra df_syn_t
+df_inok: inx
+        inx
+df_sp4: lda LINE_DP,x
+        cmp #' '
+        beq df_sp4n
+        cmp #')'
+        beq df_list
+        cmp #0
+        beq df_syn_t
+        bra df_list
+df_sp4n: inx
+        bra df_sp4
+df_syn_t2: jmp df_syn
+df_list: stx liststart & $ffff  ; x = first word of the list
+        ; scan to ')' -> closep
+        lda #0
+        sta i & $ffff
+df_sc:  lda LINE_DP,x
+        beq df_syn_t2
+        cmp #')'
+        beq df_gotclose
+        inx
+        bra df_sc
+df_gotclose:
+        stx closep & $ffff
+        inx
+df_sp5: lda LINE_DP,x
+        beq df_syn_t2
+        cmp #' '
+        beq df_sp5n
+        cmp #'{'
+        bne df_syn_t2
+        bra df_body
+df_sp5n: inx
+        bra df_sp5
+df_body: inx
+        stx bodystart & $ffff
+        lda #1
+        sta i & $ffff           ; brace depth
+df_bd:  lda LINE_DP,x
+        beq df_syn_t2
+        cmp #'{'
+        bne df_bd1
+        inc i & $ffff
+df_bd1: cmp #'}'
+        bne df_bd2
+        dec i & $ffff
+        lda i & $ffff
+        beq df_bend
+df_bd2: inx
+        bra df_bd
+df_bend: stx bodyend & $ffff   ; x = index of matching '}'
+        ; copy body [bodystart, bodyend) into forbuf, NUL-terminated
+        ldx bodystart & $ffff   ; read idx
+        ldy #0                  ; forbuf write idx
+df_bc:  cpx bodyend & $ffff
+        beq df_bcd
+        lda LINE_DP,x
+        sta forbuf & $ffff,y
+        inx
+        iny
+        bra df_bc
+df_bcd: lda #0
+        sta forbuf & $ffff,y
+        ; run: for each word in [liststart, closep): set varval, run body
+        lda #1
+        sta foract & $ffff
+        ldx liststart & $ffff
+df_wl:  lda linebuf & $ffff,x   ; word list scanned from linebuf: df_runbody rewrites LINE_DP
+        beq df_wdone
+        cmp #')'
+        beq df_wdone
+        cmp #' '
+        beq df_wln
+        ldy #0
+df_wc:  lda linebuf & $ffff,x
+        beq df_wend
+        cmp #')'
+        beq df_wend
+        cmp #' '
+        beq df_wend
+        sta varval & $ffff,y
+        inx
+        iny
+        bra df_wc
+df_wend: lda #0
+        sta varval & $ffff,y
+        sty varlen & $ffff
+        stx fxsav & $ffff       ; df_runbody clobbers X
+        jsr df_runbody
+        ldx fxsav & $ffff
+        bra df_wl
+df_wln:  inx
+        bra df_wl
+df_wdone: lda #0
+        sta foract & $ffff
+        rep #$30
+        rts
+
+df_syn: rep #$30
+        lda #1
+        ldx #(errsyn & $ffff)
+        ldy #errsynlen
+        cop #IO_WRITE
+        rts
+
+; df_runbody: run forbuf (stmts separated by ';') with the current varval.
+; 8-bit in/out.
+df_runbody:
+        sep #$20                ; set M so ca65 emits 8-bit immediates below
+        ldy #0
+df_bl:  ldx #0
+df_bc2: lda forbuf & $ffff,y
+        beq df_bend2
+        cmp #';'
+        beq df_bend2
+        sta LINE_DP,x
+        inx
+        iny
+        bra df_bc2
+df_bend2:
+        lda #0
+        sta LINE_DP,x
+        cpx #0
+        beq df_bnext
+        phy
+        rep #$30
+        jsr expand_line
+        jsr exec_dp
+        sep #$20
+        ply
+df_bnext:
+        lda forbuf & $ffff,y
+        beq df_bdone
+        iny                     ; skip ';'
+        bra df_bl
+df_bdone: rts
+
 ; ---- pipelines (Step 3, canvas 28): `a | b | c` ----
 ; ex_pipe: nstage stages in LINE_DP separated by '|'. Pipes pr[i]/pw[i] are
 ; wired per stage; the parent closes its pipe cells after each stage so pipe
 ; EOF (OFT refcount < 2) triggers correctly; all stage pids are waited and
 ; lastst = last stage's exit status ($?).
 ex_pipe:
+        rep #$30                ; entered via jmp from 16-bit code; pin the mode
         lda #0
         sta pix & $ffff
 ep_mk:  lda pix & $ffff
@@ -370,6 +716,7 @@ ep_sp0: lda #0
         sta stg & $ffff
         sta sx & $ffff
 ep_l:   ; tokenize stage from line index sx
+        rep #$30
         lda #LINE_DP
         sta wcur & $ffff
         lda #0
@@ -731,9 +1078,18 @@ pe_h:   lda perr1 & $ffff,x
         inx
         cpx #perr1len
         bne pe_h
-        ldx rpathp & $ffff
-        ldy #perr1len         ; path continues after the prefix
-pe_pl:  lda $00,x             ; dp,X: path byte in the DP line copy
+        ldy #perr1len         ; pathbuf write idx
+        ldx #0                ; path read idx
+pe_pl:  rep #$30
+        txa
+        clc
+        adc rpathp & $ffff
+        sta PTR
+        sep #$20
+        phy
+        ldy #0
+        lda (PTR),y           ; path byte (image bank)
+        ply
         beq pe_pd
         sta pathbuf & $ffff,y
         iny
@@ -810,8 +1166,8 @@ rec_word:
         plp
         rts
 
-; streq: A = image-bank address of NUL-terminated name; compare with the DP
-; word at w0 (word0 of the current stage). C=1 if equal (16-bit in/out)
+; streq: A = image-bank address of NUL-terminated name; compare with the
+; line word at w0 (image-bank address, word0 of the current stage). 16-bit in/out
 streq:  sta namep & $ffff
         ldx #0
 st_l:   stx xidx & $ffff        ; name index (X gets reused for the line addr)
@@ -862,7 +1218,7 @@ be_l:   lda i & $ffff
         clc
         adc #ARGV_TBL
         tax
-        lda $00,x               ; dp,X: word DP offset
+        lda $00,x               ; dp,X: word image-bank offset from ARGV_TBL
         sta wcur & $ffff
         ldy #0
 be_w:   tya
@@ -876,7 +1232,8 @@ be_w:   tya
         jsr emit1
         iny
         bra be_w
-be_we:  inc i & $ffff
+be_we:  rep #$30                ; keep ca65's M tracking in step with runtime
+        inc i & $ffff
         lda i & $ffff
         cmp argi & $ffff
         bcs be_cr
@@ -1034,6 +1391,20 @@ pr:      .res 6                ; pipe read fds, up to 3
 pw:      .res 6                ; pipe write fds
 pid:     .res 8                ; stage pids, up to 4
 keybuf:  .byte 0
+varname: .res 16
+varval:  .res 192
+varlen:  .word 0
+vartmp:  .res 16
+ch:      .byte 0
+expbuf:  .res 256
+forbuf:  .res 192
+foract:  .byte 0
+fxsav:   .word 0               ; do_for word-cursor saved across df_runbody
+exsav:   .word 0               ; expand_line line-cursor saved across $name compare
+liststart: .word 0
+closep:  .word 0
+bodystart: .word 0
+bodyend: .word 0
 linebuf: .res 256
 pathbuf: .res 128
 filebuf: .res 4096
