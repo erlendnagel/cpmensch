@@ -465,8 +465,8 @@ spawn_idle:
         inc K_NEXT_PID
         lda #QUANTUM_TICKS
         sta a:PCB_POOL+P_QUAN,x
-        jsr rq_link_tail
-        rts
+        rts                       ; idle (slot 0) is never in the READY queue:
+                                  ; rq_pick's empty-queue fallback dispatches it (ledger D33)
 
 ; ================= context switch =================
 save_ctx:                       ; A/X/Y/DBR pushed on the task stack, D = task DP, DBR = 0
@@ -518,6 +518,8 @@ rq_rotate:                      ; CUR -> READY at tail, then pick head
         lda #S_READY
         sta a:PCB_POOL+P_STATE,x
         rep #$30
+        cpx #0
+        beq rq_pick               ; never enqueue idle: empty queue means slot 0 (ledger D33)
         jsr rq_link_tail
         ; fall through
 rq_pick:                        ; queue head -> RUN; empty queue -> idle slot 0
@@ -958,9 +960,13 @@ find_by_pid:
         lda #0
         sta K_SLOT
 fbp_l:  jsr slot_off
+        lda a:PCB_POOL+P_STATE,x
+        and #$00FF              ; byte cell: 16-bit load spans P_PID lo (ledger D32)
+        beq fbp_skip            ; S_NEW = unused slot: stale PID must not match
         lda a:PCB_POOL+P_PID,x
         cmp K_P1
         beq fbp_found
+fbp_skip:
         inc K_SLOT
         lda K_SLOT
         cmp #32

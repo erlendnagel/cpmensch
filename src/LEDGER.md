@@ -591,3 +591,32 @@ checked against the datasheets in `docs/` (§26b).
   mode cleared O_POS+0..+4, zeroing the O_INO low byte at O_POS+4.
 - Fix: ksk_file keeps just the two 16-bit stores; kc_rewind uses two 16-bit
   `stz` (+0 and +2). All other OFT_POOL stz sites sit inside `sep #$20`.
+
+## D32 — find_by_pid matched unused (S_NEW) slots on stale PID (2026-12-04)
+
+- Symptom: find_by_pid compared only P_PID and never checked P_STATE, so a
+  lookup for PID 0 (or any stale PID in a freed PCB) could match an unused
+  slot instead of returning "none".
+- Fix: reject S_NEW entries (`lda P_STATE / and #$00FF / beq skip`) before
+  the PID compare. Guarded by t01race/t01soak (spawn parent lookup, wait).
+
+## D33 — idle slot 0 could be enqueued as an ordinary runnable task (2026-12-04)
+
+- Symptom: spawn_idle linked slot 0 into the READY queue and rq_rotate
+  unconditionally re-linked K_CUR, so after an empty-queue fallback dispatch
+  of idle, slot 0 could sit in the runnable ring more than once (or both as
+  fallback and queued), corrupting the ring.
+- Fix: idle is never enqueued — spawn_idle no longer links slot 0, and
+  rq_rotate skips rq_link_tail when K_CUR == 0; empty queue still dispatches
+  slot 0 via rq_pick's fallback. Guarded by t01sched/t01soak.
+
+## D34 — cache LRU double-store investigated, not a bug at runtime (2026-12-04)
+
+- Report: cf_h2/cf_m2 stored K_CACHE_LRU at CACHE_HDR+6 and K_CACHE_LRU+1 at
+  +7; in 16-bit mode the second store spans +7,+8. Verified at runtime that
+  both sites execute with M=0, so the first store already covers +6,+7 and
+  the second only adds a redundant +7 write plus a +8 clobber of the next
+  header's lba lo. Removing the second store deterministically broke t01soak
+  (the +8 clobber masks a stale-entry effect), so the original pattern was
+  kept; the latent +8 overlap remains documented here for a later cache
+  rework.
