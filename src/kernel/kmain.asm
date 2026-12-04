@@ -1475,9 +1475,21 @@ blk2addr:
 ; copy24: K_P0 = count (0 = 65536), K_P1 = src bank, K_P2 = src off,
 ;          K_P3 = dst bank, K_P4 = dst off. Clobbers A/X/Y, K_TMP/K_TMP2.
 copy24:
-        rep #$30                ; 16-bit A/X; X = byte counter (0 = 65536, do-while)
+        rep #$30                ; 16-bit A/X/Y
+        lda K_P1
+        ora K_P3
+        bne c24_slow            ; cross-bank: byte loop (MVN banks are immediates)
         lda K_P0
-        tax
+        dec a                   ; count-1; 0 -> $FFFF = 65536 bytes
+        ldx K_P2                ; src off
+        ldy K_P4                ; dst off
+        phb                     ; MVN sets DBR = dst bank
+        mvn $00,$00             ; bank-0 -> bank-0 block move, one instruction (ledger D37)
+        plb
+        rts
+c24_slow:
+        lda K_P0
+        tax                     ; X = byte counter (0 = 65536, do-while)
         sep #$20                ; 8-bit A: exact byte copy, explicit pointer bytes (ledger D11)
         lda K_P2
         sta K_PTR
@@ -1506,7 +1518,7 @@ c24_a:  inc K_PTR2
         inc K_PTR2+2
 c24_b:  dex
         bne c24_l
-c24_d:  rep #$30
+        rep #$30
         rts
 
 ; ================= PROC_RFORK (sig 10) =================
@@ -5983,9 +5995,11 @@ task1:  ldx #1
         bra demo
 task2:  ldx #2
 demo:   jsr log_slot
-        lda CNT,x
-        inc a
+        sep #$20                ; 8-bit: one-byte counter per slot, no overlap
+        lda CNT,x               ; (16-bit lda/sta made adjacent slots' counters
+        inc a                   ;  share a byte -- ledger D37)
         sta CNT,x
+        rep #$30
         cop #$06                ; PROC_YIELD
         bra demo
 

@@ -644,3 +644,15 @@ checked against the datasheets in `docs/` (§26b).
   which clobbered K_CACHE_LRU lo ($4F) with SBUF+30.
 - Fix: the field copy runs under `sep #$20` (byte-wide), `rep #$30` after.
   Guarded by t00boot/t01race (mount values feed the bitmap/inode math).
+
+## D37 — copy24 bank-0 block copies via MVN; demo task counters made byte-wide (2026-12-04)
+
+- Change: copy24 now uses a one-instruction MVN for bank-0 -> bank-0 copies
+  (banks are immediates, so cross-bank copies keep the byte loop); the t01sched
+  demo tasks pin `sep #$20` around their CNT counters because 16-bit
+  `lda/sta CNT,x` made adjacent slots' counters share a byte.
+- Note: MVN cannot stream a single I/O port (it increments the address), so
+  the CH376 data-port loops stay byte-wise. A 512 B block transfer is
+  ~2-4k instructions, which exceeds the 500 us (1843-cycle) MAXMASKED budget
+  on its own; t01maxmask therefore stays red until SD I/O leaves masked
+  sections (async queue) — see t01maxmask.
