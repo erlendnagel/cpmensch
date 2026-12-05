@@ -1232,3 +1232,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Now: ca65 0 errors, ld65 links to a 20198 B binary; removed from SKIP_WIP,
   packed as /bin/pas816.x65 with doc/pas816.MD. Source stays off /src (>67072 B
   cap). rebuild.sh 17/17 green, fsck clean (498 data blocks).
+
+## D72 — load_image: ppid identity clobbered + argv string overflow (2026-12-05)
+
+- Issue 3b confirmed: in the child-DP identity block, `lda K_L6` clobbered A
+  (parent pid) before `sta (K_TMP),y` wrote DP+$0D, so the child's ppid cell
+  got child_dp+$0D instead of the parent pid. Fixed with pha/pla around it.
+- Issue 3a confirmed: the argv string copy (li_avc) had no bound against the
+  256-byte DP page — long/many args overran the argv table at DP $E0 and then
+  the next task's DP page. Fixed: per-byte bound at child_dp+$E0 with a forced
+  NUL terminator on truncation.
+- Issue 2 (rf_stk frame math) reviewed: count = parent_top - S computed
+  correctly, A/Y patches at sp+6/sp+4 match the COP frame layout — not a bug.
+- Issue 1 reviewed: K_TMP5=$F0-$F1 does not overlap K_PTR/K_PTR2 ($E8-$EE);
+  k_cop runs under sei so IRQ cannot preempt handler scratch cells — not a bug.
+- Still open (RFNOWAIT hang): save_ctx stores P_DBR/P_PBR from stack offsets
+  (lds 0 / lds 13) that do not match the k_irq frame layout (P 0, PC 1-2,
+  PBR 3, A 4-5, Y 6-7, X 8-9, DBR 10-11) — observed P_PBR of a running child
+  zeroed during an IRQ. switch_out restores DBR from the stack, so this may be
+  benign for execution, but the offsets need reconciling per call site.
+  rebuild.sh 17/17 green.

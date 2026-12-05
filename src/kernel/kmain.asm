@@ -2427,10 +2427,12 @@ li_fd_done:
         sta (K_TMP),y           ; DP+$0C = pid lo
         ldx K_CUR
         lda a:PCB_POOL+P_PID,x
+        pha                     ; parent pid: lda K_L6 below would clobber A (ledger D72)
         lda K_L6
         clc
         adc #$0D
         sta K_TMP
+        pla
         sta (K_TMP),y           ; DP+$0D = ppid lo
         lda K_L6
         clc
@@ -2495,8 +2497,15 @@ li_avc: lda (K_TMP2),y
         beq li_avn
         inc K_TMP2
         inc K_TMP
+        lda K_TMP
+        sec
+        sbc K_L6
+        cmp #$00E0              ; strings must not overrun the argv table at DP $E0
+        bcs li_avt              ; (or the next task's DP page past $FF) (ledger D72)
         iny
         bne li_avc
+li_avt: lda #0
+        sta (K_TMP),y           ; terminate truncated string
 li_avn: lda K_TMP
         sta K_P1
         ldy K_P4
