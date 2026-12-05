@@ -14,6 +14,7 @@ IO_CTL    = 70
 IO_GETWD  = 78
 O_RDONLY  = $0001
 EAGAIN    = 11
+ENOTDIR   = 20
 CTL_REWIND  = 2
 CTL_READDIR = 3
 
@@ -46,6 +47,7 @@ start:
         adc #2                  ; argv[1] cell at X+2
         tax
         lda $00,x               ; dp,X: argv[1] DP offset
+        sta arg1 & $ffff        ; saved for the ENOTDIR file fallback
         clc
         adc dpbase & $ffff      ; bank-0 absolute path
         tax
@@ -107,7 +109,41 @@ ls_open_err:
         lda #1
         bra ls_ex
 ls_ctl_err:
-        lda #(em_ctl & $ffff)
+        sep #$20
+        lda $00                 ; errno
+        cmp #ENOTDIR
+        rep #$30
+        bne ls_ctle
+        lda arg1 & $ffff
+        beq ls_ctle             ; no path arg (cwd): real readdir error
+        ; path is a regular file: list it by printing the argument (as real
+        ; ls does for e.g. an expanded glob match)
+        sep #$20
+        ldx arg1 & $ffff        ; DP offset of the path string
+        ldy #0
+ls_pf:  lda $00,x               ; dp,X: path byte (no dp,Y on 65816)
+        sta buf & $ffff,y       ; abs,Y: image-bank buffer
+        beq ls_pfd
+        inx
+        iny
+        bra ls_pf
+ls_pfd: lda #13
+        sta buf & $ffff,y
+        iny
+        lda #10
+        sta buf & $ffff,y
+        iny
+        rep #$30
+        tya
+        sta wlen & $ffff
+        lda #(buf & $ffff)
+        sta wptr & $ffff
+        lda #1
+        sta wfd & $ffff
+        jsr wrbuf
+        lda #0
+        bra ls_ex
+ls_ctle: lda #(em_ctl & $ffff)
         ldx #em_ctl_len
         jsr errmsg
         lda #1
@@ -224,6 +260,7 @@ buf:    .res 64
 pathbuf:.res 128
 decbuf: .res 8
 dpbase: .word 0
+arg1:   .word 0
 fd:     .word 0
 nlen:   .word 0
 wptr:   .word 0

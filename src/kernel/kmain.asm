@@ -6048,6 +6048,10 @@ kc2_badf:
         lda #EBADF
         sec
         rts
+kc_rd_notdir:
+        lda #ENOTDIR
+        sec
+        rts
 kc_getdev:
         ldx K_L3
         lda a:OFT_POOL+O_INO,x
@@ -6063,7 +6067,11 @@ kc_rewind:
 kc_readdir:
         ; copy next dirent (32 B) at pos into caller DP $08; A = ino or 0
         ldx K_L3
-        lda a:OFT_POOL+O_INO,x
+        lda a:OFT_POOL+O_TYPE,x
+        and #$00FF              ; byte cell: 16-bit load spans O_MODE
+        cmp #T_DIR
+        bne kc_rd_notdir        ; READDIR on a file must error (ls -f test),
+        lda a:OFT_POOL+O_INO,x  ; not return the file content as dirents
         sta K_P3
         lda a:OFT_POOL+O_POS,x
         sta K_L4                ; pos for the end check (fs_size clobbers K_P4)

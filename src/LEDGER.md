@@ -1126,3 +1126,17 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   Test sites (bm_test_slot, dp_alloc, oft_alloc, bt_free) had the same class
   of wrong Z from the spanned 16-bit and. t02sys golden regenerated at 300M
   steps; rebuild.sh 16/16 green.
+
+## D65 — READDIR on a regular file returned file content as dirents (2026-12-05)
+
+- Symptom: `ls /etc/*.cmd` (and any `ls <file>`) printed fragments of the
+  file's content instead of the name. Root cause: kc_readdir never checked
+  the OFT type, so on a regular file it read 32-byte "dirents" straight from
+  the file data until pos >= size. Fix: kc_readdir now requires O_TYPE ==
+  T_DIR and returns ENOTDIR otherwise (this is also what the shell's -f test
+  relies on). ls.asm: when the path argument is a regular file, ls now prints
+  the argument itself + CRLF (real ls behavior for expanded glob matches)
+  instead of "readdir failed". The EOF check `pos >= size -> end` in
+  kc_readdir was already correct (bcs on pos cmp size). Verified: ls /etc/*.cmd
+  -> /etc/rc.cmd, ls /etc -> rc.cmd, ls /nonexistent -> open failed (2).
+  rebuild.sh 16/16 green.
