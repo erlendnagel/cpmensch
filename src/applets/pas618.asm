@@ -156,9 +156,6 @@ pp_err:
         sec
         rts
 
-; -------------------------------------------------------------------
-; parse_compound_block: 'begin' ( <stmt> | ';' )* 'end'
-; -------------------------------------------------------------------
 parse_compound_block:
         lda cur_tok_type & $ffff
         cmp #TOK_KW_BEGIN
@@ -217,9 +214,6 @@ ps_writeln:
 ps_assign:
         jmp parse_assign_stmt
 
-; -------------------------------------------------------------------
-; parse_var_decl_block: var <id>, ... : integer;
-; -------------------------------------------------------------------
 parse_var_decl_block:
         jsr lexer_next_token
 
@@ -264,15 +258,12 @@ pv_err:
         sec
         rts
 
-; -------------------------------------------------------------------
-; parse_if_stmt: if <expr> ( '=' | '<' | '>' ) <expr> then <stmt>
-; -------------------------------------------------------------------
 parse_if_stmt:
         jsr lexer_next_token
 
         inc lbl_seq & $ffff
         lda lbl_seq & $ffff
-        pha                     ; save unique label ID across nested constructs
+        pha
 
         jsr parse_expr
         bcs pif_err_pop
@@ -326,21 +317,12 @@ pif_err:
         sec
         rts
 
-; -------------------------------------------------------------------
-; parse_while_stmt: while <expr> ( '=' | '<' | '>' ) <expr> do <stmt>
-; Emits:
-;   _wh_top_<id>:
-;       <cond> -> jump to _wh_end_<id> when false
-;       <stmt>
-;       bra _wh_top_<id>
-;   _wh_end_<id>:
-; -------------------------------------------------------------------
 parse_while_stmt:
-        jsr lexer_next_token    ; consume 'while'
+        jsr lexer_next_token
 
         inc lbl_seq & $ffff
         lda lbl_seq & $ffff
-        pha                     ; save loop label ID on stack for nesting
+        pha
 
         sta cur_lbl_id & $ffff
         jsr emit_while_top_label
@@ -561,9 +543,6 @@ ewel_err:
         sec
         rts
 
-; -------------------------------------------------------------------
-; parse_writeln_stmt: writeln ( <expr> )
-; -------------------------------------------------------------------
 parse_writeln_stmt:
         jsr lexer_next_token
         lda cur_tok_type & $ffff
@@ -590,9 +569,6 @@ pws_err:
         sec
         rts
 
-; -------------------------------------------------------------------
-; parse_assign_stmt: <target_id> := <expr>
-; -------------------------------------------------------------------
 parse_assign_stmt:
         jsr find_var
         bcs pas_err
@@ -614,9 +590,6 @@ pas_err:
         sec
         rts
 
-; -------------------------------------------------------------------
-; parse_expr: <term> ( ( '+' | '-' ) <term> )*
-; -------------------------------------------------------------------
 parse_expr:
         jsr parse_term
         bcs pe_err
@@ -662,9 +635,6 @@ pe_err:
         sec
         rts
 
-; -------------------------------------------------------------------
-; parse_term: <int_literal> | <var_ident> | '(' <expr> ')'
-; -------------------------------------------------------------------
 parse_term:
         lda cur_tok_type & $ffff
         cmp #TOK_INT
@@ -882,7 +852,7 @@ lmk_loop:
         beq lmk_not_found
 
         sta kw_ptr & $ffff
-        lda kw_table+2 & $ffff
+        lda kw_table+2 & $ffff,x
         sta kw_type & $ffff
 
         ldy #0
@@ -1157,89 +1127,123 @@ fud_show:
         rts
 
 add_var:
+        rep #$30
         lda var_cnt & $ffff
         cmp #MAX_VARS
         bcs av_full
-        asl a: asl a: asl a: asl a
-        sta tmp_off & $ffff
+
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(var_names & $ffff)
+        sta var_slot_ptr & $ffff
+
         ldx #0
 av_copy:
         cpx cur_tok_len & $ffff
         bcs av_zero
-        sep #$20
+
         lda cur_tok_str & $ffff,x
-        phx
+        and #$00FF
+        sta tmp_ch & $ffff
+
         txa
         clc
-        adc tmp_off & $ffff
-        tax
-        sta var_names & $ffff,x
-        plx
+        adc var_slot_ptr & $ffff
+        sta tmp_addr & $ffff
+
+        sep #$20
+        lda tmp_ch & $ffff
+        sta (tmp_addr)
         rep #$30
         bra av_next
+
 av_zero:
-        sep #$20
-        lda #0
-        phx
         txa
         clc
-        adc tmp_off & $ffff
-        tax
-        sta var_names & $ffff,x
-        plx
+        adc var_slot_ptr & $ffff
+        sta tmp_addr & $ffff
+
+        sep #$20
+        lda #0
+        sta (tmp_addr)
         rep #$30
+
 av_next:
         inx
         cpx #VAR_LEN
         bcc av_copy
+
         inc var_cnt & $ffff
         clc
         rts
+
 av_full:
         sec
         rts
 
 find_var:
+        rep #$30
         stz var_idx & $ffff
 fv_loop:
         lda var_idx & $ffff
         cmp var_cnt & $ffff
         bcs fv_miss
-        asl a: asl a: asl a: asl a
-        sta tmp_off & $ffff
+
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(var_names & $ffff)
+        sta var_slot_ptr & $ffff
+
         ldx #0
 fv_cmp:
         cpx cur_tok_len & $ffff
         beq fv_end_chk
-        sep #$20
+
         lda cur_tok_str & $ffff,x
-        phx
+        and #$00FF
+        sta tmp_ch & $ffff
+
         txa
         clc
-        adc tmp_off & $ffff
-        tax
-        cmp var_names & $ffff,x
-        plx
+        adc var_slot_ptr & $ffff
+        sta tmp_addr & $ffff
+
+        sep #$20
+        lda (tmp_addr)
         rep #$30
+        and #$00FF
+        cmp tmp_ch & $ffff
         bne fv_next
+
         inx
         bra fv_cmp
+
 fv_end_chk:
-        sep #$20
         txa
         clc
-        adc tmp_off & $ffff
-        tax
-        lda var_names & $ffff,x
+        adc var_slot_ptr & $ffff
+        sta tmp_addr & $ffff
+
+        sep #$20
+        lda (tmp_addr)
         rep #$30
         and #$00FF
         bne fv_next
+
         lda var_idx & $ffff
         clc
         rts
+
 fv_next:
         inc var_idx & $ffff
         bra fv_loop
+
 fv_miss:
         sec
         rts
@@ -1556,6 +1560,8 @@ num_cnt:      .word 0
 hex_tmp:      .word 0
 tmp_off:      .word 0
 tmp_ch:       .word 0
+var_slot_ptr: .word 0
+tmp_addr:     .word 0
 
 cur_tok_type: .word 0
 cur_tok_val:  .word 0
@@ -1569,3 +1575,4 @@ var_names:    .res MAX_VARS * VAR_LEN
 src_buf:      .res MAX_SRC
 hex_buf:      .res 8
 dec_buf:      .res 16
+
