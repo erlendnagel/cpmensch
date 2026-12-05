@@ -1863,23 +1863,23 @@ rf_cs_d:txa
         sec
         sbc K_P5
         sta K_P0                ; count
-        cmp #$0200              ; frame deeper than one $200 stack slice: copy only the
-        bcc rf_ck               ; top $200 B, else the child slice underflows into the
-        lda K_P5                ; parent's slice and the two tasks share a stack
-        clc                     ; (observed: child P_SP $46F1 inside slot 3's $4600-$4800)
-        adc K_P0
-        sec
-        sbc #$0200
-        sta K_P5                ; src = parent_top - $200 (ledger D75)
-        lda #$0200
+        cmp #$0200              ; frame deeper than one $200 slice: cap the count only --
+        bcc rf_ck               ; src stays at the frame base S, else the child slice
+        lda #$0200              ; underflows into the parent's (ledger D75)
         sta K_P0                ; count = $200
-rf_ck:  ; child frame must be the switch_out layout [DBR 1, X 2-3, Y 4-5, A 6-7,
-        ; P 8, PC 9-10, PBR 11]; the parent COP frame has a dispatch ret word at
-        ; S+1-2 instead of DBR -- drop it, copy from S+3, store DBR at sp+1 (D75)
+rf_ck:  ; child frame = switch_out layout [DBR 1, X 2-3, Y 4-5, A 6-7, P 8,
+        ; PC 9-10, PBR 11]; parent COP frame has a dispatch ret word at S+1-2
+        ; instead of DBR: copy from S+3 to child_sp+2, store DBR at sp+1 (D75)
         lda #0
         sta K_P1                ; src bank
         lda K_P5
-        sta K_P2                ; src off = S (verbatim frame copy)
+        clc
+        adc #3
+        sta K_P2                ; src off = S+3
+        lda K_P0
+        sec
+        sbc #3
+        sta K_P0                ; len = count-3
         lda K_TMP4
         asl a
         asl a
@@ -1894,11 +1894,24 @@ rf_ck:  ; child frame must be the switch_out layout [DBR 1, X 2-3, Y 4-5, A 6-7,
         adc #STK_POOL+$200      ; child_top
         sec
         sbc K_P0
-        sta K_P4                ; dst = child_top - count
-        sta K_TMP2              ; child sp
+        sec
+        sbc #1
+        sta K_P4                ; dst = child_top - len - 1 = child_sp + 2
+        sec
+        sbc #2
+        sta K_TMP2              ; child sp = child_top - count
         lda #0
         sta K_P3                ; dst bank
         jsr copy24
+        lda K_TMP2
+        clc
+        adc #1
+        sta K_TMP
+        sep #$20
+        ldy #0
+        lda a:KDP+K_CDBR
+        sta (K_TMP),y           ; DBR at child_sp+1
+        rep #$30
         ; patch child frame: A (sp+6) = 0, Y (sp+4) = 0
         lda K_TMP2
         sta K_TMP

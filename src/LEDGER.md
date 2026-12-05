@@ -1296,3 +1296,17 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   Assembles 0 errors, links 20248 B, runs without crashing; full file-mode
   verification pending (it blocks on read in the emulator smoke test).
   rebuild.sh 17/17 green.
+
+## D75 update — rf_stk frame forensics (2026-12-05)
+
+- Byte-level dump at the PROC_RFORK COP: parent frame at S is the k_cop layout
+  [ret 1-2, X 3-4, Y 5-6, A 7-8, P 9, PC 10-11, PBR 12]; switch_out expects
+  [DBR 1, X 2-3, Y 4-5, A 6-7, P 8, PC 9-10, PBR 11]. rf_stk now copies from
+  S+3 to child_sp+2 and stores K_CDBR at child_sp+1; count capped at $200 with
+  src anchored at the frame base. Result: child frame PC/PBR now correct
+  (PBR=1, sane PC), no more wild jumps into kernel data; 17/17 green.
+- Remaining defect: the child resumes with DBR=0 (K_CDBR watch shows a COP
+  arriving with caller DBR=0 right after the fork) -> data reads hit bank 0,
+  applet prints NULs, livelock in save_ctx. The DBR byte stored at child_sp+1
+  reads back 0 — suspect the store's K_TMP/K_TMP2 clobber across copy24.
+  Next: verify K_TMP2 survives copy24 or recompute the store address.
