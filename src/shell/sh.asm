@@ -48,20 +48,44 @@ CTL_UNLINK = 4
 ;   $D8-$D9  PTR: image-bank pointer scratch for (PTR),y
 ;   $E0-$FF  argv pointer table (u16 DP-relative line offsets)
 PTR      = $D8
+PTR2     = $DA
 LINE_DP  = $00
 ARGV_TBL = $E0
+VAR_MAX  = 8
+VAR_SLOT = 144
 
         .segment "CODE"
 start:
         rep #$30
         tdc
         sta dpbase & $ffff      ; absolute bank-0 address of our DP page
+        jsr init_tables         ; DATA .res is not zeroed by the flat loader
         jsr run_rc              ; /etc/rc.cmd once at boot
 main_loop:
         jsr print_prompt
         jsr read_line           ; -> linebuf (image bank), NUL-terminated
         jsr exec_line
         bra main_loop
+
+; init_tables: zero vars/params/pcount (DATA .res cells are uninitialized).
+init_tables:
+        rep #$30
+        ldx #0
+it_v:   stz vars & $ffff,x      ; 16-bit stz clears a byte pair
+        inx
+        inx
+        cpx #VAR_MAX*VAR_SLOT
+        bne it_v
+        ldx #0
+it_p:   stz params & $ffff,x
+        inx
+        inx
+        cpx #1280
+        bne it_p
+        stz pcount & $ffff
+        stz lastst & $ffff
+        stz foract & $ffff
+        rts
 
 ; ---- prompt: cwd path (kernel keeps it at DP $60) + "> " ----
 print_prompt:
@@ -231,7 +255,14 @@ ex_go:  lda rerr & $ffff
         jsr run_word
         lda pcur & $ffff
         cmp #$FFFE
-        bcs ex_rr               ; builtin/nothing or not-found: no pid to wait
+        bcc ex_wait
+        lda pcur & $ffff
+        cmp #$FFFF
+        beq ex_rr               ; builtin: lastst set by the builtin itself
+        lda #1                  ; not found: $? = 1 (canvas 28)
+        sta lastst & $ffff
+        bra ex_rr
+ex_wait:
         cop #PROC_WAIT          ; A = pid; Y = exit status
         bcs ex_rr
         sty lastst & $ffff
@@ -369,7 +400,7 @@ rw_exit: lda #0
 
 ; ---- for loops + $name expansion (canvas 28 for_stmt, ledger D40) ----
 ; for ( var in w1 w2 ... ) { stmt; stmt }  -- single line, body stmts split on
-; ';'. The loop var lives in varname/varval; $name expands in expand_line.
+; ';'. The loop var lives in the var table (var_set); $name expands in expand_line.
 ; v1: no nested for inside a body (foract blocks re-entry).
 
 ; is_namech: C=1 if A is [A-Za-z0-9_]; preserves A. 8-bit.
@@ -394,91 +425,839 @@ inc_no: clc
 inc_yes: sec
         rts
 
-; expand_line: expand $name in LINE_DP (via expbuf), copy back. Enters/exits 16-bit.
+; expand_line: full word expansion (canvas 28): "..."/'...' quoting, \X
+; escapes, $name/${name}/$0-$9/$#/$?, last-component */? globbing (sorted,
+; no match -> literal). LINE_DP -> globuf -> LINE_DP (cap 63). 16-bit in/out.
 expand_line:
-        sep #$20
-        ldx #0                  ; read idx in LINE_DP (dp,X)
-        ldy #0                  ; write idx in expbuf (image bank)
+        rep #$30
+        stz wlen & $ffff        ; current word length (wbuf write idx)
+        stz wglb & $ffff        ; current word has an unquoted glob char
+        stz outlen & $ffff      ; globuf write idx
+        stz dq & $ffff
+        stz sq & $ffff
+        sep #$30                ; 8-bit A and X/Y for the whole scan
+        ldx #0                  ; LINE_DP read idx (scan cursor lives in X)
 xl_l:   lda LINE_DP,x
-        beq xl_done
-        cmp #'$'
-        bne xl_emit
-        ; parse name at x+1 into vartmp
+        beq xl_flush
+        cmp #'\'
+        bne xl_dq
         inx
-        lda #0
-        sta i & $ffff           ; name length (low byte)
-xl_n:   lda LINE_DP,x
-        beq xl_nend
-        cmp #' '
-        beq xl_nend
-        jsr is_namech
-        bcc xl_nend
-        stx exsav & $ffff       ; X doubles as vartmp index; save line cursor
-        sta ch & $ffff
-        lda i & $ffff
-        tax
-        lda ch & $ffff
-        sta vartmp & $ffff,x
-        inc i & $ffff
-        ldx exsav & $ffff
-        inx
-        bra xl_n
-xl_nend:stx exsav & $ffff
-        lda i & $ffff
-        tax
-        lda #0
-        sta vartmp & $ffff,x
-        lda i & $ffff
-        beq xl_dollar           ; "$" alone: emit literally
-        ; compare vartmp with varname; line cursor already saved in exsav
-        ldx #0
-xl_cmp: lda vartmp & $ffff,x
-        cmp varname & $ffff,x
-        bne xl_unknown
-        cmp #0                  ; A still = vartmp,x: NUL on both -> full match
-        beq xl_match
-        inx
-        bra xl_cmp
-xl_match:
-        ; equal: copy varval into expbuf
-        ldx #0
-xl_v:   lda varval & $ffff,x
-        beq xl_vdone
-        sta expbuf & $ffff,y
-        iny
-        inx
-        bra xl_v
-xl_vdone:
-        ldx exsav & $ffff
-        bra xl_l
-xl_unknown:
-        ; unknown var: expand to empty
-        ldx exsav & $ffff
-        bra xl_l
+        lda LINE_DP,x
+        beq xl_flush           ; trailing backslash: drop
+        jsr wput                ; escaped char: literal, never a glob char
+        bra xl_nx
+xl_dq:  cmp #'"'
+        bne xl_sq
+        lda dq & $ffff
+        eor #1
+        sta dq & $ffff
+        bra xl_nx
+xl_sq:  cmp #$27               ; single quote
+        bne xl_sp
+        lda sq & $ffff
+        eor #1
+        sta sq & $ffff
+        bra xl_nx
+xl_sp:  cmp #' '
+        bne xl_dollar
+        lda dq & $ffff
+        ora sq & $ffff
+        bne xl_emit            ; quoted space: part of the word
+        jsr flush_word
+        bra xl_nx
 xl_dollar:
-        lda #'$'
-        sta expbuf & $ffff,y
-        iny
-        ldx exsav & $ffff       ; xl_nend's tax clobbered X; restore line cursor
+        cmp #'$'
+        bne xl_glob
+        jsr expand_param
+        bra xl_nx
+xl_glob: cmp #'*'
+        beq xl_gl
+        cmp #'?'
+        bne xl_emit
+xl_gl:  lda dq & $ffff
+        ora sq & $ffff
+        bne xl_emit            ; quoted glob char: literal
+        lda #1
+        sta wglb & $ffff
+xl_emit: lda LINE_DP,x         ; reload: the compare branches above clobber A
+        jsr wput
+xl_nx:  inx
         bra xl_l
-xl_emit: sta expbuf & $ffff,y
+xl_flush:
+        jsr flush_word
+        ; copy globuf -> LINE_DP (cap 63: DP $00-$3F layout)
+        ldx #0
+xl_c:   cpx outlen & $ffff
+        bcs xl_cd
+        cpx #63
+        bcs xl_cd
+        lda globuf & $ffff,x
+        sta LINE_DP,x
+        inx
+        bra xl_c
+xl_cd:  lda #0
+        sta LINE_DP,x
+        rep #$30
+        rts
+
+; wput: append A (low byte) to wbuf, bump wlen. 8-bit. Preserves Y.
+wput:   phy
+        ldy wlen & $ffff
+        sta wbuf & $ffff,y
+        iny
+        sty wlen & $ffff
+        ply
+        rts
+
+; flush_word: emit wbuf as one word into globuf (globbed if wglb).
+; Preserves mode (8-bit in/out).
+flush_word:
+        rep #$30
+        stx xcur & $ffff        ; save expand_line's scan cursor (16-bit cell)
+        sep #$30
+        lda wlen & $ffff
+        beq fw_e
+        lda wglb & $ffff
+        bne fw_glob
+        jsr emit_word
+        bra fw_clr
+fw_glob:
+        jsr glob_word
+fw_clr: rep #$30
+        stz wlen & $ffff
+        stz wglb & $ffff
+fw_e:   rep #$30
+        ldx xcur & $ffff
+        sep #$30
+        rts
+
+; emit_word: wbuf[0..wlen) -> globuf, leading space if outlen>0. 8-bit in/out.
+emit_word:
+        sep #$30                ; pin 8-bit A/X/Y (branches must not skip a mode set)
+        lda outlen & $ffff
+        beq ew_ns
+        lda #' '
+        ldy outlen & $ffff
+        sta globuf & $ffff,y
+        rep #$30
+        inc outlen & $ffff
+        sep #$30
+ew_ns:  ldx #0
+ew_l:   cpx wlen & $ffff
+        bcs ew_d
+        lda wbuf & $ffff,x
+        ldy outlen & $ffff
+        sta globuf & $ffff,y
+        rep #$30
+        inc outlen & $ffff
+        sep #$30
+        inx
+        bra ew_l
+ew_d:   rts
+
+; emit_str: NUL string at (PTR) -> globuf, leading space if outlen>0. 8-bit in/out.
+emit_str:
+        sep #$30
+        lda outlen & $ffff
+        beq es_ns
+        lda #' '
+        ldy outlen & $ffff
+        sta globuf & $ffff,y
+        rep #$30
+        inc outlen & $ffff
+        sep #$30
+es_ns:  ldy #0
+es_l:   lda (PTR),y
+        beq es_d
+        pha
+        ldx outlen & $ffff
+        sta globuf & $ffff,x
+        rep #$30
+        inc outlen & $ffff
+        sep #$30
+        pla
+        iny
+        bra es_l
+es_d:   rts
+
+; emit_raw: NUL string at (PTR) -> globuf, no separator. 8-bit.
+emit_raw:
+        ldy #0
+er_l:   lda (PTR),y
+        beq er_d
+        pha
+        ldx outlen & $ffff
+        sta globuf & $ffff,x
+        rep #$30
+        inc outlen & $ffff
+        sep #$30
+        pla
+        iny
+        bra er_l
+er_d:   rts
+
+; expand_param: LINE_DP,x == '$'. Appends expansion to wbuf. 8-bit in/out.
+; On return X is on the LAST char of the $ construct (caller's inx moves on).
+expand_param:
+        sep #$30
+        inx
+        lda LINE_DP,x
+        beq ep_dollar
+        cmp #'?'
+        beq ep_status
+        cmp #'#'
+        beq ep_count
+        cmp #'{'
+        beq ep_brace
+        cmp #'0'
+        bcc ep_dollar
+        cmp #'9'+1
+        bcs ep_name
+        and #$0F                ; $digit: positional param
+        sta pnum & $ffff
+        cmp pcount & $ffff
+        bcs ep_rts              ; beyond $# -> empty
+        lda pnum & $ffff
+        jsr emit_param
+        bra ep_rts
+ep_dollar:                      ; keep near the dispatch (branch range)
+        lda #'$'
+        jsr wput
+        dex                     ; X back onto '$' so the next char is not skipped
+        rts
+ep_status:
+        lda lastst & $ffff
+        jsr wput_dec
+        bra ep_rts
+ep_count:
+        lda pcount & $ffff
+        jsr wput_dec
+        bra ep_rts
+ep_brace:
+        inx                     ; past '{'
+        ldy #0
+ep_bl:  lda LINE_DP,x
+        beq ep_nend
+        cmp #'}'
+        beq ep_bend
+        jsr is_namech
+        bcc ep_nend
+        sta vartmp & $ffff,y
         iny
         inx
-        jmp xl_l                ; bra out of range after linedp move
-xl_done: lda #0
-        sta expbuf & $ffff,y
-        ; copy expbuf back to LINE_DP (cap 191)
-        ldx #0
-xl_c:   lda expbuf & $ffff,x
-        sta LINE_DP,x
-        beq xl_rts
-        inx
-        cpx #63
-        bne xl_c
+        bra ep_bl
+ep_bend:                        ; X at '}': last char of the construct
         lda #0
-        sta LINE_DP,x
-xl_rts: rep #$30
+        sta vartmp & $ffff,y
+        tya
+        beq ep_dollar
+        bra ep_lookup
+ep_name:
+        ldy #0
+ep_nl:  lda LINE_DP,x
+        beq ep_nend
+        cmp #' '
+        beq ep_nend
+        jsr is_namech
+        bcc ep_nend
+        sta vartmp & $ffff,y
+        iny
+        inx
+        bra ep_nl
+ep_nend:
+        lda #0
+        sta vartmp & $ffff,y
+        tya
+        beq ep_dollar
+        dex                     ; X onto the last name char
+ep_lookup:
+        jsr var_lookup
+        bcc ep_rts              ; unknown var -> empty
+        lda vslot & $ffff
+        jsr emit_var
+        bra ep_rts
+ep_rts:  rts
+
+; wput_dec: append A as decimal (u16, high assumed 0) to wbuf. 8-bit in.
+wput_dec:
+        rep #$30
+        sta decv & $ffff
+        stz decv+1 & $ffff
+        sep #$30
+        ldy #0
+wd_l:   jsr div10               ; decv /= 10, A = remainder
+        sep #$30                ; div10 sets 8-bit X/Y at runtime; keep ca65 in sync
+        clc
+        adc #'0'
+        sta decbuf & $ffff,y
+        iny
+        lda decv & $ffff
+        ora decv+1 & $ffff
+        bne wd_l
+wd_e:   dey
+        lda decbuf & $ffff,y
+        jsr wput
+        cpy #0
+        bne wd_e
+        sep #$30
         rts
+
+; div10: decv (u16) /= 10, A = remainder. Repeated subtraction (small values).
+div10:  sep #$30
+        stz rem & $ffff
+d10_l:  lda decv & $ffff
+        cmp #10
+        bcc d10_d
+        sec
+        sbc #10
+        sta decv & $ffff
+        lda decv+1 & $ffff
+        sbc #0
+        sta decv+1 & $ffff
+        inc rem & $ffff
+        bra d10_l
+d10_d:  lda decv & $ffff        ; remainder
+        pha
+        lda rem & $ffff
+        sta decv & $ffff        ; decv = quotient
+        stz decv+1 & $ffff
+        pla
+        rts
+
+; vslot_addr: A = slot index -> PTR = vars + A*VAR_SLOT (image-bank). 16-bit.
+vslot_addr:
+        rep #$30
+        pha
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; slot*128
+        sta vaddr & $ffff
+        pla
+        asl a
+        asl a
+        asl a
+        asl a                   ; slot*16
+        clc
+        adc vaddr & $ffff
+        clc
+        adc #(vars & $ffff)
+        sta PTR & $ffff
+        rts
+
+; var_lookup: vartmp = NUL name. C=1 + vslot = slot if found. 16-bit in,
+; 8-bit out. Slot counter lives in vcur (vcmp_slot clobbers Y).
+var_lookup:
+        rep #$30
+        stz vcur & $ffff
+vl_l:   lda vcur & $ffff
+        cmp #VAR_MAX
+        bcs vl_no
+        lda vcur & $ffff
+        tay                     ; Y = slot for vcmp_slot
+        jsr vcmp_slot
+        bcs vl_yes
+        inc vcur & $ffff
+        bra vl_l
+vl_yes: lda vcur & $ffff
+        sta vslot & $ffff
+        sep #$30
+        sec
+        rts
+vl_no:  sep #$30
+        clc
+        rts
+
+; vcmp_slot: Y = slot; C=1 if vars[Y*VAR_SLOT] name == vartmp. 16-bit in/out.
+vcmp_slot:
+        tya
+        jsr vslot_addr          ; PTR = slot name addr
+        sep #$30
+        ldy #0
+vc_l:   lda (PTR),y
+        cmp vartmp & $ffff,y
+        bne vc_no
+        cmp #0
+        beq vc_yes
+        iny
+        bra vc_l
+vc_yes: rep #$30
+        sec
+        rts
+vc_no:  rep #$30
+        clc
+        rts
+
+; var_set: vartmp = name, varval = value (NUL). Find-or-create, copy. 16-bit.
+var_set:
+        rep #$30
+        jsr var_lookup
+        rep #$30                ; var_lookup exits 8-bit; re-pin before 16-bit code
+        bcs vs_go
+        stz vcur & $ffff
+vs_f:   lda vcur & $ffff
+        cmp #VAR_MAX
+        bcs vs_rts              ; table full: drop silently
+        lda vcur & $ffff
+        jsr vslot_addr          ; PTR = slot name (vcur)
+        sep #$30
+        ldy #0
+        lda (PTR),y
+        rep #$30
+        bne vs_fn
+        lda vcur & $ffff
+        sta vslot & $ffff
+        bra vs_go
+vs_fn:  inc vcur & $ffff
+        bra vs_f
+vs_go:  rep #$30
+        lda vslot & $ffff
+        jsr vslot_addr          ; PTR = slot name
+        sep #$30
+        ldy #0
+vsn_l:  lda vartmp & $ffff,y
+        sta (PTR),y
+        beq vsn_d
+        iny
+        bra vsn_l
+vsn_d:  rep #$30
+        lda PTR & $ffff
+        clc
+        adc #16
+        sta PTR2 & $ffff        ; PTR2 = slot value addr
+        sep #$30
+        ldy #0
+vsv_l:  lda varval & $ffff,y
+        sta (PTR2),y
+        beq vsv_d
+        iny
+        cpy #127
+        bcs vsv_d
+        bra vsv_l
+vsv_d:  rep #$30
+vs_rts:  rts
+
+; emit_var: vslot -> append slot value to wbuf. 8-bit.
+emit_var:
+        rep #$30
+        lda vslot & $ffff
+        jsr vslot_addr
+        lda PTR & $ffff
+        clc
+        adc #16
+        sta PTR & $ffff
+        sep #$30
+        ldy #0
+ev_l:   lda (PTR),y
+        beq ev_d
+        jsr wput
+        iny
+        bra ev_l
+ev_d:   rts
+
+; emit_param: pnum -> append params[pnum*128] to wbuf. 8-bit.
+emit_param:
+        rep #$30
+        lda pnum & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; pnum*128
+        clc
+        adc #(params & $ffff)
+        sta PTR & $ffff
+        sep #$30
+        ldy #0
+ep2_l:  lda (PTR),y
+        beq ep2_d
+        jsr wput
+        iny
+        bra ep2_l
+ep2_d:  rts
+
+; mslot_addr: A = match index -> PTR = matchbuf + A*32. 16-bit.
+mslot_addr:
+        rep #$30
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(matchbuf & $ffff)
+        sta PTR & $ffff
+        rts
+
+; glob_word: glob wbuf (wglb set) into globuf. Saves LINE_DP + scan cursor
+; (expbuf/exsav) because READDIR dirents land at DP $08. 8-bit in/out.
+glob_word:
+        rep #$30
+        stz mcount & $ffff
+        lda #$FFFF
+        sta gslash & $ffff
+        sep #$30
+        ldx #0
+gws_l:  lda LINE_DP,x
+        sta expbuf & $ffff,x
+        inx
+        cpx #64
+        bne gws_l
+        ; last '/' in wbuf
+        ldy #0
+gw_sl:  cpy wlen & $ffff
+        bcs gw_sld
+        lda wbuf & $ffff,y
+        cmp #'/'
+        bne gw_sln
+        sty gslash & $ffff
+gw_sln: iny
+        bra gw_sl
+gw_sld: rep #$30                ; reached from 8-bit loop; pin 16-bit
+        lda gslash & $ffff
+        cmp #$FFFF
+        beq gw_pall
+        inc a
+        sta pidx & $ffff        ; pattern start in wbuf
+        lda wlen & $ffff
+        sec
+        sbc pidx & $ffff
+        sta patlen & $ffff
+        bra gw_pd
+gw_pall:
+        stz pidx & $ffff
+        lda wlen & $ffff
+        sta patlen & $ffff
+gw_pd:  sep #$30
+        ldy #0
+gw_pc:  cpy patlen & $ffff
+        bcs gw_pcd
+        rep #$30
+        tya
+        clc
+        adc pidx & $ffff
+        tax
+        sep #$30
+        lda wbuf & $ffff,x
+        sta patbuf & $ffff,y
+        iny
+        bra gw_pc
+gw_pcd: lda #0
+        sta patbuf & $ffff,y
+        ; build dir path into LINE_DP (bank-0 DP, needed by IO_OPEN)
+        rep #$30
+        lda gslash & $ffff
+        cmp #$FFFF
+        bne gw_dp1
+        sep #$30
+        ldx #0
+gw_cd:  lda $60,x               ; cwd
+        sta LINE_DP,x
+        beq gw_dpd
+        inx
+        bra gw_cd
+gw_dp1: rep #$30                ; reached from the 16-bit compare above
+        cmp #0
+        bne gw_dp2
+        sep #$30
+        lda #'/'
+        sta LINE_DP
+        lda #0
+        sta LINE_DP+1
+        bra gw_dpd
+gw_dp2: sep #$30
+        ldx #0
+gw_dl:  cpx gslash & $ffff
+        bcs gw_dld
+        lda wbuf & $ffff,x
+        sta LINE_DP,x
+        inx
+        bra gw_dl
+gw_dld: lda #0
+        sta LINE_DP,x
+gw_dpd: rep #$30
+        lda dpbase & $ffff
+        clc
+        adc #LINE_DP
+        tax
+        lda #O_RDONLY
+        cop #IO_OPEN
+        bcs gw_nom
+        sta gfd & $ffff
+        lda gfd & $ffff
+        ldy #2                  ; REWIND
+        cop #IO_CTL
+gw_rl:  rep #$30                ; loop head: pin 16-bit (ldy #3/cmp #0 widths)
+        lda gfd & $ffff
+        ldy #3                  ; READDIR: dirent -> DP $08 (len), $0C (name)
+        cop #IO_CTL
+        bcs gw_rend
+        cmp #0
+        beq gw_rend
+        sep #$30
+        lda $08
+        sta nlen & $ffff
+        ldx #0
+gw_nc:  cpx nlen & $ffff
+        bcs gw_ncd
+        lda $0C,x
+        sta namebuf & $ffff,x
+        inx
+        bra gw_nc
+gw_ncd: lda #0
+        sta namebuf & $ffff,x
+        jsr wildmatch
+        sep #$30                ; wildmatch exits 8-bit X/Y; keep ca65 in sync
+        bcc gw_rl2
+        rep #$30
+        lda mcount & $ffff
+        cmp #32
+        bcs gw_rl2
+        jsr mslot_addr          ; A = mcount -> PTR = matchbuf + mcount*32
+        sep #$30
+        ldy #0
+gw_mc:  lda namebuf & $ffff,y
+        sta (PTR),y
+        beq gw_mcd
+        iny
+        bra gw_mc
+gw_mcd: rep #$30
+        inc mcount & $ffff
+gw_rl2: bra gw_rl
+gw_rend: rep #$30
+        lda gfd & $ffff
+        cop #IO_CLOSE
+gw_nom: rep #$30                ; restore LINE_DP (dirents clobbered DP $08-$27)
+        ldx #0
+gw_rs:  lda expbuf & $ffff,x
+        sta LINE_DP,x
+        inx
+        cpx #64
+        bne gw_rs
+        lda mcount & $ffff
+        bne gw_em
+        sep #$30
+        jsr emit_word           ; no match: literal word passes through
+        sep #$30
+        rts
+gw_em:  jsr sort_matches
+        rep #$30
+        stz gidx & $ffff
+gw_el:  rep #$30
+        lda gidx & $ffff
+        cmp mcount & $ffff
+        bcs gw_ed
+        lda outlen & $ffff
+        beq gw_ns
+        sep #$30
+        lda #' '
+        ldy outlen & $ffff
+        sta globuf & $ffff,y
+        rep #$30
+        inc outlen & $ffff
+gw_ns:  rep #$30                ; dir prefix wbuf[0..gslash] ("/" if gslash==0)
+        lda gslash & $ffff
+        cmp #$FFFF
+        beq gw_pfxd
+        cmp #0
+        bne gw_pfxw
+        sep #$30
+        lda #'/'
+        ldy outlen & $ffff
+        sta globuf & $ffff,y
+        rep #$30
+        inc outlen & $ffff
+        bra gw_pfxd
+gw_pfxw:
+        sep #$30
+        lda gslash & $ffff
+        inc a                   ; include the '/' itself in the prefix
+        sta patlen & $ffff
+        ldx #0
+gw_pfx: cpx patlen & $ffff
+        bcs gw_pfxd
+        lda wbuf & $ffff,x
+        ldy outlen & $ffff
+        sta globuf & $ffff,y
+        rep #$30
+        inc outlen & $ffff
+        sep #$30
+        inx
+        bra gw_pfx
+gw_pfxd: rep #$30
+        lda gidx & $ffff
+        jsr mslot_addr          ; PTR = matchbuf + gidx*32
+        sep #$30
+        jsr emit_raw            ; match name, no separator
+        rep #$30
+        inc gidx & $ffff
+        jmp gw_el
+gw_ed:  sep #$30
+        rts
+
+; wildmatch: C=1 if patbuf (pattern) matches namebuf. 8-bit in/out.
+wildmatch:
+        rep #$30
+        stz pidx & $ffff
+        stz nidx & $ffff
+        lda #$FFFF
+        sta starp & $ffff
+        sep #$30
+wm_l:   ldx pidx & $ffff
+        lda patbuf & $ffff,x
+        beq wm_pe
+        cmp #'*'
+        beq wm_star
+        cmp #'?'
+        beq wm_q
+        ldy nidx & $ffff
+        cmp namebuf & $ffff,y
+        bne wm_bt
+        rep #$30
+        inc pidx & $ffff
+        inc nidx & $ffff
+        sep #$30
+        jmp wm_l
+wm_q:   ldy nidx & $ffff
+        lda namebuf & $ffff,y
+        beq wm_bt
+        rep #$30
+        inc pidx & $ffff
+        inc nidx & $ffff
+        sep #$30
+        bra wm_l
+wm_star:
+        rep #$30
+        inc pidx & $ffff
+        sep #$30
+        ldx pidx & $ffff
+        lda patbuf & $ffff,x
+        cmp #'*'
+        beq wm_star
+        cmp #0
+        beq wm_yes              ; trailing '*'
+        rep #$30
+        lda pidx & $ffff
+        sta starp & $ffff
+        lda nidx & $ffff
+        sta starn & $ffff
+        sep #$30
+        bra wm_l
+wm_pe:  ldy nidx & $ffff
+        lda namebuf & $ffff,y
+        beq wm_yes
+wm_bt:  rep #$30
+        lda starp & $ffff
+        cmp #$FFFF
+        beq wm_no
+        sta pidx & $ffff
+        lda starn & $ffff
+        clc
+        adc #1
+        sta starn & $ffff
+        sta nidx & $ffff
+        sep #$30
+        jmp wm_l
+wm_yes: sep #$30
+        sec
+        rts
+wm_no:  sep #$30
+        clc
+        rts
+
+; gstrcmp: PTR/PTR2 = two NUL strings; C=1 if (PTR) > (PTR2). 8-bit.
+gstrcmp:
+        sep #$30
+        ldy #0
+gs_l:   lda (PTR),y
+        cmp (PTR2),y
+        bne gs_d
+        cmp #0
+        beq gs_eq
+        iny
+        bra gs_l
+gs_d:   bcs gs_gt
+        clc
+        rts
+gs_gt:  sec
+        rts
+gs_eq:  clc
+        rts
+
+; sort_matches: insertion sort of matchbuf[0..mcount) 32B slots. 16-bit.
+sort_matches:
+        rep #$30
+        lda #1
+        sta gidx & $ffff
+sm_o:   lda gidx & $ffff
+        cmp mcount & $ffff
+        bcc sm_oc
+        jmp sm_done
+sm_oc:
+        lda gidx & $ffff
+        jsr mslot_addr          ; PTR = slot[gidx]
+        sep #$30
+        ldy #0
+sm_k:   lda (PTR),y
+        sta srtkey & $ffff,y
+        iny
+        cpy #32
+        bne sm_k
+        rep #$30
+        lda gidx & $ffff
+        sec
+        sbc #1
+        sta gjn & $ffff
+sm_w:   lda gjn & $ffff
+        cmp #$FFFF
+        beq sm_ins
+        lda gjn & $ffff
+        jsr mslot_addr          ; PTR = slot[j]
+        lda #(srtkey & $ffff)
+        sta PTR2 & $ffff
+        sep #$30
+        jsr gstrcmp             ; C=1 if slot[j] > key
+        rep #$30
+        bcc sm_ins
+        ; slot[j+1] = slot[j]
+        lda gjn & $ffff
+        jsr mslot_addr          ; PTR = slot[j] (src)
+        lda PTR & $ffff
+        sta PTR2 & $ffff        ; PTR2 = src
+        lda gjn & $ffff
+        inc a
+        jsr mslot_addr          ; PTR = slot[j+1] (dest)
+        sep #$30
+        ldy #0
+sm_m:   lda (PTR2),y
+        sta (PTR),y
+        iny
+        cpy #32
+        bne sm_m
+        rep #$30
+        dec gjn & $ffff
+        bra sm_w
+sm_ins: lda gjn & $ffff
+        inc a
+        jsr mslot_addr          ; PTR = slot[j+1] (dest)
+        lda #(srtkey & $ffff)
+        sta PTR2 & $ffff
+        sep #$30
+        ldy #0
+sm_i:   lda (PTR2),y
+        sta (PTR),y
+        iny
+        cpy #32
+        bne sm_i
+        rep #$30
+        inc gidx & $ffff
+        jmp sm_o
+sm_done: rts
 
 ; chk_for: C=1 if LINE_DP starts with "for" + boundary and foract==0. Any mode.
 chk_for:
@@ -539,12 +1318,12 @@ df_nl:  lda LINE_DP,x
         beq df_nend
         cmp #')'
         beq df_nend
-        sta varname & $ffff,y
+        sta vartmp & $ffff,y
         iny
         inx
         bra df_nl
 df_nend: lda #0
-        sta varname & $ffff,y
+        sta vartmp & $ffff,y
 df_sp3: lda LINE_DP,x
         beq df_syn_t
         cmp #' '
@@ -653,6 +1432,9 @@ df_wend: lda #0
         sta varval & $ffff,y
         sty varlen & $ffff
         stx fxsav & $ffff       ; df_runbody clobbers X
+        rep #$30
+        jsr var_set             ; bind loop var in the var table
+        sep #$20
         jsr df_runbody
         ldx fxsav & $ffff
         bra df_wl
@@ -1408,15 +2190,47 @@ pr:      .res 6                ; pipe read fds, up to 3
 pw:      .res 6                ; pipe write fds
 pid:     .res 8                ; stage pids, up to 4
 keybuf:  .byte 0
-varname: .res 16
 varval:  .res 192
 varlen:  .word 0
+vars:    .res VAR_MAX*VAR_SLOT  ; 8 slots x (16 B name + 128 B value)
 vartmp:  .res 16
 ch:      .byte 0
 expbuf:  .res 256
 forbuf:  .res 192
 foract:  .byte 0
 fxsav:   .word 0               ; do_for word-cursor saved across df_runbody
+wlen:    .word 0
+xcur:    .word 0
+wglb:    .word 0
+outlen:  .word 0
+dq:      .word 0
+sq:      .word 0
+pnum:    .word 0
+pcount:  .word 0
+vslot:   .word 0
+vcur:    .word 0
+vaddr:   .word 0
+gslash:  .word 0
+pidx:    .word 0
+patlen:  .word 0
+nlen:    .word 0
+mcount:  .word 0
+gfd:     .word 0
+gidx:    .word 0
+gjn:     .word 0
+nidx:    .word 0
+starp:   .word 0
+starn:   .word 0
+decv:    .word 0
+rem:     .word 0
+wbuf:    .res 256
+globuf:  .res 4096
+matchbuf: .res 1024
+patbuf:  .res 64
+namebuf: .res 32
+srtkey:  .res 32
+decbuf:  .res 16
+params:  .res 1280             ; $0-$9, 128 B each
 exsav:   .word 0               ; expand_line line-cursor saved across $name compare
 liststart: .word 0
 closep:  .word 0

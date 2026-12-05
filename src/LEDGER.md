@@ -998,3 +998,25 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   emulated UART; Ctrl-C (byte 3 in raw mode) quits. Non-forever paths and
   the module API are unchanged (t02shell/t02for/t02sys still PASS;
   --max-steps/--idle/--input verified by hand).
+
+## D57 — Phase 2 Step 5: word expansion v1 (quoting, $params/$vars, globbing) (2026-12-05)
+
+- expand_line rewritten as a full canvas-28 expansion pass (LINE_DP -> globuf
+  -> LINE_DP): "..."/'...' quoting with expansions active in double quotes,
+  \X escapes, $name/${name} (8-slot var table, 16 B name + 127 B value),
+  $0-$9/$#/$? (positional params + lastst), last-component */? globbing via
+  IO_CTL REWIND/READDIR with wildcard match, insertion sort, no-match passes
+  through literally. for-loop var now binds via var_set.
+- Var/param tables and lastst/foract are zeroed in init_tables: the flat o65
+  loader does not zero DATA .res cells (applet.cfg has no bss).
+- Emulator: added opcode $D1 (cmp (dp),y) — real 65816 instruction emitted by
+  ca65 for the sort compare.
+- Debugging notes (ca65 .smart traps, all fixed): branches that skip a
+  rep/sep desync immediate widths (emitted 16-bit, runtime 8-bit -> trailing
+  $00 executed as BRK); routines must pin mode at entry (sep #$30/rep #$30)
+  because callees change M/X at runtime; wput preserves Y (wd_e keeps its
+  counter in Y); ply loads Y not A; expand_param leaves X on the last char of
+  the $ construct so the caller's inx doesn't skip the next char.
+- not-found now sets $? = 1 (canvas 28); t02sys golden regenerated (mem region
+  base moved because sh.x65 grew). New tests/t02exp.js golden: $?, quoting,
+  \X escape, glob match. rebuild.sh 15/15 green.

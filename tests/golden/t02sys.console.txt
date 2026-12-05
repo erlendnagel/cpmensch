@@ -13,7 +13,7 @@ ps: pid 5 ppid 4
 /> mem
 mem: 0 of 1024 KB free
 mem: slots 4 used, 28
-mem: region base 5632 len 32768 KB
+mem: region base 7936 len 32768 KB
 /> fsck
 fsck: clean (8192 blocks)
 /> date

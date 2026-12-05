@@ -1,0 +1,6 @@
+nope
+echo $?
+echo "a b"
+echo a\*b
+echo x>/tmp/f
+echo /tmp/f*
