@@ -19,6 +19,8 @@ MAX_VARS   = 64
 MAX_RTS    = 16
 VAR_LEN    = 16
 TOK_BUF_SZ = 32
+tmp_addr  = $40        ; DP cell: 16-bit pointer for (tmp_addr) indirection
+kw_ptr    = $42        ; DP cell: 16-bit pointer for (kw_ptr),y
 
 ; -------------------------------------------------------------------
 ; Token Identifiers
@@ -117,17 +119,23 @@ fail_syn:
 parse_program:
         lda cur_tok_type & $ffff
         cmp #TOK_KW_PROGRAM
-        bne pp_err
+        beq brf_122
+        jmp pp_err
+brf_122:
         jsr lexer_next_token
 
         lda cur_tok_type & $ffff
         cmp #TOK_IDENT
-        bne pp_err
+        beq brf_127
+        jmp pp_err
+brf_127:
         jsr lexer_next_token
 
         lda cur_tok_type & $ffff
         cmp #TOK_SEMI
-        bne pp_err
+        beq brf_132
+        jmp pp_err
+brf_132:
         jsr lexer_next_token
 
         lda cur_tok_type & $ffff
@@ -136,7 +144,9 @@ parse_program:
         stz in_routine & $ffff
         stz cur_var_kind & $ffff
         jsr parse_var_decl_block
-        bcs pp_err
+        bcc brf_141
+        jmp pp_err
+brf_141:
 
 pp_routines:
         lda cur_tok_type & $ffff
@@ -238,10 +248,14 @@ prd_got_kind:
         jsr lexer_next_token
         lda cur_tok_type & $ffff
         cmp #TOK_IDENT
-        bne prd_err
+        beq brf_243
+        jmp prd_err
+brf_243:
 
         jsr add_routine
-        bcs prd_err
+        bcc brf_246
+        jmp prd_err
+brf_246:
         sta cur_rt_idx & $ffff
         jsr lexer_next_token
 
@@ -258,14 +272,18 @@ prd_got_kind:
 prd_param_loop:
         lda cur_tok_type & $ffff
         cmp #TOK_IDENT
-        bne prd_err
+        beq brf_263
+        jmp prd_err
+brf_263:
 
         lda #VAR_PARAM
         sta cur_var_kind & $ffff
         lda cur_rt_param_cnt & $ffff
         sta cur_var_slot & $ffff
         jsr add_var
-        bcs prd_err
+        bcc brf_270
+        jmp prd_err
+brf_270:
         inc cur_rt_param_cnt & $ffff
         jsr lexer_next_token
 
@@ -277,7 +295,9 @@ prd_param_loop:
 
 prd_param_colon:
         cmp #TOK_COLON
-        bne prd_err
+        beq brf_282
+        jmp prd_err
+brf_282:
         jsr lexer_next_token
 
         lda cur_tok_type & $ffff
@@ -663,7 +683,9 @@ emit_if_cond_and_jmp_false:
         cmp #TOK_LT
         beq eicf_lt
         cmp #TOK_GT
-        beq eicf_gt
+        bne brf_686
+        jmp eicf_gt
+brf_686:
         sec
         rts
 
@@ -671,22 +693,32 @@ eicf_eq:
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcs eicf_err
+        bcc brf_676
+        jmp eicf_err
+brf_676:
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eicf_err
+        bcc brf_680
+        jmp eicf_err
+brf_680:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs eicf_err
+        bcc brf_683
+        jmp eicf_err
+brf_683:
 
         jsr emit_jmp_if_else
-        bcs eicf_err
+        bcc brf_686
+        jmp eicf_err
+brf_686b:
 
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eicf_err
+        bcc brf_691
+        jmp eicf_err
+brf_691:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
         clc
@@ -696,22 +728,32 @@ eicf_lt:
         lda #(asm_bcc_ok_pre & $ffff)
         ldx #asm_bcc_ok_pre_len
         jsr write_out
-        bcs eicf_err
+        bcc brf_701
+        jmp eicf_err
+brf_701:
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eicf_err
+        bcc brf_705
+        jmp eicf_err
+brf_705:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs eicf_err
+        bcc brf_708
+        jmp eicf_err
+brf_708:
 
         jsr emit_jmp_if_else
-        bcs eicf_err
+        bcc brf_711
+        jmp eicf_err
+brf_711:
 
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eicf_err
+        bcc brf_716
+        jmp eicf_err
+brf_716:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
         clc
@@ -851,7 +893,9 @@ emit_while_cond_and_jmp:
         cmp #TOK_LT
         beq ewc_lt
         cmp #TOK_GT
-        beq ewc_gt
+        bne brf_894
+        jmp ewc_gt
+brf_894:
         sec
         rts
 
@@ -859,22 +903,32 @@ ewc_eq:
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcs ewc_err
+        bcc brf_864
+        jmp ewc_err
+brf_864:
         lda #(asm_wh_ok_lbl_pre & $ffff)
         ldx #asm_wh_ok_lbl_pre_len
         jsr write_out
-        bcs ewc_err
+        bcc brf_868
+        jmp ewc_err
+brf_868:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs ewc_err
+        bcc brf_871
+        jmp ewc_err
+brf_871:
 
         jsr emit_jmp_wh_end
-        bcs ewc_err
+        bcc brf_874
+        jmp ewc_err
+brf_874:
 
         lda #(asm_wh_ok_lbl_pre & $ffff)
         ldx #asm_wh_ok_lbl_pre_len
         jsr write_out
-        bcs ewc_err
+        bcc brf_879
+        jmp ewc_err
+brf_879:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
         clc
@@ -884,22 +938,32 @@ ewc_lt:
         lda #(asm_bcc_ok_pre & $ffff)
         ldx #asm_bcc_ok_pre_len
         jsr write_out
-        bcs ewc_err
+        bcc brf_889
+        jmp ewc_err
+brf_889:
         lda #(asm_wh_ok_lbl_pre & $ffff)
         ldx #asm_wh_ok_lbl_pre_len
         jsr write_out
-        bcs ewc_err
+        bcc brf_893
+        jmp ewc_err
+brf_893:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs ewc_err
+        bcc brf_896
+        jmp ewc_err
+brf_896:
 
         jsr emit_jmp_wh_end
-        bcs ewc_err
+        bcc brf_899
+        jmp ewc_err
+brf_899:
 
         lda #(asm_wh_ok_lbl_pre & $ffff)
         ldx #asm_wh_ok_lbl_pre_len
         jsr write_out
-        bcs ewc_err
+        bcc brf_904
+        jmp ewc_err
+brf_904:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
         clc
@@ -1387,16 +1451,26 @@ lnt_single_punct:
         beq lnt_p_gt
         bra lnt_check_alpha_num
 
-lnt_p_semi:   lda #TOK_SEMI   : bra lnt_emit_single
-lnt_p_comma:  lda #TOK_COMMA  : bra lnt_emit_single
-lnt_p_dot:    lda #TOK_DOT    : bra lnt_emit_single
-lnt_p_lparen: lda #TOK_LPAREN : bra lnt_emit_single
-lnt_p_rparen: lda #TOK_RPAREN : bra lnt_emit_single
-lnt_p_plus:   lda #TOK_PLUS   : bra lnt_emit_single
-lnt_p_minus:  lda #TOK_MINUS  : bra lnt_emit_single
-lnt_p_eq:     lda #TOK_EQ     : bra lnt_emit_single
-lnt_p_lt:     lda #TOK_LT     : bra lnt_emit_single
-lnt_p_gt:     lda #TOK_GT     : bra lnt_emit_single
+lnt_p_semi:   lda #TOK_SEMI   
+         bra lnt_emit_single
+lnt_p_comma:  lda #TOK_COMMA  
+         bra lnt_emit_single
+lnt_p_dot:    lda #TOK_DOT    
+         bra lnt_emit_single
+lnt_p_lparen: lda #TOK_LPAREN 
+         bra lnt_emit_single
+lnt_p_rparen: lda #TOK_RPAREN 
+         bra lnt_emit_single
+lnt_p_plus:   lda #TOK_PLUS   
+         bra lnt_emit_single
+lnt_p_minus:  lda #TOK_MINUS  
+         bra lnt_emit_single
+lnt_p_eq:     lda #TOK_EQ     
+         bra lnt_emit_single
+lnt_p_lt:     lda #TOK_LT     
+         bra lnt_emit_single
+lnt_p_gt:     lda #TOK_GT     
+         bra lnt_emit_single
 
 lnt_emit_single:
         sta cur_tok_type & $ffff
@@ -1495,7 +1569,7 @@ lmk_loop:
         lda kw_table & $ffff,x
         beq lmk_not_found
 
-        sta kw_ptr & $ffff
+        sta kw_ptr
         lda kw_table+2 & $ffff,x
         sta kw_type & $ffff
 
@@ -1549,7 +1623,10 @@ add_routine:
         cmp #MAX_RTS
         bcs ar_full
 
-        asl a: asl a: asl a: asl a
+        asl a
+         asl a
+         asl a
+         asl a
         clc
         adc #(rt_names & $ffff)
         sta slot_ptr & $ffff
@@ -1566,7 +1643,7 @@ ar_copy:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda tmp_ch & $ffff
@@ -1578,7 +1655,7 @@ ar_zero:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda #0
@@ -1613,7 +1690,10 @@ fr_loop:
         cmp rt_cnt & $ffff
         bcs fr_miss
 
-        asl a: asl a: asl a: asl a
+        asl a
+         asl a
+         asl a
+         asl a
         clc
         adc #(rt_names & $ffff)
         sta slot_ptr & $ffff
@@ -1630,7 +1710,7 @@ fr_cmp:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda (tmp_addr)
@@ -1646,7 +1726,7 @@ fr_end_chk:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda (tmp_addr)
@@ -1672,7 +1752,10 @@ is_cur_tok_routine:
         cmp rt_cnt & $ffff
         bcs ictr_no
 
-        asl a: asl a: asl a: asl a
+        asl a
+         asl a
+         asl a
+         asl a
         clc
         adc #(rt_names & $ffff)
         sta slot_ptr & $ffff
@@ -1689,7 +1772,7 @@ ictr_cmp:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda (tmp_addr)
@@ -1705,7 +1788,7 @@ ictr_end_chk:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda (tmp_addr)
@@ -2008,7 +2091,10 @@ elcfr_err:
         rts
 
 write_rt_name:
-        asl a: asl a: asl a: asl a
+        asl a
+         asl a
+         asl a
+         asl a
         sta tmp_off & $ffff
 
         ldx #0
@@ -2139,7 +2225,10 @@ egvd_err:
 
 write_cur_varname:
         lda cur_var_idx & $ffff
-        asl a: asl a: asl a: asl a
+        asl a
+         asl a
+         asl a
+         asl a
         sta tmp_off & $ffff
 
         ldx #0
@@ -2182,29 +2271,55 @@ write_hex4_crlf:
         rep #$30
 
         lda hex_tmp & $ffff
-        lsr a: lsr a: lsr a: lsr a
-        lsr a: lsr a: lsr a: lsr a
-        lsr a: lsr a: lsr a: lsr a
+        lsr a
+         lsr a
+         lsr a
+         lsr a
+        lsr a
+         lsr a
+         lsr a
+         lsr a
+        lsr a
+         lsr a
+         lsr a
+         lsr a
         jsr nibble_to_hex
-        sep #$20 : sta hex_buf+1 & $ffff : rep #$30
+        sep #$20 
+         sta hex_buf+1 & $ffff 
+         rep #$30
 
         lda hex_tmp & $ffff
-        lsr a: lsr a: lsr a: lsr a
-        lsr a: lsr a: lsr a: lsr a
+        lsr a
+         lsr a
+         lsr a
+         lsr a
+        lsr a
+         lsr a
+         lsr a
+         lsr a
         jsr nibble_to_hex
-        sep #$20 : sta hex_buf+2 & $ffff : rep #$30
+        sep #$20 
+         sta hex_buf+2 & $ffff 
+         rep #$30
 
         lda hex_tmp & $ffff
-        lsr a: lsr a: lsr a: lsr a
+        lsr a
+         lsr a
+         lsr a
+         lsr a
         jsr nibble_to_hex
-        sep #$20 : sta hex_buf+3 & $ffff : rep #$30
+        sep #$20 
+         sta hex_buf+3 & $ffff 
+         rep #$30
 
         lda hex_tmp & $ffff
         jsr nibble_to_hex
         sep #$20
         sta hex_buf+4 & $ffff
-        lda #13 : sta hex_buf+5 & $ffff
-        lda #10 : sta hex_buf+6 & $ffff
+        lda #13 
+         sta hex_buf+5 & $ffff
+        lda #10 
+         sta hex_buf+6 & $ffff
         rep #$30
 
         lda #1
@@ -2228,17 +2343,27 @@ nth_dig:
 write_u16_dec_crlf:
         jsr format_u16_dec
         sep #$20
-        lda #13 : sta dec_buf & $ffff,x : inx
-        lda #10 : sta dec_buf & $ffff,x : inx
+        lda #13 
+         sta dec_buf & $ffff,x 
+         inx
+        lda #10 
+         sta dec_buf & $ffff,x 
+         inx
         rep #$30
         bra write_dec_buf
 
 write_u16_dec_colon_crlf:
         jsr format_u16_dec
         sep #$20
-        lda #':' : sta dec_buf & $ffff,x : inx
-        lda #13  : sta dec_buf & $ffff,x : inx
-        lda #10  : sta dec_buf & $ffff,x : inx
+        lda #':' 
+         sta dec_buf & $ffff,x 
+         inx
+        lda #13  
+         sta dec_buf & $ffff,x 
+         inx
+        lda #10  
+         sta dec_buf & $ffff,x 
+         inx
         rep #$30
 
 write_dec_buf:
@@ -2255,39 +2380,68 @@ format_u16_dec:
 
         ldy #$0000
 fud_1k:
-        lda num_val & $ffff : cmp #1000 : bcc fud_1k_d
-        sec : sbc #1000 : sta num_val & $ffff : iny : bra fud_1k
+        lda num_val & $ffff 
+         cmp #1000 
+         bcc fud_1k_d
+        sec 
+         sbc #1000 
+         sta num_val & $ffff 
+         iny 
+         bra fud_1k
 fud_1k_d:
-        tya : jsr fud_digit
+        tya 
+         jsr fud_digit
 
         ldy #$0000
 fud_100:
-        lda num_val & $ffff : cmp #100 : bcc fud_100_d
-        sec : sbc #100 : sta num_val & $ffff : iny : bra fud_100
+        lda num_val & $ffff 
+         cmp #100 
+         bcc fud_100_d
+        sec 
+         sbc #100 
+         sta num_val & $ffff 
+         iny 
+         bra fud_100
 fud_100_d:
-        tya : jsr fud_digit
+        tya 
+         jsr fud_digit
 
         ldy #$0000
 fud_10:
-        lda num_val & $ffff : cmp #10 : bcc fud_10_d
-        sec : sbc #10 : sta num_val & $ffff : iny : bra fud_10
+        lda num_val & $ffff 
+         cmp #10 
+         bcc fud_10_d
+        sec 
+         sbc #10 
+         sta num_val & $ffff 
+         iny 
+         bra fud_10
 fud_10_d:
-        tya : jsr fud_digit
+        tya 
+         jsr fud_digit
 
         lda num_val & $ffff
-        clc : adc #$0030
-        sep #$20 : sta dec_buf & $ffff,x : rep #$30
+        clc 
+         adc #$0030
+        sep #$20 
+         sta dec_buf & $ffff,x 
+         rep #$30
         inx
         rts
 
 fud_digit:
-        cmp #0 : bne fud_show
-        ldy num_cnt & $ffff : bne fud_show
+        cmp #0 
+         bne fud_show
+        ldy num_cnt & $ffff 
+         bne fud_show
         rts
 fud_show:
         inc num_cnt & $ffff
-        clc : adc #$0030
-        sep #$20 : sta dec_buf & $ffff,x : rep #$30
+        clc 
+         adc #$0030
+        sep #$20 
+         sta dec_buf & $ffff,x 
+         rep #$30
         inx
         rts
 
@@ -2297,7 +2451,10 @@ add_var:
         cmp #MAX_VARS
         bcs av_full
 
-        asl a: asl a: asl a: asl a
+        asl a
+         asl a
+         asl a
+         asl a
         clc
         adc #(var_names & $ffff)
         sta slot_ptr & $ffff
@@ -2314,7 +2471,7 @@ av_copy:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda tmp_ch & $ffff
@@ -2326,7 +2483,7 @@ av_zero:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda #0
@@ -2412,7 +2569,10 @@ fv_miss:
 ; Clears carry on match, sets carry on mismatch.
 cmp_cur_tok_to_var_idx:
         lda var_idx & $ffff
-        asl a: asl a: asl a: asl a
+        asl a
+         asl a
+         asl a
+         asl a
         clc
         adc #(var_names & $ffff)
         sta slot_ptr & $ffff
@@ -2429,7 +2589,7 @@ cct_cmp:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda (tmp_addr)
@@ -2445,7 +2605,7 @@ cct_end_chk:
         txa
         clc
         adc slot_ptr & $ffff
-        sta tmp_addr & $ffff
+        sta tmp_addr
 
         sep #$20
         lda (tmp_addr)
@@ -2507,9 +2667,18 @@ lpc_eof:
 l_is_ident_char:
         cmp #$005F
         beq liic_yes
-        cmp #$0030 : bcc liic_no : cmp #$003A : bcc liic_yes
-        cmp #$0041 : bcc liic_no : cmp #$005B : bcc liic_yes
-        cmp #$0061 : bcc liic_no : cmp #$007B : bcc liic_yes
+        cmp #$0030 
+         bcc liic_no 
+         cmp #$003A 
+         bcc liic_yes
+        cmp #$0041 
+         bcc liic_no 
+         cmp #$005B 
+         bcc liic_yes
+        cmp #$0061 
+         bcc liic_no 
+         cmp #$007B 
+         bcc liic_yes
 liic_no:
         clc
         rts
@@ -2553,20 +2722,20 @@ kw_procedure: .byte "procedure", 0
 kw_function:  .byte "function", 0
 
 kw_table:
-        .word kw_program,   TOK_KW_PROGRAM
-        .word kw_var,       TOK_KW_VAR
-        .word kw_integer,   TOK_KW_INTEGER
-        .word kw_begin,     TOK_KW_BEGIN
-        .word kw_end,       TOK_KW_END
-        .word kw_writeln,   TOK_KW_WRITELN
-        .word kw_readln,    TOK_KW_READLN
-        .word kw_if,        TOK_KW_IF
-        .word kw_then,      TOK_KW_THEN
-        .word kw_else,      TOK_KW_ELSE
-        .word kw_while,     TOK_KW_WHILE
-        .word kw_do,        TOK_KW_DO
-        .word kw_procedure, TOK_KW_PROC
-        .word kw_function,  TOK_KW_FUNC
+        .word kw_program & $ffff,   TOK_KW_PROGRAM
+        .word kw_var & $ffff,       TOK_KW_VAR
+        .word kw_integer & $ffff,   TOK_KW_INTEGER
+        .word kw_begin & $ffff,     TOK_KW_BEGIN
+        .word kw_end & $ffff,       TOK_KW_END
+        .word kw_writeln & $ffff,   TOK_KW_WRITELN
+        .word kw_readln & $ffff,    TOK_KW_READLN
+        .word kw_if & $ffff,        TOK_KW_IF
+        .word kw_then & $ffff,      TOK_KW_THEN
+        .word kw_else & $ffff,      TOK_KW_ELSE
+        .word kw_while & $ffff,     TOK_KW_WHILE
+        .word kw_do & $ffff,        TOK_KW_DO
+        .word kw_procedure & $ffff, TOK_KW_PROC
+        .word kw_function & $ffff,  TOK_KW_FUNC
         .word 0, 0
 
 hdr_prolog:
@@ -2645,12 +2814,12 @@ asm_sub_imm_pre:
 asm_sub_imm_pre_len = * - asm_sub_imm_pre
 
 asm_store_tmp_addr:
-        .byte "        sta _tmp_addr & $ffff", 13, 10
+        .byte "        sta _tmp_addr", 13, 10
 asm_store_tmp_addr_len = * - asm_store_tmp_addr
 
 asm_ind_load_a:
         .byte "        phd", 13, 10
-        .byte "        lda #(_tmp_addr & $ffff)", 13, 10
+        .byte "        lda #(_tmp_addr)", 13, 10
         .byte "        tcd", 13, 10
         .byte "        lda ($00)", 13, 10
         .byte "        pld", 13, 10
@@ -2659,7 +2828,7 @@ asm_ind_load_a_len = * - asm_ind_load_a
 asm_ind_store_a:
         .byte "        pha", 13, 10
         .byte "        phd", 13, 10
-        .byte "        lda #(_tmp_addr & $ffff)", 13, 10
+        .byte "        lda #(_tmp_addr)", 13, 10
         .byte "        tcd", 13, 10
         .byte "        pla", 13, 10
         .byte "        sta ($00)", 13, 10
@@ -2668,7 +2837,7 @@ asm_ind_store_a_len = * - asm_ind_store_a
 
 asm_ind_load_ret_tmp:
         .byte "        phd", 13, 10
-        .byte "        lda #(_tmp_addr & $ffff)", 13, 10
+        .byte "        lda #(_tmp_addr)", 13, 10
         .byte "        tcd", 13, 10
         .byte "        lda ($00)", 13, 10
         .byte "        pld", 13, 10
@@ -2979,13 +3148,11 @@ hex_tmp:          .word 0
 tmp_off:          .word 0
 tmp_ch:           .word 0
 slot_ptr:         .word 0
-tmp_addr:         .word 0
 
 cur_tok_type:     .word 0
 cur_tok_val:      .word 0
 cur_tok_len:      .word 0
 kw_idx:           .word 0
-kw_ptr:           .word 0
 kw_type:          .word 0
 
 var_kind:         .res MAX_VARS * 2
