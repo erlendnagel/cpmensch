@@ -1,0 +1,7 @@
+ps
+mem
+fsck
+date
+type ls
+type echo
+type nope

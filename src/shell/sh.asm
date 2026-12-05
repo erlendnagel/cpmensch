@@ -449,6 +449,7 @@ xl_dollar:
         lda #'$'
         sta expbuf & $ffff,y
         iny
+        ldx exsav & $ffff       ; xl_nend's tax clobbered X; restore line cursor
         bra xl_l
 xl_emit: sta expbuf & $ffff,y
         iny
