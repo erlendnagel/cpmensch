@@ -862,6 +862,10 @@ ke_st:  sts 3                 ; propagate handler C into stacked P
 cop_resume:
         sei                     ; no IRQ between the dispatch rti and kop_exit:
                                 ; k_irq would save_ctx with D=KDP into P_DP
+        rep #$30                ; the blocked task may have been in 8-bit mode at
+                                ; its COP (shell read_line does sep #$20): force
+                                ; 16-bit or lda #KDP below loads only the low byte
+                                ; and the byte stream desyncs into BRK -> halt
         phb
         lda #0
         pha
@@ -937,7 +941,8 @@ k_exit:                         ; sig 4: A = status; never returns
         jsr exit_sweep          ; free region + drop fd refcounts
         ldx K_CUR
         lda a:PCB_POOL+P_PPID,x
-        beq ke_no_wake          ; ppid 0: no waiter by definition (RFNOWAIT)
+        beq ke_nowait           ; ppid 0 (RFNOWAIT): no parent will ever reap,
+                                ; so free the slot now instead of leaking it
         sta K_P1
         jsr find_by_pid         ; X = parent slot offset, C=1 none
         bcs ke_no_wake
@@ -953,6 +958,11 @@ k_exit:                         ; sig 4: A = status; never returns
 ke_wake:jsr wake_slot          ; parent rescans on resume (canvas 10)
 ke_no_wake:
         jmp k_block             ; never returns to the caller
+ke_nowait:
+        ldx K_CUR
+        jsr child_free          ; release the slot now, state -> S_NEW (DP bit
+        jmp k_block             ; already freed by exit_sweep): k_block will not
+                                ; relink us (state != S_RUN), never returns
 
 ; exit_sweep: free region bitmap, drop all fd refcounts (K_CUR = exiting)
 exit_sweep:
@@ -992,6 +1002,38 @@ es_fd:  lda K_P3
 es_next:iny
         cpy #16
         bne es_fd
+        ; release the DP page at exit time: a zombie only needs PID/PPID/EXIT
+        ; for wait, and with 32 DP pages unreaped zombies would block PROC_NEW
+        ldx K_CUR
+        lda a:PCB_POOL+P_DP,x
+        sec
+        sbc #DP_POOL
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; /256 = DP page index
+        pha
+        and #$0007
+        tay
+        pla
+        pha
+        lsr a
+        lsr a
+        lsr a                   ; /8 = bitmap byte index
+        tax
+        pla
+        and #$0007
+        tay
+        lda bitmask,y
+        sep #$20                ; byte-bitmap RMW: 8-bit so the adjacent byte is
+        eor #$FF                ; untouched (16-bit sta would clobber it)
+        and a:KDP+K_BM_DP,x
+        sta a:KDP+K_BM_DP,x
+        rep #$30
         rts
 
 ; bm_set/bm_clear: A = block number (1 KB region block), MEMBIT bitmap
@@ -1009,9 +1051,10 @@ bm_set:
         and #$0007
         tay
         lda bitmask,y
-        and #$00FF              ; byte table: kill hi byte if M=0 (ledger D11)
-        ora a:MEMBIT,x
+        sep #$20                ; byte-bitmap RMW: 8-bit so the adjacent byte is
+        ora a:MEMBIT,x          ; untouched
         sta a:MEMBIT,x
+        rep #$30
         rts
 bm_clear:
         pha
@@ -1026,10 +1069,11 @@ bm_clear:
         and #$0007
         tay
         lda bitmask,y
-        eor #$FFFF
-        and #$00FF
-        and a:MEMBIT,x
+        sep #$20                ; byte-bitmap RMW: 8-bit. In 16-bit mode eor #$FFFF
+        eor #$FF                ; then and #$00FF zeroes the mask hi byte, and the
+        and a:MEMBIT,x          ; 16-bit sta would clear the whole adjacent byte
         sta a:MEMBIT,x
+        rep #$30
         rts
 bitmask: .byte $01,$02,$04,$08,$10,$20,$40,$80
 
@@ -1088,10 +1132,11 @@ oft_ref_dec:
         and #$0007
         tay
         lda bitmask,y
-        eor #$FFFF
-        and #$00FF
+        sep #$20                ; byte-bitmap RMW: 8-bit (16-bit sta would clear
+        eor #$FF                ; the whole adjacent K_BM_OFT byte)
         and a:KDP+K_BM_OFT,x
         sta a:KDP+K_BM_OFT,x
+        rep #$30
         lda K_TMP2              ; rebuild X = idx*12 (bitmap path clobbered it)
         asl a
         asl a
@@ -1211,38 +1256,19 @@ ce_next:inc K_SLOT
         sec
         rts
 
-; child_free: X = slot offset: free slot bitmap, DP bitmap
+; child_free: X = slot offset: free the slot bitmap bit. The DP page bit is
+; already cleared by exit_sweep at exit time -- clearing it here again could
+; free a DP page that a newer task has since been allocated (ledger D62).
 child_free:
-        stx K_TMP2              ; X is clobbered by the bitmap math below
-        lda a:PCB_POOL+P_DP,x
-        sec
-        sbc #DP_POOL
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a                   ; /256 = DP page index
-        pha
-        and #$0007
-        tay
-        pla
-        pha
-        lsr a
-        lsr a
-        lsr a
-        tax
-        pla
-        and #$0007
-        tay
-        lda bitmask,y
-        and #$00FF              ; byte table: kill hi byte before inverting so the
-        eor #$FFFF              ; 16-bit RMW keeps the neighbouring bitmap byte
-        and a:KDP+K_BM_DP,x
-        sta a:KDP+K_BM_DP,x
-        lda K_SLOT
+        stx K_TMP4              ; K_SLOT = X / PCB_SZ (slot_off clobbers K_TMP2/X)
+        lda #0
+        sta K_SLOT
+cf_ix:  jsr slot_off            ; X = K_SLOT * PCB_SZ
+        cpx K_TMP4
+        beq cf_have
+        inc K_SLOT
+        bra cf_ix
+cf_have:lda K_SLOT
         pha
         lsr a
         lsr a
@@ -1252,12 +1278,12 @@ child_free:
         and #$0007
         tay
         lda bitmask,y
-        and #$00FF              ; byte table: kill hi byte before inverting so the
-        eor #$FFFF              ; 16-bit RMW keeps the neighbouring bitmap byte
+        sep #$20                ; byte-bitmap RMW: 8-bit so the adjacent byte is
+        eor #$FF                ; untouched
         and a:KDP+K_BM_SLOT,x
         sta a:KDP+K_BM_SLOT,x
         rep #$30
-        ldx K_TMP2              ; child slot offset (X was the bitmap byte index)
+        ldx K_TMP4              ; child slot offset (X was the bitmap byte index)
         sep #$20
         lda #S_NEW
         sta a:PCB_POOL+P_STATE,x
@@ -1371,8 +1397,9 @@ bm_test_slot:                   ; A = slot -> C=1 if used; preserves A
         and #$07
         tay
         lda bitmask,y
-        and #$00FF              ; bitmask is a byte table; kill hi byte (M may be 0, ledger D11)
-        and a:KDP+K_BM_SLOT,x   ; Z = (bit clear)
+        sep #$20                ; byte test: 16-bit and would also test the next
+        and a:KDP+K_BM_SLOT,x   ; bitmap byte, misreporting Z when it is nonzero
+        rep #$30
         beq bts_free            ; branch on Z before pla clobbers flags
         pla
         sec                     ; bit set = used
@@ -1391,9 +1418,10 @@ bm_set_slot:
         and #$07
         tay
         lda bitmask,y
-        and #$00FF              ; byte table: keep lo byte only (ledger D11/D13)
-        ora a:KDP+K_BM_SLOT,x   ; 16-bit RMW preserves the neighbouring bitmap byte
+        sep #$20                ; byte-bitmap set: 8-bit so the adjacent byte survives
+        ora a:KDP+K_BM_SLOT,x
         sta a:KDP+K_BM_SLOT,x
+        rep #$30
         rts
 bm_set_dp:
         pha
@@ -1405,9 +1433,10 @@ bm_set_dp:
         and #$07
         tay
         lda bitmask,y
-        and #$00FF              ; byte table: keep lo byte only (ledger D11/D13)
-        ora a:KDP+K_BM_DP,x     ; 16-bit RMW preserves the neighbouring bitmap byte
+        sep #$20                ; byte-bitmap set: 8-bit so the adjacent byte survives
+        ora a:KDP+K_BM_DP,x
         sta a:KDP+K_BM_DP,x
+        rep #$30
         rts
 ; alloc_dp: A = slot -> A = DP page (slot*$100+DP_POOL), K_BM_DP bit set
 alloc_dp:
@@ -1440,8 +1469,9 @@ da_l:   lda K_TMP
         and #$07
         tay                     ; bit
         lda bitmask,y
-        and #$00FF              ; byte table: kill hi byte if M=0 (ledger D11)
+        sep #$20                ; byte test: 16-bit and would include the adjacent byte
         and a:KDP+K_BM_DP,x
+        rep #$30
         bne da_busy             ; bit set = in use
         lda K_TMP
         lsr a
@@ -1452,9 +1482,10 @@ da_l:   lda K_TMP
         and #$07
         tay
         lda bitmask,y
-        and #$00FF              ; byte table: keep lo byte only (ledger D11/D13)
+        sep #$20                ; byte-bitmap set: 8-bit so the adjacent byte survives
         ora a:KDP+K_BM_DP,x
         sta a:KDP+K_BM_DP,x
+        rep #$30
         lda K_TMP
         asl a
         asl a
@@ -1542,7 +1573,9 @@ bm_test:
         and #$07
         tay
         lda bitmask,y
+        sep #$20                ; byte test: 16-bit and would include the adjacent byte
         and a:MEMBIT,x
+        rep #$30
         beq bt_free
         sec
         rts
@@ -4987,7 +5020,9 @@ oa_l:   cpy #64
         and #$07
         tay
         lda bitmask,y
+        sep #$20                ; byte test: 16-bit and would include the adjacent byte
         and a:KDP+K_BM_OFT,x
+        rep #$30
         beq oa_free
         pla
         iny
@@ -5003,8 +5038,10 @@ oa_free:pla                     ; idx
         and #$07
         tay
         lda bitmask,y
+        sep #$20                ; byte-bitmap set: 8-bit so the adjacent byte survives
         ora a:KDP+K_BM_OFT,x
         sta a:KDP+K_BM_OFT,x
+        rep #$30
         pla                     ; idx
         sta K_TMP
         asl a
@@ -6178,7 +6215,9 @@ k_pipe:
 kpp_l:  cpy #4
         bcs kpp_full
         lda bitmask,y
-        and K_PIPE_FREE
+        sep #$20                ; byte-bitmap test: 16-bit and/sta would touch the
+        and K_PIPE_FREE         ; neighbouring DP cell (K_CONH area)
+        rep #$30
         beq kpp_found
         iny
         bra kpp_l
@@ -6187,8 +6226,10 @@ kpp_found:
         sta K_L0
         pha
         lda bitmask,y
+        sep #$20
         ora K_PIPE_FREE
         sta K_PIPE_FREE
+        rep #$30
         pla
         ; zero ring head/tail
         lda K_L0
@@ -6270,13 +6311,15 @@ k_chdir:
         adc #$60
         sta K_TMP
         ldy #0
-kcd_s:  lda a:PATHBUF,y
+        sep #$20                ; byte-wise: 16-bit lda/sta reads/writes 2 bytes per
+kcd_s:  lda a:PATHBUF,y        ; y++ and would miss a single-NUL terminator
         sta (K_TMP),y
         beq kcd_d
         iny
         cpy #127
         bne kcd_s
-kcd_d:  clc
+kcd_d:  rep #$30
+        clc
         rts
 kcd_ntl: lda #ENAMETOOLONG
         sec
@@ -6298,13 +6341,15 @@ k_getwd:
         adc #$60
         sta K_TMP               ; caller DP $60 (cwd path)
         ldy #0
-kgw_l:  lda (K_TMP),y
+        sep #$20                ; byte-wise: 16-bit lda/sta reads/writes 2 bytes per
+kgw_l:  lda (K_TMP),y          ; y++ and requires two zero bytes to terminate
         sta (K_P0),y
         beq kgw_d
         iny
         cpy #127
         bne kgw_l
-kgw_d:  ldx K_CUR
+kgw_d:  rep #$30
+        ldx K_CUR
         lda a:PCB_POOL+P_CWD,x
         sts 7
         clc

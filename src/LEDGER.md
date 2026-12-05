@@ -1085,3 +1085,44 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   EMFILE semantics). Root cause: no oft_ref_dec on the failure branch. Fix:
   new ko_emfile_oft label does ldx K_L2 / jsr oft_ref_dec before ko_emfile; all
   three failure branches route through it. rebuild.sh 16/16 green.
+
+## D62 — interactive `cd` freeze: cop_resume mode desync -> BRK -> halt (2026-12-05)
+
+- Symptom: in interactive --forever, any `cd` froze the emulator right after
+  the new prompt: the CPU spun at $F238 (the `bra *` halt loop) reached via
+  VEC_BRK. Root cause: the shell's read_line runs its blocking `cop #IO_READ`
+  with M=1 (sep #$20); k_block_at patches the frame to cop_resume, and the
+  resume RTI enters cop_resume with M=1, so `lda #0`/`lda #KDP` consume 2
+  bytes instead of 3 and execution desyncs into a 00 byte = BRK -> halt.
+  Batch tests never caught it because pre-injected input means kr_con never
+  blocks. Fix: `rep #$30` at cop_resume entry so the resume path always runs
+  16-bit regardless of the blocked task's mode. Verified with delayed-input
+  pty runs (cd /tmp, pwd, echo, cd / all respond). rebuild.sh 16/16 green.
+
+## D63 — RFNOWAIT children leaked slots/DP pages; zombies held DP until wait (2026-12-05)
+
+- Symptom: RFNOWAIT sets the child's PPID=0, but k_exit left it S_DEAD with
+  `beq ke_no_wake`, so no parent ever reaped it: slot + DP bitmap stayed
+  allocated until process-table exhaustion. Fix: ppid==0 now goes to
+  ke_nowait -> child_free (slot freed, state S_NEW) after exit_sweep, then
+  k_block (state != S_RUN: not relinked). Additionally exit_sweep now frees
+  the DP page bit at exit time (zombies only need PID/PPID/EXIT for wait;
+  32 DP pages made unreaped zombies block PROC_NEW), and child_free no
+  longer clears the DP bit (would double-free a page reused by a newer task);
+  it now derives K_SLOT from X itself. rebuild.sh 16/16 green.
+
+## D64 — 16-bit string copies and byte-bitmap RMW audited and fixed (2026-12-05)
+
+- copy_path_in already had sep #$20 (item 26, fixed earlier). k_getwd (kgw_l)
+  and k_chdir (kcd_s) copied paths with 16-bit lda/sta stepping one byte per
+  iteration (needs two consecutive NULs to terminate) -> now sep #$20 loops.
+- Byte-bitmap RMW sites all forced 8-bit (sep #$20/rep #$30): bm_set, bm_clear,
+  exit_sweep DP clear, oft_ref_dec, child_free, bm_test_slot/bm_set_slot/
+  bm_set_dp, dp_alloc, oft_alloc, the MEMBIT block test (bt_free), and
+  k_pipe's K_PIPE_FREE. Critical: bm_clear and oft_ref_dec did `eor #$FFFF`
+  then `and #$00FF` in 16-bit mode, zeroing the mask hi byte so the 16-bit
+  sta cleared the whole adjacent bitmap byte (bm_clear could free 8 extra KB
+  blocks per clear; t02sys golden mem line corrected 872 -> 880 KB free).
+  Test sites (bm_test_slot, dp_alloc, oft_alloc, bt_free) had the same class
+  of wrong Z from the spanned 16-bit and. t02sys golden regenerated at 300M
+  steps; rebuild.sh 16/16 green.
