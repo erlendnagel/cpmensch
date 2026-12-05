@@ -1064,3 +1064,24 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Note: `cd /etc` does not freeze the emulator (batch and pty --forever both
   verified on main and this branch); after the prompt the --forever session
   simply idles waiting for input.
+
+## D60 — k_wait(pid) blocked on unrelated children: child_exists ignored K_P0 (2026-12-05)
+
+- Symptom: wait(specific_pid) could block merely because an unrelated child
+  existed, even when the requested pid was not a child. Root cause: k_wait
+  stores the requested pid in K_P0 and child_scan filters dead children by
+  (K_P0 == 0 || child.pid == K_P0), but the fallback child_exists only
+  tested ppid == our pid, never the requested pid. Fix: child_exists now
+  applies the same pid == 0 || child.pid == K_P0 test as child_scan (kw_retry
+  reloads K_P0 from P_WCHAN on every resume, so the filter holds on retries).
+  rebuild.sh 16/16 green (no golden exercised the buggy path).
+
+## D61 — k_open leaked the OFT entry when fd_alloc failed (EMFILE) (2026-12-05)
+
+- Symptom: on all three open paths (device, existing file, O_CREAT create) the
+  OFT was allocated and initialised (O_REF=1) before fd_alloc; if fd_alloc
+  failed the code jumped straight to ko_emfile, leaking the OFT bitmap bit and
+  record (on the create path the new file also remains, which matches open(2)
+  EMFILE semantics). Root cause: no oft_ref_dec on the failure branch. Fix:
+  new ko_emfile_oft label does ldx K_L2 / jsr oft_ref_dec before ko_emfile; all
+  three failure branches route through it. rebuild.sh 16/16 green.

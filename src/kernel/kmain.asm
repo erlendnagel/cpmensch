@@ -1179,7 +1179,8 @@ cs_next:inc K_SLOT
 cs_found:clc
         rts
 
-; child_exists: C=0 if any live child of K_CUR
+; child_exists: C=0 if a live child of K_CUR matches K_P0 (0 = any);
+; same pid filter as child_scan so wait(pid) ignores unrelated children
 child_exists:
         lda #0
         sta K_SLOT
@@ -1193,7 +1194,15 @@ ce_l:   jsr slot_off
         lda a:PCB_POOL+P_PPID,x
         cmp K_TMP
         bne ce_next
-        clc
+        lda K_P0
+        beq ce_found
+        ldx K_SLOT
+        jsr slot_off
+        lda a:PCB_POOL+P_PID,x
+        cmp K_P0
+        beq ce_found
+        bra ce_next
+ce_found:clc
         rts
 ce_next:inc K_SLOT
         lda K_SLOT
@@ -5132,7 +5141,7 @@ brfix0_34:
         rep #$30
         jsr fd_alloc
         bcc brfix0_35
-        jmp ko_emfile
+        jmp ko_emfile_oft
 brfix0_35:
         pha
         ldx K_L2
@@ -5195,7 +5204,7 @@ brfix0_37:
         stz a:OFT_POOL+O_INO+1,x
         rep #$30
         jsr fd_alloc
-        bcs ko_emfile
+        bcs ko_emfile_oft
         pha
         ldx K_L2
         jsr fd_set
@@ -5233,7 +5242,7 @@ ko_maybe_create:
         stz a:OFT_POOL+O_INO+1,x
         rep #$30
         jsr fd_alloc
-        bcs ko_emfile
+        bcs ko_emfile_oft
         pha
         ldx K_L2
         jsr fd_set
@@ -5253,6 +5262,9 @@ ko_enfile:
         lda #ENFILE
         sec
         rts
+ko_emfile_oft:                  ; fd_alloc failed after oft_alloc: free the OFT
+        ldx K_L2                ; (idx; O_REF was 1) so it does not leak (ledger D61)
+        jsr oft_ref_dec
 ko_emfile:
         lda #EMFILE
         sec
