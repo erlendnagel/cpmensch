@@ -41,7 +41,7 @@ SRCS=""
 # WIP Phase 3 applets that do not assemble yet (committed ahead of their PR;
 # ledger D29): excluded from the image until complete, loudly, so a broken
 # WIP file can never silently ship or silently vanish.
-SKIP_WIP=" cpp grep make "
+SKIP_WIP=" grep make "
 for a in src/applets/*.asm src/shell/*.asm; do
   n="$(basename "$a" .asm)"
   case "$SKIP_WIP" in *" $n "*) echo "build: skipping WIP applet $n (does not assemble yet)"; continue;; esac
