@@ -1252,3 +1252,19 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   zeroed during an IRQ. switch_out restores DBR from the stack, so this may be
   benign for execution, but the offsets need reconciling per call site.
   rebuild.sh 17/17 green.
+
+## D73 — review round 2: COMPBUF overflow, pipe ring wrap, console ring mask, sbrk bound (2026-12-05)
+
+- Issue 4 confirmed+fixed: fl_c2/fsp_n3 copied path components into COMPBUF (32 B)
+  with no length cap, overflowing into PATHBUF2. Both loops now cap at 31 chars.
+  (First attempt clobbered A before pha in fl_c2 and broke all lookups — caught
+  by t01cut golden; fixed by saving the char first.)
+- Issue 5 confirmed+fixed: krp_l/kwp_l advanced the ring-side 24-bit K_PTR across
+  the 256 B ring boundary into the next pipe's ring. Both now snap the pointer
+  back to the ring base on lo-byte wrap.
+- Issue 6 confirmed+fixed: kr_con_have computed avail = tail-head and advanced
+  head without & $3F, so a wrapped console ring gave negative/huge avail and an
+  unmasked head. Both now masked.
+- Issue 7 confirmed+fixed: k_sbrk never rejected growth past block 1007 (MEMBIT
+  area / flash boundary). Now rejects rbase+rlen+need > 1008 with ENOMEM.
+- rebuild.sh 17/17 green. RFNOWAIT stress still halts (save_ctx lds offsets, see D72).

@@ -2721,6 +2721,11 @@ k_sbrk:                         ; sig 40: A = bytes (0 = query); Y = old top
         sta K_P1
         lda K_P0
         sta K_P2
+        lda K_P1
+        clc
+        adc K_P0
+        cmp #1008               ; never grow past block 1007 (RAM ends below flash;
+        bcs ks_nomem            ; MEMBIT/SBUF bound) (ledger D73)
 ks_ck:  lda K_P1
         jsr bm_test
         bcs ks_nomem
@@ -4325,8 +4330,10 @@ fl_c2:  lda a:PATHBUF,y
         beq fl_cend
         cmp #'/'
         beq fl_cend
-        pha
+        pha                     ; save char FIRST: lda K_L6 below clobbers A (ledger D73)
         lda K_L6
+        cmp #31                 ; COMPBUF is 32 B incl. len byte: cap at 31 chars
+        bcs fl_c2p              ; (unbounded copy ran into PATHBUF2)
         clc
         adc #1
         sta a:COMPBUF
@@ -4334,6 +4341,9 @@ fl_c2:  lda a:PATHBUF,y
         pla
         sta a:COMPBUF,x
         inc K_L6
+        iny
+        bra fl_c2
+fl_c2p: pla
         iny
         bra fl_c2
 fl_cend:
@@ -4468,6 +4478,8 @@ fsp_n2: lda #0
         ldy #0
 fsp_n3: lda a:PATHBUF,x
         beq fsp_ne
+        cpy #31                 ; same COMPBUF cap (ledger D73)
+        bcs fsp_n3s
         pha
         tya
         clc
@@ -4476,7 +4488,7 @@ fsp_n3: lda a:PATHBUF,x
         tay
         pla
         sta a:COMPBUF,y
-        inx                     ; no iny: Y already holds the new len (ledger D15b)
+fsp_n3s:inx                     ; no iny: Y already holds the new len (ledger D15b)
         bra fsp_n3
 fsp_ne: ldy #0
 fsp_sv: lda a:COMPBUF,y
@@ -5473,7 +5485,7 @@ kr_con: ; console read from CONRING; block if empty
         sta a:PCB_POOL+P_WLEN,x
         jmp k_block_at
 kr_con_have:
-        ; n = min(len, avail)
+        ; n = min(len, avail); avail = (tail-head) & $3F, ring is 64 B (ledger D73)
         lda K_CONTAIL
         sec
         sbc K_CONH
@@ -5494,7 +5506,7 @@ kr_con_n:sta K_P0               ; n
         lda K_L1
         sta K_P4
         jsr copy24
-        ; advance head
+        ; advance head, masked to the 64 B ring (ledger D73)
         lda K_CONH
         clc
         adc K_P0
@@ -5625,10 +5637,23 @@ krp_l:  cpy K_P0
         lda [K_PTR]
         sta [K_PTR2]
         inc K_PTR
+        lda K_PTR
+        and #$00FF
         bne krp_a
-        inc K_PTR+1
-        bne krp_a
-        inc K_PTR+2
+        lda K_L5                ; ring wrap: snap hi back to $A0+id, lo = 0 (ledger D73:
+        asl a                   ; the 3-byte carry ran into the next pipe's ring)
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #$A0
+        sta K_PTR+1
+        lda #0
+        sta K_PTR
 krp_a:  inc K_PTR2
         bne krp_b
         inc K_PTR2+1
@@ -5909,10 +5934,23 @@ kwp_l:  cpy K_P0
         lda [K_PTR2]
         sta [K_PTR]
         inc K_PTR
+        lda K_PTR
+        and #$00FF
         bne kwp_a
-        inc K_PTR+1
-        bne kwp_a
-        inc K_PTR+2
+        lda K_L5                ; ring wrap: snap hi back to $A0+id, lo = 0 (ledger D73)
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #$A0
+        sta K_PTR+1
+        lda #0
+        sta K_PTR
 kwp_a:  inc K_PTR2
         bne kwp_b
         inc K_PTR2+1
