@@ -1222,3 +1222,104 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   runs with P_PBR/P_DBR = 0 and spins in bank-0 kernel data until BRK. Likely
   ke_nowait/child_free freeing the slot (and exit_sweep the DP bit) while the
   exiting task is still running on them. Next investigation step.
+
+## D71 — pas816 ships in the distribution (2026-12-05)
+
+- The user's array/signed-int additions (107 KB source) broke assembly again:
+  1 undefined symbol (`_tmp_rhs` used in real code but only defined in emitted
+  templates -> own DATA cell `tmp_rhs`) plus 36+8 out-of-range branches (29
+  inverse-branch/jmp trampolines, 7 `bra`->`jmp`, 1 `beq` trampoline).
+- Now: ca65 0 errors, ld65 links to a 20198 B binary; removed from SKIP_WIP,
+  packed as /bin/pas816.x65 with doc/pas816.MD. Source stays off /src (>67072 B
+  cap). rebuild.sh 17/17 green, fsck clean (498 data blocks).
+
+## D72 — load_image: ppid identity clobbered + argv string overflow (2026-12-05)
+
+- Issue 3b confirmed: in the child-DP identity block, `lda K_L6` clobbered A
+  (parent pid) before `sta (K_TMP),y` wrote DP+$0D, so the child's ppid cell
+  got child_dp+$0D instead of the parent pid. Fixed with pha/pla around it.
+- Issue 3a confirmed: the argv string copy (li_avc) had no bound against the
+  256-byte DP page — long/many args overran the argv table at DP $E0 and then
+  the next task's DP page. Fixed: per-byte bound at child_dp+$E0 with a forced
+  NUL terminator on truncation.
+- Issue 2 (rf_stk frame math) reviewed: count = parent_top - S computed
+  correctly, A/Y patches at sp+6/sp+4 match the COP frame layout — not a bug.
+- Issue 1 reviewed: K_TMP5=$F0-$F1 does not overlap K_PTR/K_PTR2 ($E8-$EE);
+  k_cop runs under sei so IRQ cannot preempt handler scratch cells — not a bug.
+- Still open (RFNOWAIT hang): save_ctx stores P_DBR/P_PBR from stack offsets
+  (lds 0 / lds 13) that do not match the k_irq frame layout (P 0, PC 1-2,
+  PBR 3, A 4-5, Y 6-7, X 8-9, DBR 10-11) — observed P_PBR of a running child
+  zeroed during an IRQ. switch_out restores DBR from the stack, so this may be
+  benign for execution, but the offsets need reconciling per call site.
+  rebuild.sh 17/17 green.
+
+## D73 — review round 2: COMPBUF overflow, pipe ring wrap, console ring mask, sbrk bound (2026-12-05)
+
+- Issue 4 confirmed+fixed: fl_c2/fsp_n3 copied path components into COMPBUF (32 B)
+  with no length cap, overflowing into PATHBUF2. Both loops now cap at 31 chars.
+  (First attempt clobbered A before pha in fl_c2 and broke all lookups — caught
+  by t01cut golden; fixed by saving the char first.)
+- Issue 5 confirmed+fixed: krp_l/kwp_l advanced the ring-side 24-bit K_PTR across
+  the 256 B ring boundary into the next pipe's ring. Both now snap the pointer
+  back to the ring base on lo-byte wrap.
+- Issue 6 confirmed+fixed: kr_con_have computed avail = tail-head and advanced
+  head without & $3F, so a wrapped console ring gave negative/huge avail and an
+  unmasked head. Both now masked.
+- Issue 7 confirmed+fixed: k_sbrk never rejected growth past block 1007 (MEMBIT
+  area / flash boundary). Now rejects rbase+rlen+need > 1008 with ENOMEM.
+- rebuild.sh 17/17 green. RFNOWAIT stress still halts (save_ctx lds offsets, see D72).
+
+## D74 — save_ctx stack offsets reconciled (2026-12-05)
+
+- Both save_ctx callers (k_irq, k_block/k_block_at) have the same frame at
+  save_ctx entry: ret 1-2, DBR 3, X 4-5, Y 6-7, A 8-9, P 10, PC 11-12, PBR 13
+  (k_block's pla drops the KJTAB ret before phb, so no extra word). The old
+  `lds 0` read below-stack garbage into P_DBR; fixed to `lds 3`. PBR's `lds 13`
+  was already correct for both. rebuild.sh 17/17 green.
+- RFNOWAIT stress STILL halts. New evidence (stack dump at the fault): the
+  child's P_SP is $46F1, inside slot 3's stack slice ($4600-$4800) instead of
+  its own ($4800-$4A00) — rf_stk's count math gives child_sp = child_top-count
+  with count = parent_top-S, and when the parent frame is deeper than $200 the
+  child slice underflows into the parent's. Next: verify STK_POOL slice size vs
+  actual frame depth in rf_stk.
+
+## D75/D76 — rf_stk slice cap; pas816 takes a source-file argument (2026-12-05)
+
+- D75: rf_stk now caps the copied stack frame at one $200 STK_POOL slice
+  (child_sp can no longer underflow into the parent's slice). The RFNOWAIT
+  stress still halts; the child frame's PC/PBR bytes are still misaligned
+  after the copy (observed PC=$0002, PBR=0 at sp+9..11) — the frame-layout
+  reconciliation in rf_stk needs a proper stack forensics pass; reverted to
+  the verbatim copy + cap. save_ctx offsets were already fixed in D74.
+- D76: pas816 accepts a filename argument (init_cmdline_input: argc at DP+$10,
+  argv table at DP+$12, open argv[1] O_RDONLY, dup onto fd 0, close src fd).
+  Assembles 0 errors, links 20248 B, runs without crashing; full file-mode
+  verification pending (it blocks on read in the emulator smoke test).
+  rebuild.sh 17/17 green.
+
+## D75 update — rf_stk frame forensics (2026-12-05)
+
+- Byte-level dump at the PROC_RFORK COP: parent frame at S is the k_cop layout
+  [ret 1-2, X 3-4, Y 5-6, A 7-8, P 9, PC 10-11, PBR 12]; switch_out expects
+  [DBR 1, X 2-3, Y 4-5, A 6-7, P 8, PC 9-10, PBR 11]. rf_stk now copies from
+  S+3 to child_sp+2 and stores K_CDBR at child_sp+1; count capped at $200 with
+  src anchored at the frame base. Result: child frame PC/PBR now correct
+  (PBR=1, sane PC), no more wild jumps into kernel data; 17/17 green.
+- Remaining defect: the child resumes with DBR=0 (K_CDBR watch shows a COP
+  arriving with caller DBR=0 right after the fork) -> data reads hit bank 0,
+  applet prints NULs, livelock in save_ctx. The DBR byte stored at child_sp+1
+  reads back 0 — suspect the store's K_TMP/K_TMP2 clobber across copy24.
+  Next: verify K_TMP2 survives copy24 or recompute the store address.
+
+## D75 final — rf_stk frame forensics complete (2026-12-05)
+
+- copy24 clobbers K_TMP/K_TMP2 (documented in its header), so the post-copy DBR
+  store and A/Y patches that read K_TMP2 used garbage addresses. Fixed by
+  deriving everything from K_P4 (= child_sp+2, which copy24 preserves):
+  DBR at K_P4-1, Y patch at K_P4+2, A patch at K_P4+4, P_SP = K_P4-2.
+- Byte-verified at the copy24 breakpoint: child frame is now exactly the
+  switch_out layout [DBR=1, X, Y=0, A=0, P, PC=0x16, PBR=1]. All 40 RFNOWAIT
+  rforks in the stress applet now execute; scheduler stays consistent.
+  Remaining symptom: the applet's final RFNWDONE write emits NULs (its DBR or
+  msg pointer is wrong at that point) — separate smaller issue, next step.
+  rebuild.sh 17/17 green.

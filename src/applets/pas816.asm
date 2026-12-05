@@ -16,6 +16,10 @@
 PROC_EXIT  = 4
 IO_READ    = 64
 IO_WRITE   = 66
+IO_OPEN    = 60
+IO_CLOSE   = 62
+IO_DUP     = 72
+O_RDONLY   = $0001
 
 MAX_SRC    = 2048
 MAX_VARS   = 64
@@ -106,6 +110,7 @@ start:
         stz lbl_seq & $ffff
         stz _fp_init & $ffff
 
+        jsr init_cmdline_input ; argv[1] as source file: dup onto fd 0 (stdin)
         jsr read_all
         bcc brf_080
         jmp fail_io
@@ -651,7 +656,7 @@ pv_scalar_type:
         bcc brf_619
         jmp pv_err
 brf_619:
-        bra pv_semi
+        jmp pv_semi
 
 pv_array_type:
         jsr lexer_next_token
@@ -736,7 +741,9 @@ brf_698:
 
         lda cur_tok_type & $ffff
         cmp #TOK_IDENT
-        beq pv_group
+        beq brf_739
+        jmp pv_group
+brf_739:
         clc
         rts
 
@@ -1233,11 +1240,17 @@ emit_signed_branch_pair:
         cmp #TOK_LT
         beq esbp_lt
         cmp #TOK_LE
-        beq esbp_le
+        bne brf_1236
+        jmp esbp_le
+brf_1236:
         cmp #TOK_GT
-        beq esbp_gt
+        bne brf_1238
+        jmp esbp_gt
+brf_1238:
         cmp #TOK_GE
-        beq esbp_ge
+        bne brf_1240
+        jmp esbp_ge
+brf_1240:
         sec
         rts
 
@@ -1245,109 +1258,157 @@ esbp_eq:
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1248
+        jmp esbp_err
+brf_1248:
         lda sbp_ok_pre & $ffff
         ldx sbp_ok_len & $ffff
         jsr write_out
-        bcs esbp_err
+        bcc brf_1252
+        jmp esbp_err
+brf_1252:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs esbp_err
-        bra esbp_emit_false_and_ok
+        bcc brf_1255
+        jmp esbp_err
+brf_1255:
+        jmp esbp_emit_false_and_ok
 
 esbp_ne:
         lda #(asm_bne_ok_pre & $ffff)
         ldx #asm_bne_ok_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1262
+        jmp esbp_err
+brf_1262:
         lda sbp_ok_pre & $ffff
         ldx sbp_ok_len & $ffff
         jsr write_out
-        bcs esbp_err
+        bcc brf_1266
+        jmp esbp_err
+brf_1266:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs esbp_err
-        bra esbp_emit_false_and_ok
+        bcc brf_1269
+        jmp esbp_err
+brf_1269:
+        jmp esbp_emit_false_and_ok
 
 esbp_lt:
         ; Signed lhs < rhs: (N eor V) == 1
         lda #(asm_signed_lt_rt_pre & $ffff)
         ldx #asm_signed_lt_rt_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1277
+        jmp esbp_err
+brf_1277:
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1281
+        jmp esbp_err
+brf_1281:
         lda sbp_ok_pre & $ffff
         ldx sbp_ok_len & $ffff
         jsr write_out
-        bcs esbp_err
+        bcc brf_1285
+        jmp esbp_err
+brf_1285:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs esbp_err
-        bra esbp_emit_false_and_ok
+        bcc brf_1288
+        jmp esbp_err
+brf_1288:
+        jmp esbp_emit_false_and_ok
 
 esbp_le:
         ; Signed lhs <= rhs: Z == 1 or (N eor V) == 1
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1296
+        jmp esbp_err
+brf_1296:
         lda sbp_ok_pre & $ffff
         ldx sbp_ok_len & $ffff
         jsr write_out
-        bcs esbp_err
+        bcc brf_1300
+        jmp esbp_err
+brf_1300:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs esbp_err
+        bcc brf_1303
+        jmp esbp_err
+brf_1303:
 
         lda #(asm_signed_lt_rt_pre & $ffff)
         ldx #asm_signed_lt_rt_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1308
+        jmp esbp_err
+brf_1308:
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1312
+        jmp esbp_err
+brf_1312:
         lda sbp_ok_pre & $ffff
         ldx sbp_ok_len & $ffff
         jsr write_out
-        bcs esbp_err
+        bcc brf_1316
+        jmp esbp_err
+brf_1316:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs esbp_err
-        bra esbp_emit_false_and_ok
+        bcc brf_1319
+        jmp esbp_err
+brf_1319:
+        jmp esbp_emit_false_and_ok
 
 esbp_gt:
         ; Signed lhs > rhs: Z == 0 and (N eor V) == 0
         lda #(asm_beq_skip_pre & $ffff)
         ldx #asm_beq_skip_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1327
+        jmp esbp_err
+brf_1327:
         lda sbp_skip_pre & $ffff
         ldx sbp_skip_len & $ffff
         jsr write_out
-        bcs esbp_err
+        bcc brf_1331
+        jmp esbp_err
+brf_1331:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs esbp_err
+        bcc brf_1334
+        jmp esbp_err
+brf_1334:
 
         lda #(asm_signed_lt_rt_pre & $ffff)
         ldx #asm_signed_lt_rt_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1339
+        jmp esbp_err
+brf_1339:
         lda #(asm_beq_skip_pre & $ffff)
         ldx #asm_beq_skip_pre_len
         jsr write_out
-        bcs esbp_err
+        bcc brf_1343
+        jmp esbp_err
+brf_1343:
         lda sbp_skip_pre & $ffff
         ldx sbp_skip_len & $ffff
         jsr write_out
-        bcs esbp_err
+        bcc brf_1347
+        jmp esbp_err
+brf_1347:
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs esbp_err
+        bcc brf_1350
+        jmp esbp_err
+brf_1350:
 
         lda #(asm_bra_ok_pre & $ffff)
         ldx #asm_bra_ok_pre_len
@@ -1827,7 +1888,9 @@ parse_assign_stmt:
         lda cur_rt_idx & $ffff
         sta chk_rt_idx & $ffff
         jsr is_cur_tok_routine
-        bcc pas_func_ret
+        bcs brf_1830
+        jmp pas_func_ret
+brf_1830:
 
 pas_check_var:
         jsr find_var
@@ -2123,7 +2186,7 @@ brf_2435:
         bcc brf_2442
         jmp ptm_err
 brf_2442:
-        bra ptm_loop
+        jmp ptm_loop
 
 ptm_err:
         sec
@@ -2145,7 +2208,9 @@ parse_factor:
         cmp #TOK_IDENT
         beq pt_ident
         cmp #TOK_LPAREN
-        beq pt_paren
+        bne brf_2148
+        jmp pt_paren
+brf_2148:
         sec
         rts
 
@@ -2965,13 +3030,13 @@ ejr_err:
 ; Computes effective address of array element cur_var_idx with index in A
 ; into _tmp_elem_addr.
 emit_calc_arr_elem_addr:
-        sta _tmp_rhs & $ffff
+        sta tmp_rhs & $ffff
         ldx cur_var_idx & $ffff
-        lda _tmp_rhs & $ffff
+        lda tmp_rhs & $ffff
         sec
         sbc var_arr_low & $ffff,x
         asl a
-        sta _tmp_rhs & $ffff
+        sta tmp_rhs & $ffff
 
         ldx cur_var_idx & $ffff
         lda var_kind & $ffff,x
@@ -3411,7 +3476,7 @@ brf_3679:
 
 egvd_next:
         inc var_idx & $ffff
-        bra egvd_loop
+        jmp egvd_loop
 egvd_done:
         clc
         rts
@@ -3822,6 +3887,32 @@ cct_end_chk:
 
 cct_no:
         sec
+        rts
+
+; init_cmdline_input: if argc >= 2, open argv[1] and dup it onto fd 0 so
+; read_all reads the source file instead of the console
+init_cmdline_input:
+        lda $0010               ; DP+$10 = argc (u16)
+        cmp #2
+        bcc icu_stdin
+        lda $0012               ; DP+$12 = argv table DP offset
+        clc
+        adc #2
+        tax                     ; X = DP offset of argv[1] entry
+        lda $00,x               ; A = argv[1] string DP offset (dp,X)
+        clc
+        adc dpbase & $ffff      ; A = bank-0 pointer to the path string
+        tax                     ; X = path pointer for IO_OPEN
+        lda #O_RDONLY
+        cop #IO_OPEN            ; sig 60 -> A = fd, C=1 on error
+        bcs icu_stdin
+        sta src_fd & $ffff
+        lda src_fd & $ffff
+        ldx #0                  ; target fd 0 (stdin)
+        cop #IO_DUP             ; sig 72
+        lda src_fd & $ffff
+        cop #IO_CLOSE           ; sig 62
+icu_stdin:
         rts
 
 read_all:
@@ -4589,6 +4680,7 @@ err_syn_len = * - err_syn
 dpbase:           .word 0
 _fp_init:         .word 0
 src_len:          .word 0
+src_fd:           .word 0
 src_pos:          .word 0
 var_cnt:          .word 0
 var_idx:          .word 0
@@ -4642,6 +4734,7 @@ num_cnt:          .word 0
 hex_tmp:          .word 0
 tmp_off:          .word 0
 tmp_ch:           .word 0
+tmp_rhs:          .word 0
 slot_ptr:         .word 0
 
 cur_tok_type:     .word 0

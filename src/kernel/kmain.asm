@@ -502,8 +502,8 @@ save_ctx:                       ; A/X/Y/DBR pushed on the task stack, D = task D
         lda a:KDP+K_SAVEDP
         sta a:PCB_POOL+P_DP,x
         sep #$20
-        lds 0                 ; DBR (save_ctx frame: DBR 0, ret 1-2, X 4-5, Y 6-7, A 8-9, PBR 13)
-        sta a:PCB_POOL+P_DBR,x
+        lds 3                 ; DBR (both callers: ret 1-2, DBR 3, X 4-5, Y 6-7, A 8-9,
+        sta a:PCB_POOL+P_DBR,x ; P 10, PC 11-12, PBR 13 -- lds 0 read below-stack garbage, D74)
         lds 13                ; PBR
         sta a:PCB_POOL+P_PBR,x
         rep #$30
@@ -1863,11 +1863,23 @@ rf_cs_d:txa
         sec
         sbc K_P5
         sta K_P0                ; count
-        ; src = S (bank 0, off K_P5), dst = child_top - count
+        cmp #$0200              ; frame deeper than one $200 slice: cap the count only --
+        bcc rf_ck               ; src stays at the frame base S, else the child slice
+        lda #$0200              ; underflows into the parent's (ledger D75)
+        sta K_P0                ; count = $200
+rf_ck:  ; child frame = switch_out layout [DBR 1, X 2-3, Y 4-5, A 6-7, P 8,
+        ; PC 9-10, PBR 11]; parent COP frame has a dispatch ret word at S+1-2
+        ; instead of DBR: copy from S+3 to child_sp+2, store DBR at sp+1 (D75)
         lda #0
         sta K_P1                ; src bank
         lda K_P5
-        sta K_P2                ; src off
+        clc
+        adc #3
+        sta K_P2                ; src off = S+3
+        lda K_P0
+        sec
+        sbc #3
+        sta K_P0                ; len = count-3
         lda K_TMP4
         asl a
         asl a
@@ -1879,26 +1891,43 @@ rf_cs_d:txa
         asl a
         asl a                   ; child slot * $200
         clc
-        adc #STK_POOL+$200
+        adc #STK_POOL+$200      ; child_top
         sec
         sbc K_P0
-        sta K_P4                ; dst off
-        sta K_TMP2              ; child sp
+        sec
+        sbc #1
+        sta K_P4                ; dst = child_top - len - 1 = child_sp + 2
+        sec
+        sbc #2
+        sta K_TMP2              ; child sp = child_top - count
         lda #0
         sta K_P3                ; dst bank
-        jsr copy24
-        ; patch child frame: A (sp+6) = 0, Y (sp+4) = 0
-        lda K_TMP2
+        jsr copy24              ; clobbers A/X/Y, K_TMP/K_TMP2 -- use K_P4 (= child_sp+2)
+        lda K_P4
+        sec
+        sbc #1
         sta K_TMP
-        ldy #6
+        sep #$20
+        ldy #0
+        lda a:KDP+K_CDBR
+        sta (K_TMP),y           ; DBR at child_sp+1
+        rep #$30
+        ; patch child frame: A (sp+6) = 0, Y (sp+4) = 0
+        lda K_P4
+        clc
+        adc #2
+        sta K_TMP               ; = child_sp+4
+        ldy #0
         lda #0
-        sta (K_TMP),y
-        ldy #4
-        sta (K_TMP),y
+        sta (K_TMP),y           ; Y at child_sp+4-5
+        ldy #2
+        sta (K_TMP),y           ; A at child_sp+6-7
         ; PCB sp
         ldy K_TMP5
-        lda K_TMP2
-        sta a:PCB_POOL+P_SP,y
+        lda K_P4
+        sec
+        sbc #2
+        sta a:PCB_POOL+P_SP,y   ; child_sp = K_P4-2
         sep #$20
         lda #S_READY
         sta a:PCB_POOL+P_STATE,y
@@ -2427,10 +2456,12 @@ li_fd_done:
         sta (K_TMP),y           ; DP+$0C = pid lo
         ldx K_CUR
         lda a:PCB_POOL+P_PID,x
+        pha                     ; parent pid: lda K_L6 below would clobber A (ledger D72)
         lda K_L6
         clc
         adc #$0D
         sta K_TMP
+        pla
         sta (K_TMP),y           ; DP+$0D = ppid lo
         lda K_L6
         clc
@@ -2495,8 +2526,15 @@ li_avc: lda (K_TMP2),y
         beq li_avn
         inc K_TMP2
         inc K_TMP
+        lda K_TMP
+        sec
+        sbc K_L6
+        cmp #$00E0              ; strings must not overrun the argv table at DP $E0
+        bcs li_avt              ; (or the next task's DP page past $FF) (ledger D72)
         iny
         bne li_avc
+li_avt: lda #0
+        sta (K_TMP),y           ; terminate truncated string
 li_avn: lda K_TMP
         sta K_P1
         ldy K_P4
@@ -2712,6 +2750,11 @@ k_sbrk:                         ; sig 40: A = bytes (0 = query); Y = old top
         sta K_P1
         lda K_P0
         sta K_P2
+        lda K_P1
+        clc
+        adc K_P0
+        cmp #1008               ; never grow past block 1007 (RAM ends below flash;
+        bcs ks_nomem            ; MEMBIT/SBUF bound) (ledger D73)
 ks_ck:  lda K_P1
         jsr bm_test
         bcs ks_nomem
@@ -4316,8 +4359,10 @@ fl_c2:  lda a:PATHBUF,y
         beq fl_cend
         cmp #'/'
         beq fl_cend
-        pha
+        pha                     ; save char FIRST: lda K_L6 below clobbers A (ledger D73)
         lda K_L6
+        cmp #31                 ; COMPBUF is 32 B incl. len byte: cap at 31 chars
+        bcs fl_c2p              ; (unbounded copy ran into PATHBUF2)
         clc
         adc #1
         sta a:COMPBUF
@@ -4325,6 +4370,9 @@ fl_c2:  lda a:PATHBUF,y
         pla
         sta a:COMPBUF,x
         inc K_L6
+        iny
+        bra fl_c2
+fl_c2p: pla
         iny
         bra fl_c2
 fl_cend:
@@ -4459,6 +4507,8 @@ fsp_n2: lda #0
         ldy #0
 fsp_n3: lda a:PATHBUF,x
         beq fsp_ne
+        cpy #31                 ; same COMPBUF cap (ledger D73)
+        bcs fsp_n3s
         pha
         tya
         clc
@@ -4467,7 +4517,7 @@ fsp_n3: lda a:PATHBUF,x
         tay
         pla
         sta a:COMPBUF,y
-        inx                     ; no iny: Y already holds the new len (ledger D15b)
+fsp_n3s:inx                     ; no iny: Y already holds the new len (ledger D15b)
         bra fsp_n3
 fsp_ne: ldy #0
 fsp_sv: lda a:COMPBUF,y
@@ -5464,7 +5514,7 @@ kr_con: ; console read from CONRING; block if empty
         sta a:PCB_POOL+P_WLEN,x
         jmp k_block_at
 kr_con_have:
-        ; n = min(len, avail)
+        ; n = min(len, avail); avail = (tail-head) & $3F, ring is 64 B (ledger D73)
         lda K_CONTAIL
         sec
         sbc K_CONH
@@ -5485,7 +5535,7 @@ kr_con_n:sta K_P0               ; n
         lda K_L1
         sta K_P4
         jsr copy24
-        ; advance head
+        ; advance head, masked to the 64 B ring (ledger D73)
         lda K_CONH
         clc
         adc K_P0
@@ -5616,10 +5666,23 @@ krp_l:  cpy K_P0
         lda [K_PTR]
         sta [K_PTR2]
         inc K_PTR
+        lda K_PTR
+        and #$00FF
         bne krp_a
-        inc K_PTR+1
-        bne krp_a
-        inc K_PTR+2
+        lda K_L5                ; ring wrap: snap hi back to $A0+id, lo = 0 (ledger D73:
+        asl a                   ; the 3-byte carry ran into the next pipe's ring)
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #$A0
+        sta K_PTR+1
+        lda #0
+        sta K_PTR
 krp_a:  inc K_PTR2
         bne krp_b
         inc K_PTR2+1
@@ -5900,10 +5963,23 @@ kwp_l:  cpy K_P0
         lda [K_PTR2]
         sta [K_PTR]
         inc K_PTR
+        lda K_PTR
+        and #$00FF
         bne kwp_a
-        inc K_PTR+1
-        bne kwp_a
-        inc K_PTR+2
+        lda K_L5                ; ring wrap: snap hi back to $A0+id, lo = 0 (ledger D73)
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #$A0
+        sta K_PTR+1
+        lda #0
+        sta K_PTR
 kwp_a:  inc K_PTR2
         bne kwp_b
         inc K_PTR2+1
