@@ -11,8 +11,13 @@
  * Chip constants are single-sourced from src/include/*.inc (§26b) — this
  * file parses them, never retypes them.
  *
- * CLI: node emu/mensch.js --image src/kernel/boot.bin [--input file]
- *        [--max-steps N] [--out file] [--trace]
+ * CLI: node emu/mensch.js --image src/kernel/boot.bin [--sd build/sd.img]
+ *        [--input file] [--max-steps N] [--idle N] [--forever]
+ *        [--out file] [--trace]
+ *      --sd       SD card image (without it there is no /bin, so no shell)
+ *      --idle N   stop after N steps without UART input (0 = never; default:
+ *                 same as --max-steps, so the CLI runs to the prompt)
+ *      --forever  no step cap (still stops on halt or --idle)
  * Module: const { Machine, loadIncludes } = require("./mensch.js")
  */
 "use strict";
@@ -525,11 +530,12 @@ class Machine {
 
   run(maxSteps, idleStop) {
     let steps = 0, quiet = 0, lastRx = this.uart.rxBuf.length;
+    const idle = idleStop === undefined ? 5000 : idleStop;   // 0 = never idle-stop
     while (steps < maxSteps && !this.halted) {
       this.step();
       steps++;
       if (this.uart.rxBuf.length !== lastRx) { lastRx = this.uart.rxBuf.length; quiet = 0; }
-      else if (++quiet > (idleStop || 5000)) break;
+      else if (idle && ++quiet > idle) break;
     }
     return steps;
   }
@@ -557,7 +563,11 @@ function main() {
   if (opt.image) m.loadFlashPage0(fs.readFileSync(path.resolve(opt.image)));
   if (opt.input) m.uart.inject(fs.readFileSync(path.resolve(opt.input)));
   m.reset();
-  const steps = m.run(parseInt(opt["max-steps"] || "1000000", 10));
+  const maxSteps = opt.forever ? Infinity : parseInt(opt["max-steps"] || "1000000", 10);
+  // default: no idle stop (run to max-steps); --idle N stops after N quiet
+  // steps, --idle 0 disables the idle stop explicitly
+  const idleStop = opt.idle !== undefined ? parseInt(opt.idle, 10) : maxSteps;
+  const steps = m.run(maxSteps, idleStop);
   const out = Buffer.from(m.uart.console);
   if (opt.out) fs.writeFileSync(path.resolve(opt.out), out);
   else process.stdout.write(out);
