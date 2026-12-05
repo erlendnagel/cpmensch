@@ -1,0 +1,4 @@
+echo 'echo HI $1' > /tmp/t.rc
+/tmp/t.rc arg
+t zz
+nope

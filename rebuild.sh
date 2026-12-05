@@ -40,6 +40,12 @@ for f in \
   tests/t02for.js \
   tests/input/t02for.txt \
   tests/golden/t02for.console.txt \
+  tests/t02exp.js \
+  tests/input/t02exp.txt \
+  tests/golden/t02exp.console.txt \
+  tests/t02rc.js \
+  tests/input/t02rc.txt \
+  tests/golden/t02rc.console.txt \
   tests/input/t00boot.txt \
   tests/input/t02shell.txt \
   tests/input/t02pipe.txt \

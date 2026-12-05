@@ -998,3 +998,69 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   emulated UART; Ctrl-C (byte 3 in raw mode) quits. Non-forever paths and
   the module API are unchanged (t02shell/t02for/t02sys still PASS;
   --max-steps/--idle/--input verified by hand).
+
+## D57 — Phase 2 Step 5: word expansion v1 (quoting, $params/$vars, globbing) (2026-12-05)
+
+- expand_line rewritten as a full canvas-28 expansion pass (LINE_DP -> globuf
+  -> LINE_DP): "..."/'...' quoting with expansions active in double quotes,
+  \X escapes, $name/${name} (8-slot var table, 16 B name + 127 B value),
+  $0-$9/$#/$? (positional params + lastst), last-component */? globbing via
+  IO_CTL REWIND/READDIR with wildcard match, insertion sort, no-match passes
+  through literally. for-loop var now binds via var_set.
+- Var/param tables and lastst/foract are zeroed in init_tables: the flat o65
+  loader does not zero DATA .res cells (applet.cfg has no bss).
+- Emulator: added opcode $D1 (cmp (dp),y) — real 65816 instruction emitted by
+  ca65 for the sort compare.
+- Debugging notes (ca65 .smart traps, all fixed): branches that skip a
+  rep/sep desync immediate widths (emitted 16-bit, runtime 8-bit -> trailing
+  $00 executed as BRK); routines must pin mode at entry (sep #$30/rep #$30)
+  because callees change M/X at runtime; wput preserves Y (wd_e keeps its
+  counter in Y); ply loads Y not A; expand_param leaves X on the last char of
+  the $ construct so the caller's inx doesn't skip the next char.
+- not-found now sets $? = 1 (canvas 28); t02sys golden regenerated (mem region
+  base moved because sh.x65 grew). New tests/t02exp.js golden: $?, quoting,
+  \X escape, glob match. rebuild.sh 15/15 green.
+
+## D58 — Phase 2 Step 6: command resolution + .RC scripts (2026-12-05)
+
+- run_word resolution order: builtin -> WORD.RC script -> WORD.X65 (word with
+  '/' -> direct path tried as-is, then path+".rc", then PROC_NEW appends
+  ".x65"; kernel k_new routes leading-'/' names to build_abs_path). Scripts
+  run via run_script: binds $0=script path, $1..=argv words, $#=argc, saves/
+  restores cwd (DP $60) and the param table, runs lines through run_file_lines
+  (exec_line per line, stops on retflag for step 7 `return`). /etc/rc.cmd runs
+  once at boot via run_rc (same runner, $0=path, $#=0).
+- Bugs found by golden-test debugging (all fixed):
+  - copy loops branched back to a label that re-ran `ldy #0` (rr_p0/rs_p0) ->
+    infinite loop; inner labels rr_p0l/rs_p0l.
+  - `lda (PTR),y` byte copies ran in 16-bit mode (word load never sees NUL);
+    pinned sep #$20 around the copy loops. run_file_lines now keeps Y 16-bit
+    (sep #$20 only) so script files > 256 B work.
+  - run_script stored the fd from A after a LINE_DP restore loop had clobbered
+    A -> IO_READ hit fd 0 and drained stdin; rfd is stored by the caller before
+    the restore now.
+  - $# was argc-1 (positional params are $0..$n = argc entries); $i bound to
+    slot i-1 (clobbered $0); arg copy re-added w0 to the source cursor every
+    iteration (garbage args). All fixed; $0/$1/$# verified in golden.
+  - single quotes did not suppress $-expansion (xl_dollar ignored sq).
+  - run_file_lines kept the file cursor in pathlen, which print_prompt/error
+    printers use as IO_WRITE scratch -> rc.cmd lines re-executed; dedicated
+    fcur cell.
+- build.sh: rc.cmd is now 5 commands (step-6 acceptance), packs bin/t.rc;
+  tests/t02rc.js golden covers rc.cmd x5, /tmp/t.rc arg -> "HI arg",
+  `t zz` -> /bin/t.rc -> "T.RC zz", nope -> sh: not found. All t02* goldens
+  regenerated for the 5-line rc.cmd; t01maxmask back to 612 cycles.
+  rebuild.sh 16/16 green.
+
+## D59 — mem "0 of 1024 KB free" root cause: k_meminfo Y clobbered by bm_test (2026-12-05)
+
+- Symptom: `mem` reported 0 of 1024 KB free with only 4 tasks live (MEMBIT
+  itself was correct: 64 of 1008 bits set). Root cause: k_meminfo's free-block
+  count loop calls bm_test, which leaves Y = bit index (0-7); the store
+  `sta (K_TMP),y` for the +4 field then used a garbage Y, so the free-count
+  landed on a random field and +4 read 0 (and +6/+8 shifted). Fix: `ldy #4`
+  at km_fd before storing. t01soak + t02sys goldens regenerated (they embed the
+  mem line); rebuild.sh 16/16 green.
+- Note: `cd /etc` does not freeze the emulator (batch and pty --forever both
+  verified on main and this branch); after the prompt the --forever session
+  simply idles waiting for input.

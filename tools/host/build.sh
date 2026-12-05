@@ -66,7 +66,10 @@ for t in tests/*.t65; do
   "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
 done
-# boot script (Phase 2): /etc/rc.cmd runs once at shell startup
-printf 'echo CP/MENSCH READY\n' > build/rc.cmd
-python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD" "doc/asm618.MD=doc/asm618.MD" "doc/ps.MD=doc/ps.MD" "doc/mem.MD=doc/mem.MD" "doc/fsck.MD=doc/fsck.MD" "doc/date.MD=doc/date.MD" "doc/type.MD=doc/type.MD"
+# boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
+# Phase 2 step 6 acceptance)
+printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
+# packed .RC script for t02rc: bare word `t` resolves to /bin/t.rc
+printf 'echo T.RC $1\n' > build/t.rc
+python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD" "doc/asm618.MD=doc/asm618.MD" "doc/ps.MD=doc/ps.MD" "doc/mem.MD=doc/mem.MD" "doc/fsck.MD=doc/fsck.MD" "doc/date.MD=doc/date.MD" "doc/type.MD=doc/type.MD"
 python3 tools/host/mksd.py --fsck build/sd.img
