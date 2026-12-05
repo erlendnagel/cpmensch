@@ -981,3 +981,20 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   so a '/' in the word was written as $01 into wbuf and pbuf — `type
   /bin/ls` printed "\x01bin\x01ls: not found". A restored to '/' before the
   store; now prints `/bin/ls: /bin/ls.x65 (image)`.
+
+## D56 — emu CLI: trailing value-less `--forever` was silently dropped (2026-12-05)
+
+- Symptom: `node emu/mensch.js --image src/kernel/boot.bin --sd build/sd.img
+  --forever` printed the shell prompt then exited back to the host shell.
+  Root cause: the CLI arg parser consumed argv in strict i+=2 key/value
+  pairs, so a trailing `--forever` paired with undefined and opt.forever
+  stayed falsy — maxSteps fell back to the 1e6 default and the run ended
+  right after the prompt.
+- Fix: parser now treats a `--flag` not followed by a value as boolean
+  true. --forever now always steps in 100k chunks with a setImmediate yield
+  between chunks (a single run(Infinity) or a sync while-loop blocks the
+  event loop: no console output, no stdin delivery) and streams the console
+  live. Without --input, stdin (TTY raw mode or pipe) is forwarded to the
+  emulated UART; Ctrl-C (byte 3 in raw mode) quits. Non-forever paths and
+  the module API are unchanged (t02shell/t02for/t02sys still PASS;
+  --max-steps/--idle/--input verified by hand).
