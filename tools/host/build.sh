@@ -71,5 +71,5 @@ done
 printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
 # packed .RC script for t02rc: bare word `t` resolves to /bin/t.rc
 printf 'echo T.RC $1\n' > build/t.rc
-python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD" "doc/asm618.MD=doc/asm618.MD" "doc/ps.MD=doc/ps.MD" "doc/mem.MD=doc/mem.MD" "doc/fsck.MD=doc/fsck.MD" "doc/date.MD=doc/date.MD" "doc/type.MD=doc/type.MD"
+python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD" "doc/asm618.MD=doc/asm618.MD" "doc/ps.MD=doc/ps.MD" "doc/mem.MD=doc/mem.MD" "doc/fsck.MD=doc/fsck.MD" "doc/date.MD=doc/date.MD" "doc/type.MD=doc/type.MD" "doc/sh.MD=doc/sh.MD"
 python3 tools/host/mksd.py --fsck build/sd.img

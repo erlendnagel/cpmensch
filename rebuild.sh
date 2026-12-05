@@ -46,6 +46,9 @@ for f in \
   tests/t02rc.js \
   tests/input/t02rc.txt \
   tests/golden/t02rc.console.txt \
+  tests/t02built.js \
+  tests/input/t02built.txt \
+  tests/golden/t02built.console.txt \
   tests/input/t00boot.txt \
   tests/input/t02shell.txt \
   tests/input/t02pipe.txt \

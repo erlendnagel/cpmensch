@@ -1140,3 +1140,21 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   kc_readdir was already correct (bcs on pos cmp size). Verified: ls /etc/*.cmd
   -> /etc/rc.cmd, ls /etc -> rc.cmd, ls /nonexistent -> open failed (2).
   rebuild.sh 16/16 green.
+
+## D66 — Phase 2 step 7 shell core: builtins + if/else + history + t02built (2026-12-05)
+
+- Step 7 WIP (stash step7-wip) resumed and fixed: (a) ev_expr/ev_term shared
+  the global acc cell, so `3+2` computed 2+2=4 — each level now has its own
+  (eacc/tacc, plus psave/facc for paren nesting); (b) ev_expr/ev_term treated
+  any non-operator char after a term as an error instead of ending the
+  expression; (c) div16 rewritten as proper restoring division (was all-ones);
+  (d) dec_parse clobbered sx/rem (callers' operands) and 8-bit `and #$0F`
+  left a stale hi byte that the 16-bit store persisted — own cells drem/dtmp
+  + `and #$00FF`; (e) ca65 .smart desyncs at bt_cmp_l/bt_cmp_g/di_else (16-bit
+  immediate in 8-bit-reached labels -> BRK -> halt): pinned sep #$20;
+  (f) do_if else-'{' branch looped into the space skipper (syntax error) and
+  trx_201 (history down-arrow) was inverted; (g) bare `*` in let/test args was
+  glob-expanded to a directory listing — noglob flag set for let/test lines.
+- New tests/t02built.js + input + golden (byte-exact, 12M steps; input kept
+  <= 62 B because the console RX ring holds 64 B); registered in rebuild.sh.
+- doc/sh.MD written and packed into the image. rebuild.sh 17/17 green.
