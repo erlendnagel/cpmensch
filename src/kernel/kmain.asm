@@ -239,7 +239,6 @@ k_reset:
         lda #KDP+FDTBL
         sta a:KDP+K_FDP
         jsr uart0_init
-        jsr print_banner
         jsr sched_init
         ; console OFT entry 0 = /dev/con (pre-bound into every task's fd 0-2)
         sep #$20
@@ -289,6 +288,7 @@ kb_cwd: sta a:PCB_POOL+P_CWD,x
         cpx #32*PCB_SZ
         bne kb_cwd
 k_boot_task:
+        jsr print_banner        ; after the mount attempt: SD line reflects K_FS_MOUNTED
         jsr boot_spawn          ; PROC_NEW equivalent for /bin/main.x65
 
         lda #$FFFF
@@ -6475,12 +6475,28 @@ print_banner:
         ldx #0
 pb_l:   lda banner,x
         and #$00FF
-        beq pb_done
+        beq pb_sd
         jsr putc
         inx
         bra pb_l
-pb_done:
+pb_sd:  lda a:KDP+K_FS_MOUNTED
+        and #$00FF
+        beq pb_nsd
         ldx #0
+pb_m:   lda sd_mounted,x
+        and #$00FF
+        beq pb_pr
+        jsr putc
+        inx
+        bra pb_m
+pb_nsd: ldx #0
+pb_n:   lda sd_none,x
+        and #$00FF
+        beq pb_pr
+        jsr putc
+        inx
+        bra pb_n
+pb_pr:  ldx #0
 pb_p:   lda prompt,x
         and #$00FF
         beq pb_pd
@@ -6524,9 +6540,14 @@ banner:
         .byte $40,$20,$33,$2e,$36,$38,$36,$34,$20,$4d,$48,$5a,$20,$20,$20,$31
         .byte $20,$4d,$42,$20,$52,$41,$4d,$20,$20,$20,$33,$32,$20,$54,$41,$53
         .byte $4b,$53,$20,$20,$20,$31,$30,$30,$20,$48,$5a,$20,$54,$49,$43,$4b
-        .byte $0d,$0a,$20,$20,$20,$20,$53,$44,$3a,$20,$4d,$4f,$55,$4e,$54,$45
-        .byte $44,$20,$28,$68,$64,$36,$66,$73,$20,$76,$33,$29,$0d,$0a
-        .byte $00
+        .byte $0d,$0a,$00
+
+sd_mounted:
+        .byte $20,$20,$20,$20,$53,$44,$3a,$20,$4d,$4f,$55,$4e,$54,$45
+        .byte $44,$20,$28,$68,$64,$36,$66,$73,$20,$76,$33,$29,$0d,$0a,$00
+sd_none:
+        .byte $20,$20,$20,$20,$53,$44,$3a,$20,$4e,$4f,$20,$43,$41,$52,$44
+        .byte $0d,$0a,$00
 
 prompt: .byte "/>", $00
 

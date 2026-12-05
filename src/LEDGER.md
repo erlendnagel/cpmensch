@@ -1158,3 +1158,19 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - New tests/t02built.js + input + golden (byte-exact, 12M steps; input kept
   <= 62 B because the console RX ring holds 64 B); registered in rebuild.sh.
 - doc/sh.MD written and packed into the image. rebuild.sh 17/17 green.
+
+## D67 — boot banner "SD: MOUNTED" was unconditional (2026-12-05)
+
+- Symptom: `node emu/mensch.js --image src/kernel/boot.bin` (no --sd) printed
+  "SD: MOUNTED (hd6fs v3)" and a "/>" prompt although nothing was mounted and
+  no shell was spawned (boot_spawn's fs_lookup_path of /bin/sh.x65 fails, so
+  no task ever reads the console). The "/>" was the static banner prompt
+  string, not a live shell.
+- Root cause: the banner blob hardcoded the SD line and print_banner ran at
+  boot line 242, before sd_init/fs_mount (line 267), so K_FS_MOUNTED was always
+  still 0 at print time anyway. Fix: banner split into sd_mounted/sd_none
+  strings chosen on K_FS_MOUNTED, and print_banner moved after the mount
+  attempt (k_boot_task). Mounted output is byte-identical to before.
+- Regression: tests/golden/t00boot.console.txt (no-SD boot test) regenerated
+  to the corrected "SD: NO CARD" line; all 16 SD-mounted goldens unchanged.
+  rebuild.sh 17/17 green.
