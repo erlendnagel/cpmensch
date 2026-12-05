@@ -37,6 +37,7 @@ echo "build: build/kernel.bin ($(wc -c < build/kernel.bin) bytes)"
 # (MAIN selects the boot applet, default hello).
 MAIN="${MAIN:-sh}"
 APPLETS=""
+SRCS=""
 # WIP Phase 3 applets that do not assemble yet (committed ahead of their PR;
 # ledger D29): excluded from the image until complete, loudly, so a broken
 # WIP file can never silently ship or silently vanish.
@@ -48,6 +49,13 @@ for a in src/applets/*.asm src/shell/*.asm; do
   "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
   APPLETS="$APPLETS $n=build/$n.x65"
+  # ship the source on /src for on-target assembly, unless it exceeds the
+  # hd6fs single-indirect file cap ((3+128)*512 = 67072 B)
+  if [ "$(wc -c < "$a")" -le 67072 ]; then
+    SRCS="$SRCS src/$n.asm=$a"
+  else
+    echo "build: src/$n.asm too large for the image (>$(echo 67072)), skipped"
+  fi
 done
 # acceptance-test applets (canvas 26c .t65 scripts): built to build/<n>.x65
 # for the tests/ drivers; never packed into the golden sd.img.
@@ -60,5 +68,5 @@ for t in tests/*.t65; do
 done
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup
 printf 'echo CP/MENSCH READY\n' > build/rc.cmd
-python3 tools/host/mksd.py build/sd.img 4096 $APPLETS "etc/rc.cmd=build/rc.cmd" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD" "doc/asm618.MD=doc/asm618.MD" "doc/ps.MD=doc/ps.MD" "doc/mem.MD=doc/mem.MD" "doc/fsck.MD=doc/fsck.MD" "doc/date.MD=doc/date.MD" "doc/type.MD=doc/type.MD"
+python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "doc/ls.MD=doc/ls.MD" "doc/rm.MD=doc/rm.MD" "doc/mkdir.MD=doc/mkdir.MD" "doc/rmdir.MD=doc/rmdir.MD" "doc/cp.MD=doc/cp.MD" "doc/mv.MD=doc/mv.MD" "doc/asm618.MD=doc/asm618.MD" "doc/ps.MD=doc/ps.MD" "doc/mem.MD=doc/mem.MD" "doc/fsck.MD=doc/fsck.MD" "doc/date.MD=doc/date.MD" "doc/type.MD=doc/type.MD"
 python3 tools/host/mksd.py --fsck build/sd.img
