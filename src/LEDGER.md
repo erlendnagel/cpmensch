@@ -1194,3 +1194,11 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Result: ca65 0 errors, ld65 links to a 13435 B flat binary. Applet remains
   in SKIP_WIP (incomplete compiler, and >67072 B so it cannot ship as /src).
   rebuild.sh 17/17 green.
+
+## D69 — pack every doc/*.MD page into the SD image (2026-12-05)
+
+- Symptom: Phase 2 step 10 requires a /doc page per /bin entry, but the mksd
+  call in tools/host/build.sh listed only 14 of the 20 pages; cat, crc32, hd,
+  hello, strings and wc shipped without their /doc/*.MD in the image.
+- Fix: build.sh now globs doc/*.MD into the mksd args. fsck: clean, 456 data
+  blocks referenced (was 449). rebuild.sh 17/17 green.
