@@ -25,6 +25,7 @@ O_WRONLY   = $0002
 O_CREAT    = $0100
 O_TRUNC    = $0200
 O_RDWR_FLG = $0003
+tmp_ptr    = $40        ; DP cell: 16-bit pointer for (tmp_ptr),y indirection
 
 DIAL_C     = 0
 DIAL_ASM   = 1
@@ -105,7 +106,7 @@ default_out_name:
         bcc def_out_ok
         jmp fatal_io
 def_out_ok:
-        lda #def_out_buf
+        lda #(def_out_buf & $ffff)
         sta out_path_ptr
 
 open_io:
@@ -204,44 +205,44 @@ exit_ok:
         cop #PROC_EXIT
 
 fatal_usage:
-        lda #msg_usage
-        ldx #msg_usage_len
+        lda #(msg_usage & $ffff)
+        ldx #(msg_usage_len & $ffff)
         jsr write_err
         lda #2
         cop #PROC_EXIT
 
 fatal_self_clobber:
-        lda #msg_clobber
-        ldx #msg_clobber_len
+        lda #(msg_clobber & $ffff)
+        ldx #(msg_clobber_len & $ffff)
         jsr write_err
         lda #2
         cop #PROC_EXIT
 
 fatal_open_in:
-        lda #msg_open_in
-        ldx #msg_open_in_len
+        lda #(msg_open_in & $ffff)
+        ldx #(msg_open_in_len & $ffff)
         jsr write_err
         lda #2
         cop #PROC_EXIT
 
 fatal_open_out:
-        lda #msg_open_out
-        ldx #msg_open_out_len
+        lda #(msg_open_out & $ffff)
+        ldx #(msg_open_out_len & $ffff)
         jsr write_err
         lda #2
         cop #PROC_EXIT
 
 fatal_diag:
         jsr flush_outbuf
-        lda #msg_dir_err
-        ldx #msg_dir_err_len
+        lda #(msg_dir_err & $ffff)
+        ldx #(msg_dir_err_len & $ffff)
         jsr write_err
         lda #1
         cop #PROC_EXIT
 
 fatal_io:
-        lda #msg_io_err
-        ldx #msg_io_err_len
+        lda #(msg_io_err & $ffff)
+        ldx #(msg_io_err_len & $ffff)
         jsr write_err
         lda #2
         cop #PROC_EXIT
@@ -275,19 +276,33 @@ pa_opt:
         cmp #'x'
         beq pa_flag_x
         cmp #'o'
-        beq pa_flag_o
+        bne brf_278
+        jmp pa_flag_o
+brf_278:
         cmp #'D'
-        beq pa_flag_d
+        bne brf_280
+        jmp pa_flag_d
+brf_280:
         cmp #'U'
-        beq pa_flag_u
+        bne brf_282
+        jmp pa_flag_u
+brf_282:
         cmp #'I'
-        beq pa_flag_incdir
+        bne brf_284
+        jmp pa_flag_incdir
+brf_284:
         cmp #'i'
-        beq pa_flag_i
+        bne brf_286
+        jmp pa_flag_i
+brf_286:
         cmp #'m'
-        beq pa_flag_m
+        bne brf_288
+        jmp pa_flag_m
+brf_288:
         cmp #'k'
-        beq pa_flag_k
+        bne brf_290
+        jmp pa_flag_k
+brf_290:
         rep #$30
 pa_bad:
         sec
@@ -366,16 +381,22 @@ pa_o_file:
 pa_flag_d:
         rep #$30
         jsr get_attached_or_next_arg
-        bcs pa_bad
+        bcc brf_383
+        jmp pa_bad
+brf_383:
         jsr apply_define_arg
-        bcs pa_bad
+        bcc brf_385
+        jmp pa_bad
+brf_385:
         inc arg_idx
         jmp pa_loop
 
 pa_flag_u:
         rep #$30
         jsr get_attached_or_next_arg
-        bcs pa_bad
+        bcc brf_392
+        jmp pa_bad
+brf_392:
         jsr apply_undef_arg
         inc arg_idx
         jmp pa_loop
@@ -383,9 +404,13 @@ pa_flag_u:
 pa_flag_incdir:
         rep #$30
         jsr get_attached_or_next_arg
-        bcs pa_bad
+        bcc brf_400
+        jmp pa_bad
+brf_400:
         jsr add_include_dir
-        bcs pa_bad
+        bcc brf_402
+        jmp pa_bad
+brf_402:
         inc arg_idx
         jmp pa_loop
 
@@ -655,10 +680,10 @@ ida_mul:
         dey
         bne ida_mul
         clc
-        adc #inc_dirs
+        adc #(inc_dirs & $ffff)
         rts
 ida_zero:
-        lda #inc_dirs
+        lda #(inc_dirs & $ffff)
         rts
 
 ; -------------------------------------------------------------------
@@ -668,27 +693,27 @@ init_rtc_macros:
         jsr read_rtc_seconds
         jsr format_rtc_strings
 
-        lda #mac_n_date
-        ldx #rtc_date_str
+        lda #(mac_n_date & $ffff)
+        ldx #(rtc_date_str & $ffff)
         jsr set_predefined_macro
 
-        lda #mac_n_time
-        ldx #rtc_time_str
+        lda #(mac_n_time & $ffff)
+        ldx #(rtc_time_str & $ffff)
         jsr set_predefined_macro
 
-        lda #mac_n_ts
-        ldx #rtc_ts_str
+        lda #(mac_n_ts & $ffff)
+        ldx #(rtc_ts_str & $ffff)
         jsr set_predefined_macro
         rts
 
 read_rtc_seconds:
-        ldx #rtc_dev_path
+        ldx #(rtc_dev_path & $ffff)
         lda #O_RDONLY
         cop #IO_OPEN
         bcs rrs_none
         sta tmp_fd
         lda tmp_fd
-        ldx #rtc_secs
+        ldx #(rtc_secs & $ffff)
         ldy #4
         cop #IO_READ
         lda tmp_fd
@@ -793,7 +818,7 @@ format_rtc_strings:
 
         lda doe
         sta mod_a
-        lda #146096
+        lda #(146096 & $ffff)     ; was #146096, >16-bit immediate (ledger D77)
         jsr udiv16_q
         sta t3
 
@@ -1400,7 +1425,7 @@ pe_eq:
 build_default_out_name:
         lda in_path_ptr
         sta scan_ptr
-        lda #def_out_buf
+        lda #(def_out_buf & $ffff)
         sta dst_ptr
         ldy #0
         sty last_dot_idx
@@ -1427,7 +1452,7 @@ bd_done:
         rep #$30
         lda last_dot_idx
         beq bd_app
-        lda #def_out_buf
+        lda #(def_out_buf & $ffff)
         clc
         adc last_dot_idx
         sta dst_ptr
@@ -1487,7 +1512,7 @@ read_next_char:
         cmp rlen
         bcc rnc_buf
         lda cur_fd
-        ldx #inbuf
+        ldx #(inbuf & $ffff)
         ldy #IN_CAP
         cop #IO_READ
         bcs rnc_eof
@@ -1747,31 +1772,31 @@ pdk_bad:
         rts
 
 cmp_kw_define:
-        lda #kw_str_define
+        lda #(kw_str_define & $ffff)
         jmp cmp_kw_str
 cmp_kw_undef:
-        lda #kw_str_undef
+        lda #(kw_str_undef & $ffff)
         jmp cmp_kw_str
 cmp_kw_include:
-        lda #kw_str_include
+        lda #(kw_str_include & $ffff)
         jmp cmp_kw_str
 cmp_kw_ifdef:
-        lda #kw_str_ifdef
+        lda #(kw_str_ifdef & $ffff)
         jmp cmp_kw_str
 cmp_kw_ifndef:
-        lda #kw_str_ifndef
+        lda #(kw_str_ifndef & $ffff)
         jmp cmp_kw_str
 cmp_kw_else:
-        lda #kw_str_else
+        lda #(kw_str_else & $ffff)
         jmp cmp_kw_str
 cmp_kw_endif:
-        lda #kw_str_endif
+        lda #(kw_str_endif & $ffff)
         jmp cmp_kw_str
 cmp_kw_error:
-        lda #kw_str_error
+        lda #(kw_str_error & $ffff)
         jmp cmp_kw_str
 cmp_kw_pragma:
-        lda #kw_str_pragma
+        lda #(kw_str_pragma & $ffff)
         jmp cmp_kw_str
 
 cmp_kw_str:
@@ -2126,7 +2151,7 @@ di_room:
         stz ridx
         lda #1
         sta marker_flag
-        lda #inc_path_buf
+        lda #(inc_path_buf & $ffff)
         sta marker_file
         jsr emit_line_marker
         clc
@@ -2142,7 +2167,9 @@ extract_include_name:
         ldx kw_end_idx
 ein_ws:
         cpx llen
-        bcs ein_bad
+        bcc brf_2145
+        jmp ein_bad
+brf_2145:
         sep #$20
         lda linebuf,x
         rep #$30
@@ -2240,7 +2267,7 @@ toi_d0:
         sta inc_path_buf,y
 toi_op0:
         rep #$30
-        ldx #inc_path_buf
+        ldx #(inc_path_buf & $ffff)
         lda #O_RDONLY
         cop #IO_OPEN
         bcc toi_found
@@ -2253,7 +2280,7 @@ toi_dl:
         bcs toi_fail
         jsr inc_dir_addr
         sta scan_ptr
-        lda #inc_path_buf
+        lda #(inc_path_buf & $ffff)
         sta dst_ptr
         ldy #0
 toi_cp_d:
@@ -2297,7 +2324,7 @@ toi_f_l:
         bra toi_f_l
 toi_try:
         rep #$30
-        ldx #inc_path_buf
+        ldx #(inc_path_buf & $ffff)
         lda #O_RDONLY
         cop #IO_OPEN
         bcc toi_found
@@ -2354,13 +2381,13 @@ fmi_nf:
 mac_name_addr:
         jsr mul_name_cap
         clc
-        adc #mac_names
+        adc #(mac_names & $ffff)
         rts
 
 mac_body_addr:
         jsr mul_val_cap
         clc
-        adc #mac_bodies
+        adc #(mac_bodies & $ffff)
         rts
 
 mul_name_cap:
@@ -2647,7 +2674,7 @@ flush_outbuf:
         lda outpos
         beq fob_ok
         tay
-        ldx #outbuf
+        ldx #(outbuf & $ffff)
         lda out_is_stdout
         bne fob_std
         lda out_fd
@@ -2722,14 +2749,13 @@ msg_io_err:
         .byte "cpp: I/O error", $0A
 msg_io_err_len = * - msg_io_err
 
-        .segment "BSS"
+        .segment "DATA"
 dpbase:         .res 2
 argv_dp:        .res 2
 argc_save:      .res 2
 arg_idx:        .res 2
 cur_arg:        .res 2
 opt_p:          .res 2
-tmp_ptr:        .res 2
 scan_ptr:       .res 2
 dst_ptr:        .res 2
 val_ptr:        .res 2

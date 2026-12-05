@@ -1323,3 +1323,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   Remaining symptom: the applet's final RFNWDONE write emits NULs (its DBR or
   msg pointer is wrong at that point) — separate smaller issue, next step.
   rebuild.sh 17/17 green.
+
+## D77 — Phase 3 step 0: cpp.asm assembles and ships (2026-12-05)
+
+- Verified main has all of #43 (D73-D76 + Phase 3 plan); rebuild 17/17 green.
+- cpp.asm (655-line WIP preprocessor: include/define/undef/ifdef/error/pragma,
+  c/asm/gen dialects) did not assemble: 1 immediate overflow (#146096),
+  13 branch range errors (13 trampolines), 1 absolute-indirect via DATA label
+  (tmp_ptr -> DP cell $40), 42 unmasked #label immediates (& $ffff), 1 BSS
+  segment (applet.cfg has only CODE/DATA -> folded into DATA).
+- Now: ca65 0 errors, ld65 links 18862 B; removed from SKIP_WIP, packed as
+  /bin/cpp.x65 + doc/cpp.MD. Smoke test: `cpp -x asm -o - /t.asm` runs to
+  completion on-target without crashing. rebuild.sh 17/17 green, fsck clean.
