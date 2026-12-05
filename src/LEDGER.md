@@ -930,3 +930,34 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   correct slot freeing. t02utils budget raised to 30M steps.
 - rebuild.sh 12/12 green incl. t02cp (cp/mv byte-exact, fsck clean) — the
   same-session read-after-write deadlock is fixed.
+
+## D54 — Phase 2 Step 9 system utilities (ps, mem, fsck, date, type) + shell for-fix (2026-12-05)
+- New applets src/applets/{ps,mem,fsck,date,type}.asm with doc pages
+  doc/{ps,mem,fsck,date,type}.MD; tests/t02sys.js golden (751 console bytes)
+  registered in rebuild.sh; 13/13 green.
+- Kernel: /dev/rtc (dev id 3) added to devtab with kr_rtc/kw_rtc serving
+  K_SECS as 4 B LE. K_SECS/K_T100 live at bank-0 $0D00/$0D04 (long-absolute
+  accesses), NOT in KDP: KDP $40+ doubles as the shell's task DP page and
+  ktick runs in IRQ context while that task is live, so KDP cells there
+  corrupt the shell's fd table (t02pipe stalled: scheduler never rotated).
+  ktick wall-clock block kept pure 16-bit — a sep #$20 inside the tick ISR
+  desynced the following sleep-list/quantum code the same way.
+- Kernel: dev_lookup id was (x-K_TMP) = name length, not entry start/4 —
+  now lsr lsr of the saved entry start; all devtab/PATHBUF compares mask
+  low bytes (16-bit loads see the next char against the NUL). copy_path_in
+  is byte-wise (16-bit lda/beq misses the NUL when the next DP byte is
+  stale). ko_dv /dev/ prefix compare masked the same way.
+- Kernel: raw /dev/sd0 xfers no longer use CACHE_DAT as scratch
+  (SDSCRATCH=$7000): entry 0 holds live cache data, so a full-card fsck
+  walk corrupted the cache and later /bin lookups failed ENOENT.
+- Applet bugs fixed: 16-bit sta/ld on byte buffers (decbuf digit stores
+  interleaved NULs; reversal loops ran declen instead of declen/2 times) —
+  date/fsck/mem/ps now use 8-bit byte access around digit store/reverse;
+  subtract-10 pr_u16 only handled <100, replaced by div10 shift-subtract
+  u32 printer. type: word/suffix copies byte-wise, try_open zeroes X before
+  copying pbuf, ".rc" strip is 3 chars, streqb PTR cell no longer clobbered
+  by a 16-bit stz of PTR+1. date: yy init is u32 (lda #2000 / stz hi), real
+  month-length table mtab. fsck: block walk off-by-one (buf holds block 1,
+  read while blk+1 < nblk).
+- Shell: xl_dollar restored X from exsav (xl_nend's tax clobbered the line
+  cursor after '$'), fixing for-loop $var expansion.

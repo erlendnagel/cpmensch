@@ -36,6 +36,7 @@ for f in \
   tests/t04applets.js \
   tests/t02utils.js \
   tests/t02cp.js \
+  tests/t02sys.js \
   tests/input/t00boot.txt \
   tests/input/t02shell.txt \
   tests/input/t02pipe.txt \
@@ -43,8 +44,10 @@ for f in \
   tests/input/t04applets.txt \
   tests/input/t02utils.txt \
   tests/input/t02cp.txt \
+  tests/input/t02sys.txt \
   tests/golden/t02utils.console.txt \
   tests/golden/t02cp.console.txt \
+  tests/golden/t02sys.console.txt \
   tests/golden/t00boot.console.txt \
   tests/golden/t02shell.console.txt \
   tests/golden/t02pipe.console.txt \

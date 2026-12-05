@@ -42,6 +42,8 @@ STAGE     = $1800               ; 64 B loader staging
 INOBUF    = $1900               ; 64 B inode buffer
 ZEROBUF   = $1A00               ; 512 B zeros (MVN source)
 CONRING   = $1C00               ; 64 B console RX ring
+SDSCRATCH = $7000               ; 512 B scratch for raw /dev/sd0 xfers (must not
+                                ; alias CACHE_DAT: entry 0 holds live cache data)
 CACHE_HDR = $8000               ; 8 x 8 B cache headers (lba u32, valid, dirty, lru)
 CACHE_DAT = $9000               ; 8 x 512 B cache data
 PIPERINGS = $A000               ; 4 x 256 B pipe rings
@@ -181,6 +183,11 @@ K_CACHE_LRU  = $4F
 K_PIPE_FREE  = $51
 K_CONH       = $53
 K_CONTAIL    = $55
+K_SECS       = $0D00             ; u32 wall seconds (canvas 24: tick-seeded, rtc).
+                                ; Bank-0 absolute ($0D00-$0DFF region is unused (below MEMBIT $1000)), NOT a
+                                ; KDP cell: $40+ of KDP doubles as a task DP page, and
+                                ; ktick runs in IRQ context while that task is live.
+K_T100       = $0D04             ; ticks mod 100 for the K_SECS increment
 ; NB: $40-$9F of KDP doubles as a task DP page (the shell runs with DP=$0200),
 ; and the kernel owns task-DP $40+ (FDTBL $40, cwd $60). SD/IO working cells
 ; therefore live at $A8+ so they can never alias a task's fd table or cwd
@@ -344,6 +351,11 @@ si_mb:  sta a:0,x
         stz a:KDP+K_SDQ_BUSY
         stz a:KDP+K_CONH
         stz a:KDP+K_CONTAIL
+        stz a:K_SECS
+        stz a:K_SECS+1
+        stz a:K_SECS+2
+        stz a:K_SECS+3
+        stz a:K_T100
         stz a:KDP+K_PIPE_FREE
         stz a:KDP+K_FS_MOUNTED
         rts
@@ -709,7 +721,19 @@ ktick:
         inc K_TICKS
         bne kt_sl
         inc K_TICKS+1
-kt_sl:  lda K_SLEEP_HEAD
+kt_sl:  inc a:K_T100            ; wall clock: K_SECS++ every 100 ticks (canvas 24)
+        lda a:K_T100
+        cmp #100
+        bcc kt_sec
+        stz a:K_T100
+        inc a:K_SECS
+        bne kt_sec
+        inc a:K_SECS+1
+        bne kt_sec
+        inc a:K_SECS+2
+        bne kt_sec
+        inc a:K_SECS+3
+kt_sec: lda K_SLEEP_HEAD
         cmp #$FFFF
         beq kt_sl_done
         lda K_TICKS
@@ -4939,26 +4963,32 @@ oa_free:pla                     ; idx
 oa_full:sec
         rts
 
-devtab: .byte "con",0,"nul",0,"sd0",0
+devtab: .byte "con",0,"nul",0,"sd0",0,"rtc",0,0,0,0,0,0,0,0
 
-; dev_lookup: PATHBUF+5.. -> A = dev id, C=1
+; dev_lookup: PATHBUF+5.. -> A = dev id, C=1. 16-bit throughout; byte tests
+; mask the low byte (a bare beq on a 16-bit load compares both bytes).
 dev_lookup:
         ldx #0
 dl_l:   lda devtab,x
+        and #$00FF
         beq dl_next
         ldy #5
         stx K_TMP
 dl_c:   lda a:PATHBUF,y
-        cmp devtab,x
+        and #$00FF
+        sta K_TMP2
+        lda devtab,x
+        and #$00FF
+        cmp K_TMP2
         bne dl_mismatch
         iny
         inx
         lda devtab,x
+        and #$00FF
         bne dl_c
-        ; matched entry (devtab,x now 0); id = (entry start)/4
-        txa
-        sec
-        sbc K_TMP
+        ; matched entry (devtab,x now 0); id = (entry start)/4 (K_TMP is the
+        ; entry start; x-K_TMP is the name length, not the id)
+        lda K_TMP
         lsr a
         lsr a
         clc
@@ -4971,6 +5001,7 @@ dl_next:
         adc #4
         tax
         lda devtab,x
+        and #$00FF
         bne dl_l
         sec
         rts
@@ -4984,16 +5015,19 @@ dl_next:
 ; copy_path_in: X = path (DBR-off) -> PATHBUF; C=1 ENAMETOOLONG
 copy_path_in:
         stx K_P0
-        ldy #0
+        sep #$20                ; byte-wise: a 16-bit lda/beq would miss the NUL
+        ldy #0                  ; when the byte after it is nonzero (stale DP)
 cpi_l:  lda (K_P0),y
         sta a:PATHBUF,y
         beq cpi_d
         iny
         cpy #128
         bne cpi_l
+        rep #$30
         sec
         rts
-cpi_d:  clc
+cpi_d:  rep #$30
+        clc
         rts
 
 ; k_open (60): X = path, A = flags -> A = fd
@@ -5007,10 +5041,15 @@ k_open:
         bcc brfix0_32
         jmp ko_ntl
 brfix0_32:
-        ; /dev/ prefix?
+        ; /dev/ prefix? (compare low bytes: a bare 16-bit cmp would see
+        ; PATHBUF's next char against dev_pre's NUL at y=4 and never match)
         ldy #0
 ko_dv:  lda a:PATHBUF,y
-        cmp dev_pre,y
+        and #$00FF
+        sta K_TMP2
+        lda dev_pre,y
+        and #$00FF
+        cmp K_TMP2
         bne ko_fs
         iny
         cpy #5
@@ -5267,11 +5306,14 @@ kr_dev: ldx K_L3
         beq kr_con
         cmp #1
         beq kr_nul
-        ; sd0: raw block at position
+        cmp #3
+        bne kr_sd0
+        jmp kr_rtc
+kr_sd0: ; sd0: raw block at position
         lda a:OFT_POOL+O_POS,x
         sta K_LBA
         stz K_LBA+2
-        lda #CACHE_DAT
+        lda #SDSCRATCH
         sta K_DST
         jsr sd_read_block
         bcs kr_eio
@@ -5283,7 +5325,7 @@ kr_dev: ldx K_L3
 kr_sd_n:sta K_P0
         lda #0
         sta K_P1
-        lda #CACHE_DAT
+        lda #SDSCRATCH
         sta K_P2
         jsr get_dbr
         sta K_P3
@@ -5359,6 +5401,25 @@ kr_con_n:sta K_P0               ; n
 kr_eagain:
         lda #EAGAIN
         sec
+        rts
+kr_rtc: ; rtc (dev 3): read = 4 B LE wall seconds (canvas 24, K_SECS)
+        lda K_L2
+        cmp #4
+        bcc kr_rtc_n
+        lda #4
+kr_rtc_n:sta K_P0               ; n = min(len, 4)
+        lda #0
+        sta K_P1               ; src bank 0
+        lda #K_SECS             ; bank-0 abs of the seconds cell
+        sta K_P2
+        jsr get_dbr
+        sta K_P3
+        lda K_L1
+        sta K_P4
+        jsr copy24
+        lda K_P0
+        sts 7
+        clc
         rts
 kr_pipe:
         ldx K_L3
@@ -5602,7 +5663,10 @@ kw_dev: ldx K_L3
         beq kw_con
         cmp #1
         beq kw_nul
-        ; sd0 raw block write
+        cmp #3
+        bne kw_sd0
+        jmp kw_rtc
+kw_sd0: ; sd0 raw block write
         lda a:OFT_POOL+O_POS,x
         sta K_LBA
         stz K_LBA+2
@@ -5627,12 +5691,12 @@ kw_sd_n:sta K_P0
         sta K_P2
         lda #0
         sta K_P3
-        lda #CACHE_DAT
+        lda #SDSCRATCH
         sta K_P4
         lda K_P0
         sta K_P0
         jsr copy24
-        lda #CACHE_DAT
+        lda #SDSCRATCH
         sta K_DST
         jsr sd_write_block
         bcs kw_eio
@@ -5659,6 +5723,25 @@ kwc_l:  cpy K_L2
         iny
         bra kwc_l
 kwc_d:  lda K_L2
+        sts 7
+        clc
+        rts
+kw_rtc: ; rtc (dev 3): write = set wall seconds from 4 B LE in buf (canvas 24)
+        lda K_L2
+        cmp #4
+        bcc kw_rtc_n
+        lda #4
+kw_rtc_n:sta K_P0               ; n = min(len, 4)
+        lda #0
+        sta K_P1               ; dst bank 0
+        lda #K_SECS             ; bank-0 abs of the seconds cell
+        sta K_P2
+        jsr get_dbr
+        sta K_P3               ; src bank = caller DBR
+        lda K_L1
+        sta K_P4
+        jsr copy24
+        lda K_P0
         sts 7
         clc
         rts
