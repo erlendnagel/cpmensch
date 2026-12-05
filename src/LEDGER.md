@@ -1174,3 +1174,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Regression: tests/golden/t00boot.console.txt (no-SD boot test) regenerated
   to the corrected "SD: NO CARD" line; all 16 SD-mounted goldens unchanged.
   rebuild.sh 17/17 green.
+
+## D68 — pas816.asm assembles and links with ca65/ld65 (2026-12-05)
+
+- Symptom: `ca65 -t none -I src/include src/applets/pas816.asm` failed with 67
+  errors, so build.sh skipped the applet as WIP.
+- Root causes, all mechanical: (a) 105 `:` used as an inline statement
+  separator (e.g. `sec : sbc #1000 : sta ...`), which ca65 rejects mid-line —
+  split into separate lines (label colons `foo:`, `a:ADDR` prefixes and
+  colons inside string/char literals/comments untouched); (b) 31 conditional
+  short branches past the 127-byte range once the lines were split — replaced
+  with inverse-branch + `jmp` trampolines (`brf_NNN` labels); (c) `(tmp_addr)`
+  / `(kw_ptr),y` indirect through DATA-segment labels: ca65 picks the
+  zero-page-indirect fragment and errors on the 2-byte symbol — moved both
+  pointer cells to DP ($40/$42, above the kernel's $08-$27 dirent area) so the
+  indirection is genuine zp-indirect; (d) five `lda #(asm_store_tmp_addr)`
+  missing the `& $ffff` size mask, and 14 `.word kw_*` table entries missing
+  `& $ffff` (24-bit bank symbols don't fit a .word) — ld65 range errors.
+- Result: ca65 0 errors, ld65 links to a 13435 B flat binary. Applet remains
+  in SKIP_WIP (incomplete compiler, and >67072 B so it cannot ship as /src).
+  rebuild.sh 17/17 green.
