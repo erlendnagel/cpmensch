@@ -85,6 +85,7 @@ it_p:   stz params & $ffff,x
         stz pcount & $ffff
         stz lastst & $ffff
         stz foract & $ffff
+        stz retflag & $ffff
         rts
 
 ; ---- prompt: cwd path (kernel keeps it at DP $60) + "> " ----
@@ -350,30 +351,166 @@ ex_tn:  inx
 ; word starts mid-line (ledger D21)
 run_word:
         lda argi & $ffff
-        beq rw_none
-        lda #ARGV_TBL
+        bne rw_a1
+        jmp rw_none
+rw_a1:  lda #ARGV_TBL
         tax
         lda $00,x               ; dp,X: word0 DP offset
         sta w0 & $ffff
         ; builtins: compare word0 with name strings (image bank)
         lda #(eq_echo & $ffff)
         jsr streq
-        bcs rw_echo
+        bcc rw_t_rw_echo
+        jmp rw_echo
+rw_t_rw_echo:
         lda #(eq_cd & $ffff)
         jsr streq
-        bcs rw_cd
+        bcc rw_t_rw_cd
+        jmp rw_cd
+rw_t_rw_cd:
         lda #(eq_pwd & $ffff)
         jsr streq
-        bcs rw_pwd
+        bcc rw_t_rw_pwd
+        jmp rw_pwd
+rw_t_rw_pwd:
         lda #(eq_exit & $ffff)
         jsr streq
-        bcs rw_exit
-        ; external: A = name abs bank-0 (dpbase + word0), X = ARGV_TBL, Y = argc
+        bcc rw_t_rw_exit
+        jmp rw_exit
+rw_t_rw_exit:
+        ; external: canvas 28 resolution order: WORD.RC (script) -> WORD.X65
         lda dpbase & $ffff
         clc
         adc w0 & $ffff
+        sta w0abs & $ffff
         ldx #ARGV_TBL
         ldy argi & $ffff
+        sty argc & $ffff
+        ; copy word0 (DP offset w0) into wbuf, detect '/', length -> wlen2
+        sep #$30
+        stz wlen2 & $ffff
+        stz has_slash & $ffff
+        ldy #0
+rw_cp:  tya
+        clc
+        adc w0 & $ffff
+        tax
+        lda $00,x               ; dp,X: word0 byte
+        beq rw_cpd
+        cmp #'/'
+        bne rw_ns
+        lda #1
+        sta has_slash & $ffff
+        lda #'/'                ; restore char clobbered by the flag store
+rw_ns:  sta wbuf & $ffff,y
+        iny
+        bra rw_cp
+rw_cpd: lda #0
+        sta wbuf & $ffff,y
+        sty wlen2 & $ffff
+        ; resbuf = ("/bin/" unless has_slash) + wbuf
+        rep #$30
+        stz ridx & $ffff
+        lda has_slash & $ffff
+        bne rw_np
+        ldx #0
+rw_pfx: lda binpfx & $ffff,x
+        and #$00FF
+        beq rw_pfxd
+        ldy ridx & $ffff
+        sep #$30
+        sta resbuf & $ffff,y
+        rep #$30
+        inc ridx & $ffff
+        inx
+        bra rw_pfx
+rw_pfxd: lda ridx & $ffff
+        sta ridx & $ffff
+rw_np:  ldx #0
+        lda ridx & $ffff
+        tay
+rw_wc:  cpx wlen2 & $ffff
+        bcs rw_wd
+        lda wbuf & $ffff,x
+        sep #$30
+        sta resbuf & $ffff,y
+        rep #$30
+        inx
+        iny
+        bra rw_wc
+rw_wd:  sty ridx & $ffff
+        ; save LINE_DP (bank-0 staging area for IO_OPEN) into expbuf once
+        ldx #0
+rw_sv:  lda LINE_DP,x
+        sta expbuf & $ffff,x
+        inx
+        cpx #64
+        bne rw_sv
+        ; word with '/': try the direct path as-is first, then path+".rc"
+        lda has_slash & $ffff
+        beq rw_dorc
+        jsr rw_or
+        bcc rw_run
+        ; append ".rc" and try to open as a script
+rw_dorc: ldx #0
+rw_s1:  lda rcsuf & $ffff,x
+        and #$00FF
+        beq rw_s1d
+        ldy ridx & $ffff
+        sep #$30
+        sta resbuf & $ffff,y
+        rep #$30
+        iny
+        inx
+        tya
+        sta ridx & $ffff
+        bra rw_s1
+rw_s1d: jsr rw_or
+        bcs rw_x65
+rw_run: ; A = open fd of the .rc script; run it with $0..$n bound
+        sta rfd & $ffff
+        ldx #0
+rw_rr:  lda expbuf & $ffff,x    ; restore the command line for ARGV_TBL words
+        sta LINE_DP,x
+        inx
+        cpx #64
+        bne rw_rr
+        jsr run_script
+        lda #$FFFF
+        sta pcur & $ffff
+        rts
+; rw_or: stage resbuf[0..ridx)+NUL into LINE_DP, IO_OPEN it. C=1 fail, else A=fd
+rw_or:  ldy ridx & $ffff
+        sep #$20
+        lda #0
+        sta resbuf & $ffff,y
+        rep #$30
+        ldx #0
+rw_st:  cpx ridx & $ffff
+        bcs rw_std
+        lda resbuf & $ffff,x
+        sta LINE_DP,x
+        inx
+        bra rw_st
+rw_std: lda #0
+        sta LINE_DP,x
+        lda dpbase & $ffff
+        clc
+        adc #LINE_DP
+        tax
+        lda #O_RDONLY
+        cop #IO_OPEN
+        rts
+rw_x65: ; restore LINE_DP and fall back to /bin/WORD.x65 via PROC_NEW
+        ldx #0
+rw_rs:  lda expbuf & $ffff,x
+        sta LINE_DP,x
+        inx
+        cpx #64
+        bne rw_rs
+        lda w0abs & $ffff
+        ldx #ARGV_TBL
+        ldy argc & $ffff
         cop #PROC_NEW
         bcs rw_enoent
         sta pcur & $ffff
@@ -468,6 +605,8 @@ xl_sp:  cmp #' '
 xl_dollar:
         cmp #'$'
         bne xl_glob
+        lda sq & $ffff
+        bne xl_emit            ; single-quoted '$': literal
         jsr expand_param
         bra xl_nx
 xl_glob: cmp #'*'
@@ -2089,18 +2228,165 @@ bp_d:   lda #13
         cop #IO_WRITE
         rts
 
-; ---- run_rc: open /etc/rc.cmd, execute each line ----
+; ---- run_file_lines: execute each line of filebuf[0..flen) via linebuf ----
+; 16-bit in/out. Stops early if retflag is set (step 7 `return`).
+run_file_lines:
+        rep #$30
+        ldy #0
+rfl_l:  cpy flen & $ffff
+        bcs rfl_d
+        lda retflag & $ffff
+        bne rfl_d
+        ldx #0
+        sep #$20                ; 8-bit A only: Y stays 16-bit for file offsets > 255
+rfl_c:  cpy flen & $ffff
+        bcs rfl_endl
+        lda filebuf & $ffff,y
+        cmp #10
+        beq rfl_nl
+        cmp #13
+        beq rfl_nl
+        sta linebuf & $ffff,x
+        iny
+        inx
+        bra rfl_c
+rfl_nl: iny
+rfl_endl:
+        lda #0
+        sta linebuf & $ffff,x
+        rep #$30
+        sty fcur & $ffff        ; exec_line clobbers Y; keep the file cursor
+        jsr exec_line
+        ldy fcur & $ffff
+        bra rfl_l
+rfl_d:  rts
+
+; ---- run_script: rfd = open .rc fd, resbuf = script path. Binds $0-$n from
+; ARGV_TBL/argc, saves+restores cwd and the param table, runs the lines ----
+run_script:
+        rep #$30                ; rfd already stored by the caller (rw_run)
+        ; save cwd (DP $60, 128 B) and params
+        ldx #0
+rs_csv: lda $60,x
+        sta cwdsv & $ffff,x
+        inx
+        cpx #128
+        bne rs_csv
+        ldx #0
+rs_psv: lda params & $ffff,x
+        sta paramssv & $ffff,x
+        inx
+        cpx #1280
+        bne rs_psv
+        lda pcount & $ffff
+        sta pcountsv & $ffff
+        ; read the file, close
+        lda rfd & $ffff
+        ldx #(filebuf & $ffff)
+        ldy #4096
+        cop #IO_READ
+        bcs rs_rdok
+        sta flen & $ffff
+rs_rdok: lda rfd & $ffff
+        cop #IO_CLOSE
+        ; bind $0 = script path, $1.. = argv[1..]; $# = argc
+        lda argc & $ffff
+        sta pcount & $ffff
+        ldx #0
+        lda #(resbuf & $ffff)
+        sta PTR & $ffff
+        sep #$20
+rs_p0:  ldy #0
+rs_p0l: lda (PTR),y
+        beq rs_p0d
+        cpx #127
+        bcs rs_p0d
+        sta params & $ffff,x
+        inx
+        iny
+        bra rs_p0l
+rs_p0d: lda #0
+        sta params & $ffff,x
+        rep #$30
+        ; $i (i>=1) = ARGV_TBL[i] word (DP offset into LINE_DP)
+        lda #1
+        sta i & $ffff
+rs_parg:
+        lda i & $ffff
+        cmp argc & $ffff
+        bcs rs_prun
+        ; PTR2 = params + i*128 (slot i holds $i; $0 = script path in slot 0)
+        lda i & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(params & $ffff)
+        sta PTR2 & $ffff
+        ; w0 = ARGV_TBL[i] (DP offset of the arg word in LINE_DP)
+        lda i & $ffff
+        asl a
+        clc
+        adc #ARGV_TBL
+        tax
+        lda $00,x
+        sta w0 & $ffff
+        sep #$30
+        stz nlen & $ffff
+        lda w0 & $ffff
+        tax                     ; X = source cursor, starts at the arg word
+rs_ac:  lda $00,x               ; dp,X: arg word byte
+        ldy nlen & $ffff
+        cpy #127
+        bcs rs_ad
+        sta (PTR2),y
+        iny
+        sty nlen & $ffff
+        inx
+        cmp #0
+        bne rs_ac
+rs_ad:  lda #0
+        ldy nlen & $ffff
+        sta (PTR2),y
+        rep #$30
+        inc i & $ffff
+        bra rs_parg
+rs_prun:
+        ; run the script lines
+        jsr run_file_lines
+        ; restore cwd + params
+        ldx #0
+rs_crs: lda cwdsv & $ffff,x
+        sta $60,x
+        inx
+        cpx #128
+        bne rs_crs
+        ldx #0
+rs_prs: lda paramssv & $ffff,x
+        sta params & $ffff,x
+        inx
+        cpx #1280
+        bne rs_prs
+        lda pcountsv & $ffff
+        sta pcount & $ffff
+        rts
+
+; ---- run_rc: /etc/rc.cmd once at boot; $0 = path, $# = 0 ----
 run_rc: lda #(rcpath & $ffff)
-        sta namep & $ffff
+        sta PTR & $ffff
         ldx #0
 rr_p:   txa
         clc
-        adc namep & $ffff
-        sta PTR
-        sep #$20
+        adc PTR & $ffff
+        sta PTR2 & $ffff
+        sep #$30
         ldy #0
-        lda (PTR),y
-        sta LINE_DP,x           ; dp,X
+        lda (PTR2),y
+        sta LINE_DP,x
         beq rr_pd
         inx
         rep #$30
@@ -2118,40 +2404,28 @@ rr_pd:  rep #$30
         ldx #(filebuf & $ffff)
         ldy #4096
         cop #IO_READ
-        bcs rr_done
+        bcs rr_cl
         sta flen & $ffff
-        lda rfd & $ffff
+rr_cl:  lda rfd & $ffff
         cop #IO_CLOSE
-        ldy #0
-rr_l:   cpy flen & $ffff
-        bcs rr_done
+        ; $0 = rc path, $# = 0
         ldx #0
-rr_c:   cpy flen & $ffff
-        bcs rr_endl
+        lda #(rcpath & $ffff)
+        sta PTR & $ffff
         sep #$20
-        lda filebuf & $ffff,y
-        cmp #10
-        beq rr_nl
-        cmp #13
-        beq rr_nl
-        sta linebuf & $ffff,x
-        iny
+rr_p0:  ldy #0
+rr_p0l: lda (PTR),y
+        beq rr_p0d
+        sta params & $ffff,x
         inx
-        rep #$30
-        bra rr_c
-rr_nl:  sep #$20
         iny
-rr_endl:
-        sep #$20
-        lda #0
-        sta linebuf & $ffff,x
+        bra rr_p0l
+rr_p0d: lda #0
+        sta params & $ffff,x
         rep #$30
-        sty pathlen & $ffff     ; exec_line clobbers Y; keep the file cursor
-        jsr exec_line
-        ldy pathlen & $ffff
-        bra rr_l
+        stz pcount & $ffff
+        jsr run_file_lines
 rr_done: rts
-
         .segment "DATA"
 dpbase:  .word 0
 wcur:    .word 0
@@ -2162,6 +2436,7 @@ namep:   .word 0
 rfd:     .word 0
 flen:    .word 0
 pathlen: .word 0
+fcur:    .word 0               ; run_file_lines file cursor (pathlen is IO_WRITE scratch)
 rcount:  .word 0
 rix:     .word 0
 rpend:   .word 0
@@ -2200,6 +2475,7 @@ forbuf:  .res 192
 foract:  .byte 0
 fxsav:   .word 0               ; do_for word-cursor saved across df_runbody
 wlen:    .word 0
+wlen2:   .word 0
 xcur:    .word 0
 wglb:    .word 0
 outlen:  .word 0
@@ -2231,6 +2507,17 @@ namebuf: .res 32
 srtkey:  .res 32
 decbuf:  .res 16
 params:  .res 1280             ; $0-$9, 128 B each
+w0abs:   .word 0
+argc:    .word 0
+has_slash: .word 0
+ridx:    .word 0
+resbuf:  .res 128
+cwdsv:   .res 128
+paramssv: .res 1280
+pcountsv: .word 0
+retflag: .word 0
+binpfx:  .byte "/bin/",0
+rcsuf:   .byte ".rc",0
 exsav:   .word 0               ; expand_line line-cursor saved across $name compare
 liststart: .word 0
 closep:  .word 0

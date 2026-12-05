@@ -1920,9 +1920,20 @@ k_new:
         sta K_P0
         stx K_P10               ; argv (K_L8/K_L9 die inside load_image; ledger D18)
         sty K_P11               ; argc
+        ; a name with a leading '/' is a direct path; else /bin/<name>.x65
+        sep #$20
+        ldy #0
+        lda (K_P0),y
+        cmp #'/'
+        beq kn_abs
+        rep #$30
         jsr build_bin_path
         bcs kn_err
-        jsr fs_lookup_path      ; K_P3 = ino, C=1
+        bra kn_go
+kn_abs: rep #$30
+        jsr build_abs_path      ; PATHBUF = <name>.x65 (ledger D58)
+        bcs kn_err
+kn_go:  jsr fs_lookup_path      ; K_P3 = ino, C=1
         bcs kn_enoent
         jsr load_image
         bcs kn_err
@@ -1987,6 +1998,45 @@ bb_z:   ldy #0
         rts
 path_pre: .byte "/bin/",0
 path_suf: .byte ".x65",0
+
+; build_abs_path: name at (K_P0),y -> PATHBUF = "<name>.x65" (no /bin/ prefix)
+build_abs_path:
+        sep #$20
+        lda #<PATHBUF
+        sta K_TMP
+        lda #>PATHBUF
+        sta K_TMP+1
+        ldy #0
+ba_c:   lda (K_P0),y
+        beq ba_x
+        cmp #' '
+        beq ba_x
+        sta (K_TMP),y
+        inc K_TMP
+        bne ba_c2
+        inc K_TMP+1
+ba_c2:  iny
+        bra ba_c
+ba_x:   tya
+        clc
+        adc K_TMP
+        sta K_TMP
+        ldx #0
+ba_s:   lda path_suf,x
+        beq ba_z
+        ldy #0
+        sta (K_TMP),y
+        inc K_TMP
+        bne ba_s2
+        inc K_TMP+1
+ba_s2:  inx
+        bra ba_s
+ba_z:   ldy #0
+        lda #0
+        sta (K_TMP),y
+        rep #$30
+        clc
+        rts
 
 ; load_image: K_P3 = ino -> K_L9 = pid, C=1 (K_P9 = errno)
 load_image:

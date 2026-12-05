@@ -1020,3 +1020,34 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - not-found now sets $? = 1 (canvas 28); t02sys golden regenerated (mem region
   base moved because sh.x65 grew). New tests/t02exp.js golden: $?, quoting,
   \X escape, glob match. rebuild.sh 15/15 green.
+
+## D58 — Phase 2 Step 6: command resolution + .RC scripts (2026-12-05)
+
+- run_word resolution order: builtin -> WORD.RC script -> WORD.X65 (word with
+  '/' -> direct path tried as-is, then path+".rc", then PROC_NEW appends
+  ".x65"; kernel k_new routes leading-'/' names to build_abs_path). Scripts
+  run via run_script: binds $0=script path, $1..=argv words, $#=argc, saves/
+  restores cwd (DP $60) and the param table, runs lines through run_file_lines
+  (exec_line per line, stops on retflag for step 7 `return`). /etc/rc.cmd runs
+  once at boot via run_rc (same runner, $0=path, $#=0).
+- Bugs found by golden-test debugging (all fixed):
+  - copy loops branched back to a label that re-ran `ldy #0` (rr_p0/rs_p0) ->
+    infinite loop; inner labels rr_p0l/rs_p0l.
+  - `lda (PTR),y` byte copies ran in 16-bit mode (word load never sees NUL);
+    pinned sep #$20 around the copy loops. run_file_lines now keeps Y 16-bit
+    (sep #$20 only) so script files > 256 B work.
+  - run_script stored the fd from A after a LINE_DP restore loop had clobbered
+    A -> IO_READ hit fd 0 and drained stdin; rfd is stored by the caller before
+    the restore now.
+  - $# was argc-1 (positional params are $0..$n = argc entries); $i bound to
+    slot i-1 (clobbered $0); arg copy re-added w0 to the source cursor every
+    iteration (garbage args). All fixed; $0/$1/$# verified in golden.
+  - single quotes did not suppress $-expansion (xl_dollar ignored sq).
+  - run_file_lines kept the file cursor in pathlen, which print_prompt/error
+    printers use as IO_WRITE scratch -> rc.cmd lines re-executed; dedicated
+    fcur cell.
+- build.sh: rc.cmd is now 5 commands (step-6 acceptance), packs bin/t.rc;
+  tests/t02rc.js golden covers rc.cmd x5, /tmp/t.rc arg -> "HI arg",
+  `t zz` -> /bin/t.rc -> "T.RC zz", nope -> sh: not found. All t02* goldens
+  regenerated for the 5-line rc.cmd; t01maxmask back to 612 cycles.
+  rebuild.sh 16/16 green.

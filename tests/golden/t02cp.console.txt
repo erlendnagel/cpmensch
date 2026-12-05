@@ -7,6 +7,10 @@
     65816 @ 3.6864 MHZ   1 MB RAM   32 TASKS   100 HZ TICK
     SD: MOUNTED (hd6fs v3)
 />CP/MENSCH READY
+/
+SHELL UP
+RC LINE 4
+RC LINE 5
 /> echo hello > /a.txt
 /> cp /a.txt /b.txt
 /> mv /b.txt /c.txt
