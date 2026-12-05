@@ -3,7 +3,7 @@
 ;           recursive procedure/function (stack-relative params, locals,
 ;           and per-frame return slots), begin/end., compound begin...end,
 ;           :=, +, -, *, div, mod, unary -/+, ( expr ),
-;           =, <>, <, <=, >, >=,
+;           =, <>, <, <=, >, >= (signed 16-bit),
 ;           if <cond> then <stmt> [else <stmt>],
 ;           while <cond> do <stmt>, for <var> := <start> to <end> do <stmt>,
 ;           readln(<var>), writeln(<expr>).
@@ -671,7 +671,6 @@ brf_632:
         cmp #TOK_DOTDOT
         beq pv_range_bounds
 
-        ; Single count bound: array[N] of integer -> low=0, len=N
         stz pv_arr_low & $ffff
         lda pv_bound1 & $ffff
         sta pv_arr_len & $ffff
@@ -1058,6 +1057,7 @@ pwh_err:
 ; -------------------------------------------------------------------
 ; parse_for_stmt:
 ;   for <ident> ':=' <start_expr> 'to' <end_expr> 'do' <stmt>
+; Signed 16-bit loop while <ident> <= <end_expr>.
 ; -------------------------------------------------------------------
 parse_for_stmt:
         jsr lexer_next_token
@@ -1222,293 +1222,209 @@ pfor_err:
         sec
         rts
 
-emit_if_cond_and_jmp_false:
+; Emits signed branch-if-true to <ok_prefix><id>, followed by jmp <false_prefix><id>,
+; followed by <ok_prefix><id>:.
+emit_signed_branch_pair:
         lda relop_tok & $ffff
         cmp #TOK_EQ
-        beq eicf_eq
+        beq esbp_eq
         cmp #TOK_NE
-        beq eicf_ne
+        beq esbp_ne
         cmp #TOK_LT
-        beq eicf_lt
+        beq esbp_lt
         cmp #TOK_LE
-        beq eicf_le
+        beq esbp_le
         cmp #TOK_GT
-        beq eicf_gt
+        beq esbp_gt
         cmp #TOK_GE
-        beq eicf_ge
+        beq esbp_ge
         sec
         rts
 
-eicf_eq:
+esbp_eq:
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcc brf_1191
-        jmp eicf_err
-brf_1191:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
+        bcs esbp_err
+        lda sbp_ok_pre & $ffff
+        ldx sbp_ok_len & $ffff
         jsr write_out
-        bcc brf_1197
-        jmp eicf_err
-brf_1197:
+        bcs esbp_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_1202
-        jmp eicf_err
-brf_1202:
-        jsr emit_jmp_if_else
-        bcc brf_1206
-        jmp eicf_err
-brf_1206:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1212
-        jmp eicf_err
-brf_1212:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
+        bcs esbp_err
+        bra esbp_emit_false_and_ok
 
-eicf_ne:
+esbp_ne:
         lda #(asm_bne_ok_pre & $ffff)
         ldx #asm_bne_ok_pre_len
         jsr write_out
-        bcc brf_1223
-        jmp eicf_err
-brf_1223:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
+        bcs esbp_err
+        lda sbp_ok_pre & $ffff
+        ldx sbp_ok_len & $ffff
         jsr write_out
-        bcc brf_1229
-        jmp eicf_err
-brf_1229:
+        bcs esbp_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_1234
-        jmp eicf_err
-brf_1234:
-        jsr emit_jmp_if_else
-        bcc brf_1238
-        jmp eicf_err
-brf_1238:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1244
-        jmp eicf_err
-brf_1244:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
+        bcs esbp_err
+        bra esbp_emit_false_and_ok
 
-eicf_lt:
-        lda #(asm_bcc_ok_pre & $ffff)
-        ldx #asm_bcc_ok_pre_len
+esbp_lt:
+        ; Signed lhs < rhs: (N eor V) == 1
+        lda #(asm_signed_lt_rt_pre & $ffff)
+        ldx #asm_signed_lt_rt_pre_len
         jsr write_out
-        bcc brf_1255
-        jmp eicf_err
-brf_1255:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1261
-        jmp eicf_err
-brf_1261:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1266
-        jmp eicf_err
-brf_1266:
-        jsr emit_jmp_if_else
-        bcc brf_1270
-        jmp eicf_err
-brf_1270:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1276
-        jmp eicf_err
-brf_1276:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-eicf_le:
-        lda #(asm_bcc_ok_pre & $ffff)
-        ldx #asm_bcc_ok_pre_len
-        jsr write_out
-        bcc brf_1287
-        jmp eicf_err
-brf_1287:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1293
-        jmp eicf_err
-brf_1293:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1298
-        jmp eicf_err
-brf_1298:
-
+        bcs esbp_err
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcc brf_1305
-        jmp eicf_err
-brf_1305:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
+        bcs esbp_err
+        lda sbp_ok_pre & $ffff
+        ldx sbp_ok_len & $ffff
         jsr write_out
-        bcc brf_1311
-        jmp eicf_err
-brf_1311:
+        bcs esbp_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_1316
-        jmp eicf_err
-brf_1316:
+        bcs esbp_err
+        bra esbp_emit_false_and_ok
 
-        jsr emit_jmp_if_else
-        bcc brf_1321
-        jmp eicf_err
-brf_1321:
-
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
+esbp_le:
+        ; Signed lhs <= rhs: Z == 1 or (N eor V) == 1
+        lda #(asm_beq_ok_pre & $ffff)
+        ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcc brf_1328
-        jmp eicf_err
-brf_1328:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-eicf_gt:
-        lda #(asm_bcc_skip_pre & $ffff)
-        ldx #asm_bcc_skip_pre_len
+        bcs esbp_err
+        lda sbp_ok_pre & $ffff
+        ldx sbp_ok_len & $ffff
         jsr write_out
-        bcc brf_1339
-        jmp eicf_err
-brf_1339:
-        lda #(asm_if_skip_lbl_pre & $ffff)
-        ldx #asm_if_skip_lbl_pre_len
-        jsr write_out
-        bcc brf_1345
-        jmp eicf_err
-brf_1345:
+        bcs esbp_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_1350
-        jmp eicf_err
-brf_1350:
+        bcs esbp_err
 
+        lda #(asm_signed_lt_rt_pre & $ffff)
+        ldx #asm_signed_lt_rt_pre_len
+        jsr write_out
+        bcs esbp_err
+        lda #(asm_beq_ok_pre & $ffff)
+        ldx #asm_beq_ok_pre_len
+        jsr write_out
+        bcs esbp_err
+        lda sbp_ok_pre & $ffff
+        ldx sbp_ok_len & $ffff
+        jsr write_out
+        bcs esbp_err
+        lda cur_lbl_id & $ffff
+        jsr write_u16_dec_crlf
+        bcs esbp_err
+        bra esbp_emit_false_and_ok
+
+esbp_gt:
+        ; Signed lhs > rhs: Z == 0 and (N eor V) == 0
         lda #(asm_beq_skip_pre & $ffff)
         ldx #asm_beq_skip_pre_len
         jsr write_out
-        bcc brf_1357
-        jmp eicf_err
-brf_1357:
-        lda #(asm_if_skip_lbl_pre & $ffff)
-        ldx #asm_if_skip_lbl_pre_len
+        bcs esbp_err
+        lda sbp_skip_pre & $ffff
+        ldx sbp_skip_len & $ffff
         jsr write_out
-        bcc brf_1363
-        jmp eicf_err
-brf_1363:
+        bcs esbp_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_1368
-        jmp eicf_err
-brf_1368:
+        bcs esbp_err
+
+        lda #(asm_signed_lt_rt_pre & $ffff)
+        ldx #asm_signed_lt_rt_pre_len
+        jsr write_out
+        bcs esbp_err
+        lda #(asm_beq_skip_pre & $ffff)
+        ldx #asm_beq_skip_pre_len
+        jsr write_out
+        bcs esbp_err
+        lda sbp_skip_pre & $ffff
+        ldx sbp_skip_len & $ffff
+        jsr write_out
+        bcs esbp_err
+        lda cur_lbl_id & $ffff
+        jsr write_u16_dec_crlf
+        bcs esbp_err
 
         lda #(asm_bra_ok_pre & $ffff)
         ldx #asm_bra_ok_pre_len
         jsr write_out
-        bcc brf_1375
-        jmp eicf_err
-brf_1375:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
+        bcs esbp_err
+        lda sbp_ok_pre & $ffff
+        ldx sbp_ok_len & $ffff
         jsr write_out
-        bcc brf_1381
-        jmp eicf_err
-brf_1381:
+        bcs esbp_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_1386
-        jmp eicf_err
-brf_1386:
+        bcs esbp_err
 
-        lda #(asm_if_skip_lbl_pre & $ffff)
-        ldx #asm_if_skip_lbl_pre_len
+        lda sbp_skip_pre & $ffff
+        ldx sbp_skip_len & $ffff
         jsr write_out
-        bcc brf_1393
-        jmp eicf_err
-brf_1393:
+        bcs esbp_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
-        bcc brf_1398
-        jmp eicf_err
-brf_1398:
+        bcs esbp_err
+        bra esbp_emit_false_and_ok
 
-        jsr emit_jmp_if_else
-        bcc brf_1403
-        jmp eicf_err
-brf_1403:
-
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
+esbp_ge:
+        ; Signed lhs >= rhs: (N eor V) == 0
+        lda #(asm_signed_lt_rt_pre & $ffff)
+        ldx #asm_signed_lt_rt_pre_len
         jsr write_out
-        bcc brf_1410
-        jmp eicf_err
-brf_1410:
+        bcs esbp_err
+        lda #(asm_bne_ok_pre & $ffff)
+        ldx #asm_bne_ok_pre_len
+        jsr write_out
+        bcs esbp_err
+        lda sbp_ok_pre & $ffff
+        ldx sbp_ok_len & $ffff
+        jsr write_out
+        bcs esbp_err
+        lda cur_lbl_id & $ffff
+        jsr write_u16_dec_crlf
+        bcs esbp_err
+        bra esbp_emit_false_and_ok
+
+esbp_emit_false_and_ok:
+        lda sbp_jmp_false_pre & $ffff
+        ldx sbp_jmp_false_len & $ffff
+        jsr write_out
+        bcs esbp_err
+        lda cur_lbl_id & $ffff
+        jsr write_u16_dec_crlf
+        bcs esbp_err
+
+        lda sbp_ok_pre & $ffff
+        ldx sbp_ok_len & $ffff
+        jsr write_out
+        bcs esbp_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
         clc
         rts
 
-eicf_ge:
-        lda #(asm_bcs_ok_pre & $ffff)
-        ldx #asm_bcs_ok_pre_len
-        jsr write_out
-        bcc brf_1421
-        jmp eicf_err
-brf_1421:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1427
-        jmp eicf_err
-brf_1427:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1432
-        jmp eicf_err
-brf_1432:
-        jsr emit_jmp_if_else
-        bcc brf_1436
-        jmp eicf_err
-brf_1436:
-        lda #(asm_if_ok_lbl_pre & $ffff)
-        ldx #asm_if_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1442
-        jmp eicf_err
-brf_1442:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-eicf_err:
+esbp_err:
         sec
+        rts
+
+emit_if_cond_and_jmp_false:
+        lda #(asm_if_ok_lbl_pre & $ffff)
+        sta sbp_ok_pre & $ffff
+        lda #asm_if_ok_lbl_pre_len
+        sta sbp_ok_len & $ffff
+        lda #(asm_if_skip_lbl_pre & $ffff)
+        sta sbp_skip_pre & $ffff
+        lda #asm_if_skip_lbl_pre_len
+        sta sbp_skip_len & $ffff
+        lda #(asm_jmp_if_else_pre & $ffff)
+        sta sbp_jmp_false_pre & $ffff
+        lda #asm_jmp_if_else_pre_len
+        sta sbp_jmp_false_len & $ffff
+        jsr emit_signed_branch_pair
         rts
 
 emit_jmp_if_else:
@@ -1578,292 +1494,19 @@ ewtl_err:
         rts
 
 emit_while_cond_and_jmp:
-        lda relop_tok & $ffff
-        cmp #TOK_EQ
-        beq ewc_eq
-        cmp #TOK_NE
-        beq ewc_ne
-        cmp #TOK_LT
-        beq ewc_lt
-        cmp #TOK_LE
-        beq ewc_le
-        cmp #TOK_GT
-        beq ewc_gt
-        cmp #TOK_GE
-        beq ewc_ge
-        sec
-        rts
-
-ewc_eq:
-        lda #(asm_beq_ok_pre & $ffff)
-        ldx #asm_beq_ok_pre_len
-        jsr write_out
-        bcc brf_1534
-        jmp ewc_err
-brf_1534:
         lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1540
-        jmp ewc_err
-brf_1540:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1545
-        jmp ewc_err
-brf_1545:
-        jsr emit_jmp_wh_end
-        bcc brf_1549
-        jmp ewc_err
-brf_1549:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1555
-        jmp ewc_err
-brf_1555:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-ewc_ne:
-        lda #(asm_bne_ok_pre & $ffff)
-        ldx #asm_bne_ok_pre_len
-        jsr write_out
-        bcc brf_1566
-        jmp ewc_err
-brf_1566:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1572
-        jmp ewc_err
-brf_1572:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1577
-        jmp ewc_err
-brf_1577:
-        jsr emit_jmp_wh_end
-        bcc brf_1581
-        jmp ewc_err
-brf_1581:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1587
-        jmp ewc_err
-brf_1587:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-ewc_lt:
-        lda #(asm_bcc_ok_pre & $ffff)
-        ldx #asm_bcc_ok_pre_len
-        jsr write_out
-        bcc brf_1598
-        jmp ewc_err
-brf_1598:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1604
-        jmp ewc_err
-brf_1604:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1609
-        jmp ewc_err
-brf_1609:
-        jsr emit_jmp_wh_end
-        bcc brf_1613
-        jmp ewc_err
-brf_1613:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1619
-        jmp ewc_err
-brf_1619:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-ewc_le:
-        lda #(asm_bcc_ok_pre & $ffff)
-        ldx #asm_bcc_ok_pre_len
-        jsr write_out
-        bcc brf_1630
-        jmp ewc_err
-brf_1630:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1636
-        jmp ewc_err
-brf_1636:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1641
-        jmp ewc_err
-brf_1641:
-
-        lda #(asm_beq_ok_pre & $ffff)
-        ldx #asm_beq_ok_pre_len
-        jsr write_out
-        bcc brf_1648
-        jmp ewc_err
-brf_1648:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1654
-        jmp ewc_err
-brf_1654:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1659
-        jmp ewc_err
-brf_1659:
-
-        jsr emit_jmp_wh_end
-        bcc brf_1664
-        jmp ewc_err
-brf_1664:
-
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1671
-        jmp ewc_err
-brf_1671:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-ewc_gt:
-        lda #(asm_bcc_skip_pre & $ffff)
-        ldx #asm_bcc_skip_pre_len
-        jsr write_out
-        bcc brf_1682
-        jmp ewc_err
-brf_1682:
+        sta sbp_ok_pre & $ffff
+        lda #asm_wh_ok_lbl_pre_len
+        sta sbp_ok_len & $ffff
         lda #(asm_wh_skip_lbl_pre & $ffff)
-        ldx #asm_wh_skip_lbl_pre_len
-        jsr write_out
-        bcc brf_1688
-        jmp ewc_err
-brf_1688:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1693
-        jmp ewc_err
-brf_1693:
-
-        lda #(asm_beq_skip_pre & $ffff)
-        ldx #asm_beq_skip_pre_len
-        jsr write_out
-        bcc brf_1700
-        jmp ewc_err
-brf_1700:
-        lda #(asm_wh_skip_lbl_pre & $ffff)
-        ldx #asm_wh_skip_lbl_pre_len
-        jsr write_out
-        bcc brf_1706
-        jmp ewc_err
-brf_1706:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1711
-        jmp ewc_err
-brf_1711:
-
-        lda #(asm_bra_ok_pre & $ffff)
-        ldx #asm_bra_ok_pre_len
-        jsr write_out
-        bcc brf_1718
-        jmp ewc_err
-brf_1718:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1724
-        jmp ewc_err
-brf_1724:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1729
-        jmp ewc_err
-brf_1729:
-
-        lda #(asm_wh_skip_lbl_pre & $ffff)
-        ldx #asm_wh_skip_lbl_pre_len
-        jsr write_out
-        bcc brf_1736
-        jmp ewc_err
-brf_1736:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        bcc brf_1741
-        jmp ewc_err
-brf_1741:
-
-        jsr emit_jmp_wh_end
-        bcc brf_1746
-        jmp ewc_err
-brf_1746:
-
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1753
-        jmp ewc_err
-brf_1753:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-ewc_ge:
-        lda #(asm_bcs_ok_pre & $ffff)
-        ldx #asm_bcs_ok_pre_len
-        jsr write_out
-        bcc brf_1764
-        jmp ewc_err
-brf_1764:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1770
-        jmp ewc_err
-brf_1770:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1775
-        jmp ewc_err
-brf_1775:
-        jsr emit_jmp_wh_end
-        bcc brf_1779
-        jmp ewc_err
-brf_1779:
-        lda #(asm_wh_ok_lbl_pre & $ffff)
-        ldx #asm_wh_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1785
-        jmp ewc_err
-brf_1785:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-
-ewc_err:
-        sec
+        sta sbp_skip_pre & $ffff
+        lda #asm_wh_skip_lbl_pre_len
+        sta sbp_skip_len & $ffff
+        lda #(asm_jmp_wh_end_pre & $ffff)
+        sta sbp_jmp_false_pre & $ffff
+        lda #asm_jmp_wh_end_pre_len
+        sta sbp_jmp_false_len & $ffff
+        jsr emit_signed_branch_pair
         rts
 
 emit_jmp_wh_end:
@@ -1945,66 +1588,21 @@ eftl_err:
         rts
 
 emit_for_cond_and_jmp:
-        lda #(asm_bcc_ok_pre & $ffff)
-        ldx #asm_bcc_ok_pre_len
-        jsr write_out
-        bcc brf_1868
-        jmp efcj_err
-brf_1868:
+        lda #TOK_LE
+        sta relop_tok & $ffff
         lda #(asm_for_ok_lbl_pre & $ffff)
-        ldx #asm_for_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1874
-        jmp efcj_err
-brf_1874:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1879
-        jmp efcj_err
-brf_1879:
-
-        lda #(asm_beq_ok_pre & $ffff)
-        ldx #asm_beq_ok_pre_len
-        jsr write_out
-        bcc brf_1886
-        jmp efcj_err
-brf_1886:
-        lda #(asm_for_ok_lbl_pre & $ffff)
-        ldx #asm_for_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1892
-        jmp efcj_err
-brf_1892:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1897
-        jmp efcj_err
-brf_1897:
-
+        sta sbp_ok_pre & $ffff
+        lda #asm_for_ok_lbl_pre_len
+        sta sbp_ok_len & $ffff
+        lda #(asm_for_skip_lbl_pre & $ffff)
+        sta sbp_skip_pre & $ffff
+        lda #asm_for_skip_lbl_pre_len
+        sta sbp_skip_len & $ffff
         lda #(asm_jmp_for_end_pre & $ffff)
-        ldx #asm_jmp_for_end_pre_len
-        jsr write_out
-        bcc brf_1904
-        jmp efcj_err
-brf_1904:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_crlf
-        bcc brf_1909
-        jmp efcj_err
-brf_1909:
-
-        lda #(asm_for_ok_lbl_pre & $ffff)
-        ldx #asm_for_ok_lbl_pre_len
-        jsr write_out
-        bcc brf_1916
-        jmp efcj_err
-brf_1916:
-        lda cur_lbl_id & $ffff
-        jsr write_u16_dec_colon_crlf
-        clc
-        rts
-efcj_err:
-        sec
+        sta sbp_jmp_false_pre & $ffff
+        lda #asm_jmp_for_end_pre_len
+        sta sbp_jmp_false_len & $ffff
+        jsr emit_signed_branch_pair
         rts
 
 emit_inc_var:
@@ -2146,13 +1744,19 @@ brf_2040:
         bcc brf_2048
         jmp prl_err
 brf_2048:
+        lda #(asm_push_elem_addr & $ffff)
+        ldx #asm_push_elem_addr_len
+        jsr write_out
+        bcc brf_2054
+        jmp prl_err
+brf_2054:
 
 prl_check_rparen:
         lda cur_tok_type & $ffff
         cmp #TOK_RPAREN
-        beq brf_2054
+        beq brf_2060
         jmp prl_err
-brf_2054:
+brf_2060:
         jsr lexer_next_token
 
         lda #1
@@ -2161,13 +1765,13 @@ brf_2054:
         lda #(asm_readln_call & $ffff)
         ldx #asm_readln_call_len
         jsr write_out
-        bcc brf_2065
+        bcc brf_2071
         jmp prl_err
-brf_2065:
+brf_2071:
 
         lda rl_is_arr & $ffff
         beq prl_scalar_store
-        jsr emit_sta_arr_elem_addr
+        jsr emit_sta_arr_elem_pushed
         rts
 prl_scalar_store:
         jsr emit_sta_var
@@ -2186,21 +1790,21 @@ parse_writeln_stmt:
         jsr lexer_next_token
         lda cur_tok_type & $ffff
         cmp #TOK_LPAREN
-        beq brf_2091
+        beq brf_2097
         jmp pws_err
-brf_2091:
+brf_2097:
         jsr lexer_next_token
 
         jsr parse_expr
-        bcc brf_2097
+        bcc brf_2103
         jmp pws_err
-brf_2097:
+brf_2103:
 
         lda cur_tok_type & $ffff
         cmp #TOK_RPAREN
-        beq brf_2103
+        beq brf_2109
         jmp pws_err
-brf_2103:
+brf_2109:
         jsr lexer_next_token
 
         lda #1
@@ -2227,9 +1831,9 @@ parse_assign_stmt:
 
 pas_check_var:
         jsr find_var
-        bcc brf_2134
+        bcc brf_2140
         jmp pas_err
-brf_2134:
+brf_2140:
         sta cur_var_idx & $ffff
         jsr lexer_next_token
 
@@ -2239,15 +1843,15 @@ brf_2134:
 
         lda cur_tok_type & $ffff
         cmp #TOK_ASSIGN
-        beq brf_2147
+        beq brf_2153
         jmp pas_err
-brf_2147:
+brf_2153:
         jsr lexer_next_token
 
         jsr parse_expr
-        bcc brf_2153
+        bcc brf_2159
         jmp pas_err
-brf_2153:
+brf_2159:
 
         jsr emit_sta_var
         rts
@@ -2257,40 +1861,40 @@ pas_array_assign:
         pha
         jsr lexer_next_token
         jsr parse_expr
-        bcc brf_2164
-        jmp pas_err_pop
-brf_2164:
-        lda cur_tok_type & $ffff
-        cmp #TOK_RBRACK
-        beq brf_2170
+        bcc brf_2170
         jmp pas_err_pop
 brf_2170:
+        lda cur_tok_type & $ffff
+        cmp #TOK_RBRACK
+        beq brf_2176
+        jmp pas_err_pop
+brf_2176:
         jsr lexer_next_token
         pla
         sta cur_var_idx & $ffff
 
         jsr emit_calc_arr_elem_addr
-        bcc brf_2178
-        jmp pas_err
-brf_2178:
-        lda #(asm_push_elem_addr & $ffff)
-        ldx #asm_push_elem_addr_len
-        jsr write_out
         bcc brf_2184
         jmp pas_err
 brf_2184:
+        lda #(asm_push_elem_addr & $ffff)
+        ldx #asm_push_elem_addr_len
+        jsr write_out
+        bcc brf_2190
+        jmp pas_err
+brf_2190:
 
         lda cur_tok_type & $ffff
         cmp #TOK_ASSIGN
-        beq brf_2190
+        beq brf_2196
         jmp pas_err
-brf_2190:
+brf_2196:
         jsr lexer_next_token
 
         jsr parse_expr
-        bcc brf_2196
+        bcc brf_2202
         jmp pas_err
-brf_2196:
+brf_2202:
 
         jsr emit_sta_arr_elem_pushed
         rts
@@ -2300,15 +1904,15 @@ pas_func_ret:
 
         lda cur_tok_type & $ffff
         cmp #TOK_ASSIGN
-        beq brf_2208
+        beq brf_2214
         jmp pas_err
-brf_2208:
+brf_2214:
         jsr lexer_next_token
 
         jsr parse_expr
-        bcc brf_2214
+        bcc brf_2220
         jmp pas_err
-brf_2214:
+brf_2220:
 
         jsr emit_sta_cur_fn_ret
         rts
@@ -2337,16 +1941,16 @@ parse_arg_list_and_call:
 
 palc_arg_loop:
         jsr parse_expr
-        bcc brf_2245
+        bcc brf_2251
         jmp palc_err
-brf_2245:
+brf_2251:
 
         lda #(asm_push_lhs & $ffff)
         ldx #asm_push_lhs_len
         jsr write_out
-        bcc brf_2253
+        bcc brf_2259
         jmp palc_err
-brf_2253:
+brf_2259:
 
         inc call_arg_cnt & $ffff
 
@@ -2359,9 +1963,9 @@ brf_2253:
 palc_close_paren:
         lda cur_tok_type & $ffff
         cmp #TOK_RPAREN
-        beq brf_2269
+        beq brf_2275
         jmp palc_err
-brf_2269:
+brf_2275:
         jsr lexer_next_token
 
 palc_emit_jsr:
@@ -2378,9 +1982,9 @@ palc_err:
 ; -------------------------------------------------------------------
 parse_expr:
         jsr parse_term
-        bcc brf_2290
+        bcc brf_2296
         jmp pe_err
-brf_2290:
+brf_2296:
 
 pe_loop:
         lda cur_tok_type & $ffff
@@ -2396,19 +2000,19 @@ pe_add:
         lda #(asm_push_lhs & $ffff)
         ldx #asm_push_lhs_len
         jsr write_out
-        bcc brf_2310
+        bcc brf_2316
         jmp pe_err
-brf_2310:
+brf_2316:
         jsr parse_term
-        bcc brf_2314
+        bcc brf_2320
         jmp pe_err
-brf_2314:
+brf_2320:
         lda #(asm_add_rhs & $ffff)
         ldx #asm_add_rhs_len
         jsr write_out
-        bcc brf_2321
+        bcc brf_2327
         jmp pe_err
-brf_2321:
+brf_2327:
         bra pe_loop
 
 pe_sub:
@@ -2416,19 +2020,19 @@ pe_sub:
         lda #(asm_push_lhs & $ffff)
         ldx #asm_push_lhs_len
         jsr write_out
-        bcc brf_2331
+        bcc brf_2337
         jmp pe_err
-brf_2331:
+brf_2337:
         jsr parse_term
-        bcc brf_2335
+        bcc brf_2341
         jmp pe_err
-brf_2335:
+brf_2341:
         lda #(asm_sub_rhs & $ffff)
         ldx #asm_sub_rhs_len
         jsr write_out
-        bcc brf_2342
+        bcc brf_2348
         jmp pe_err
-brf_2342:
+brf_2348:
         bra pe_loop
 
 pe_err:
@@ -2440,9 +2044,9 @@ pe_err:
 ; -------------------------------------------------------------------
 parse_term:
         jsr parse_factor
-        bcc brf_2356
+        bcc brf_2362
         jmp ptm_err
-brf_2356:
+brf_2362:
 
 ptm_loop:
         lda cur_tok_type & $ffff
@@ -2462,19 +2066,19 @@ ptm_mul:
         lda #(asm_push_lhs & $ffff)
         ldx #asm_push_lhs_len
         jsr write_out
-        bcc brf_2379
+        bcc brf_2385
         jmp ptm_err
-brf_2379:
+brf_2385:
         jsr parse_factor
-        bcc brf_2383
+        bcc brf_2389
         jmp ptm_err
-brf_2383:
+brf_2389:
         lda #(asm_mul_call & $ffff)
         ldx #asm_mul_call_len
         jsr write_out
-        bcc brf_2390
+        bcc brf_2396
         jmp ptm_err
-brf_2390:
+brf_2396:
         bra ptm_loop
 
 ptm_div:
@@ -2484,19 +2088,19 @@ ptm_div:
         lda #(asm_push_lhs & $ffff)
         ldx #asm_push_lhs_len
         jsr write_out
-        bcc brf_2402
+        bcc brf_2408
         jmp ptm_err
-brf_2402:
+brf_2408:
         jsr parse_factor
-        bcc brf_2406
+        bcc brf_2412
         jmp ptm_err
-brf_2406:
+brf_2412:
         lda #(asm_div_call & $ffff)
         ldx #asm_div_call_len
         jsr write_out
-        bcc brf_2413
+        bcc brf_2419
         jmp ptm_err
-brf_2413:
+brf_2419:
         bra ptm_loop
 
 ptm_mod:
@@ -2506,19 +2110,19 @@ ptm_mod:
         lda #(asm_push_lhs & $ffff)
         ldx #asm_push_lhs_len
         jsr write_out
-        bcc brf_2425
+        bcc brf_2431
         jmp ptm_err
-brf_2425:
+brf_2431:
         jsr parse_factor
-        bcc brf_2429
+        bcc brf_2435
         jmp ptm_err
-brf_2429:
+brf_2435:
         lda #(asm_mod_call & $ffff)
         ldx #asm_mod_call_len
         jsr write_out
-        bcc brf_2436
+        bcc brf_2442
         jmp ptm_err
-brf_2436:
+brf_2442:
         bra ptm_loop
 
 ptm_err:
@@ -2548,15 +2152,15 @@ parse_factor:
 pf_unary_minus:
         jsr lexer_next_token
         jsr parse_factor
-        bcc brf_2466
+        bcc brf_2472
         jmp pt_err
-brf_2466:
+brf_2472:
         lda #(asm_neg_a & $ffff)
         ldx #asm_neg_a_len
         jsr write_out
-        bcc brf_2473
+        bcc brf_2479
         jmp pt_err
-brf_2473:
+brf_2479:
         clc
         rts
 
@@ -2569,9 +2173,9 @@ pt_int:
         lda cur_tok_val & $ffff
         sta imm_val & $ffff
         jsr emit_lda_imm16
-        bcc brf_2488
+        bcc brf_2494
         jmp pt_err
-brf_2488:
+brf_2494:
         jsr lexer_next_token
         clc
         rts
@@ -2587,9 +2191,9 @@ pt_ident:
         jsr is_cur_tok_routine
         bcs pt_check_rt
         jsr emit_lda_cur_fn_ret
-        bcc brf_2508
+        bcc brf_2514
         jmp pt_err
-brf_2508:
+brf_2514:
         jsr lexer_next_token
         clc
         rts
@@ -2601,30 +2205,30 @@ pt_check_rt:
         jsr lexer_next_token
         lda call_rt_idx & $ffff
         jsr parse_arg_list_and_call
-        bcc brf_2522
-        jmp pt_err
-brf_2522:
-        lda call_arg_cnt & $ffff
-        beq pt_after_drop
-        jsr emit_drop_args
         bcc brf_2528
         jmp pt_err
 brf_2528:
+        lda call_arg_cnt & $ffff
+        beq pt_after_drop
+        jsr emit_drop_args
+        bcc brf_2534
+        jmp pt_err
+brf_2534:
 pt_after_drop:
         lda #(asm_lda_fn_tmp & $ffff)
         ldx #asm_lda_fn_tmp_len
         jsr write_out
-        bcc brf_2535
+        bcc brf_2541
         jmp pt_err
-brf_2535:
+brf_2541:
         clc
         rts
 
 pt_var:
         jsr find_var
-        bcc brf_2542
+        bcc brf_2548
         jmp pt_err
-brf_2542:
+brf_2548:
         sta cur_var_idx & $ffff
         jsr lexer_next_token
 
@@ -2633,9 +2237,9 @@ brf_2542:
         beq pt_array_elem
 
         jsr emit_lda_var
-        bcc brf_2554
+        bcc brf_2560
         jmp pt_err
-brf_2554:
+brf_2560:
         clc
         rts
 
@@ -2644,40 +2248,40 @@ pt_array_elem:
         pha
         jsr lexer_next_token
         jsr parse_expr
-        bcc brf_2564
-        jmp pt_err_pop
-brf_2564:
-        lda cur_tok_type & $ffff
-        cmp #TOK_RBRACK
-        beq brf_2570
+        bcc brf_2570
         jmp pt_err_pop
 brf_2570:
+        lda cur_tok_type & $ffff
+        cmp #TOK_RBRACK
+        beq brf_2576
+        jmp pt_err_pop
+brf_2576:
         jsr lexer_next_token
         pla
         sta cur_var_idx & $ffff
 
         jsr emit_calc_arr_elem_addr
-        bcc brf_2578
+        bcc brf_2584
         jmp pt_err
-brf_2578:
+brf_2584:
         jsr emit_lda_arr_elem_addr
-        bcc brf_2583
+        bcc brf_2589
         jmp pt_err
-brf_2583:
+brf_2589:
         clc
         rts
 
 pt_paren:
         jsr lexer_next_token
         jsr parse_expr
-        bcc brf_2591
+        bcc brf_2597
         jmp pt_err
-brf_2591:
+brf_2597:
         lda cur_tok_type & $ffff
         cmp #TOK_RPAREN
-        beq brf_2596
+        beq brf_2602
         jmp pt_err
-brf_2596:
+brf_2602:
         jsr lexer_next_token
         clc
         rts
@@ -3006,9 +2610,9 @@ add_routine:
         rep #$30
         lda rt_cnt & $ffff
         cmp #MAX_RTS
-        bcc brf_2884
+        bcc brf_2896
         jmp ar_full
-brf_2884:
+brf_2896:
 
         asl a
         asl a
@@ -3208,27 +2812,27 @@ emit_routine_prologue:
         lda #(asm_rt_lbl_pre & $ffff)
         ldx #asm_rt_lbl_pre_len
         jsr write_out
-        bcc brf_3071
+        bcc brf_3083
         jmp erp_err
-brf_3071:
+brf_3083:
         lda cur_rt_idx & $ffff
         jsr write_rt_name
-        bcc brf_3076
+        bcc brf_3088
         jmp erp_err
-brf_3076:
+brf_3088:
         lda #(asm_colon_crlf & $ffff)
         ldx #asm_colon_crlf_len
         jsr write_out
-        bcc brf_3082
+        bcc brf_3094
         jmp erp_err
-brf_3082:
+brf_3094:
 
         lda #(asm_enter_fp & $ffff)
         ldx #asm_enter_fp_len
         jsr write_out
-        bcc brf_3089
+        bcc brf_3101
         jmp erp_err
-brf_3089:
+brf_3101:
 
         jsr calc_cur_frame_bytes
         lda frame_bytes & $ffff
@@ -3237,20 +2841,20 @@ brf_3089:
         lda #(asm_alloc_frame_pre & $ffff)
         ldx #asm_alloc_frame_pre_len
         jsr write_out
-        bcc brf_3100
+        bcc brf_3112
         jmp erp_err
-brf_3100:
+brf_3112:
         lda frame_bytes & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_3105
+        bcc brf_3117
         jmp erp_err
-brf_3105:
+brf_3117:
         lda #(asm_alloc_frame_post & $ffff)
         ldx #asm_alloc_frame_post_len
         jsr write_out
-        bcc brf_3111
+        bcc brf_3123
         jmp erp_err
-brf_3111:
+brf_3123:
 
 erp_done:
         clc
@@ -3267,43 +2871,43 @@ emit_routine_epilogue:
         lda #(asm_load_fp & $ffff)
         ldx #asm_load_fp_len
         jsr write_out
-        bcc brf_3132
-        jmp ere_err
-brf_3132:
-
-        lda #(asm_sub_imm_pre & $ffff)
-        ldx #asm_sub_imm_pre_len
-        jsr write_out
-        bcc brf_3139
-        jmp ere_err
-brf_3139:
-        lda #2
-        jsr write_u16_dec_crlf
         bcc brf_3144
         jmp ere_err
 brf_3144:
 
-        lda #(asm_store_tmp_addr & $ffff)
-        ldx #asm_store_tmp_addr_len
+        lda #(asm_sub_imm_pre & $ffff)
+        ldx #asm_sub_imm_pre_len
         jsr write_out
         bcc brf_3151
         jmp ere_err
 brf_3151:
+        lda #2
+        jsr write_u16_dec_crlf
+        bcc brf_3156
+        jmp ere_err
+brf_3156:
+
+        lda #(asm_store_tmp_addr & $ffff)
+        ldx #asm_store_tmp_addr_len
+        jsr write_out
+        bcc brf_3163
+        jmp ere_err
+brf_3163:
 
         lda #(asm_ind_load_ret_tmp & $ffff)
         ldx #asm_ind_load_ret_tmp_len
         jsr write_out
-        bcc brf_3158
+        bcc brf_3170
         jmp ere_err
-brf_3158:
+brf_3170:
 
 ere_no_ret:
         lda #(asm_leave_fp_rts & $ffff)
         ldx #asm_leave_fp_rts_len
         jsr write_out
-        bcc brf_3165
+        bcc brf_3177
         jmp ere_err
-brf_3165:
+brf_3177:
         clc
         rts
 ere_err:
@@ -3319,20 +2923,20 @@ emit_drop_args:
         lda #(asm_drop_args_pre & $ffff)
         ldx #asm_drop_args_pre_len
         jsr write_out
-        bcc brf_3184
+        bcc brf_3196
         jmp eda_err
-brf_3184:
+brf_3196:
         lda arg_bytes & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_3189
+        bcc brf_3201
         jmp eda_err
-brf_3189:
+brf_3201:
         lda #(asm_drop_args_post & $ffff)
         ldx #asm_drop_args_post_len
         jsr write_out
-        bcc brf_3195
+        bcc brf_3207
         jmp eda_err
-brf_3195:
+brf_3207:
 eda_done:
         clc
         rts
@@ -3361,7 +2965,6 @@ ejr_err:
 ; Computes effective address of array element cur_var_idx with index in A
 ; into _tmp_elem_addr.
 emit_calc_arr_elem_addr:
-        ; Adjust index by -var_arr_low[x]
         sta _tmp_rhs & $ffff
         ldx cur_var_idx & $ffff
         lda _tmp_rhs & $ffff
@@ -3375,28 +2978,26 @@ emit_calc_arr_elem_addr:
         cmp #VAR_ARR_LOCAL
         beq ecaea_local
 
-        ; Global array: arr_<name> + 2*(idx - low)
         lda #(asm_lda_arr_pre & $ffff)
         ldx #asm_lda_arr_pre_len
-        jsr write_out
-        bcc brf_3242
-        jmp ecaea_err
-brf_3242:
-        jsr write_cur_varname
-        bcc brf_3246
-        jmp ecaea_err
-brf_3246:
-        lda #(asm_arr_off_post & $ffff)
-        ldx #asm_arr_off_post_len
         jsr write_out
         bcc brf_3252
         jmp ecaea_err
 brf_3252:
+        jsr write_cur_varname
+        bcc brf_3256
+        jmp ecaea_err
+brf_3256:
+        lda #(asm_arr_off_post & $ffff)
+        ldx #asm_arr_off_post_len
+        jsr write_out
+        bcc brf_3262
+        jmp ecaea_err
+brf_3262:
         clc
         rts
 
 ecaea_local:
-        ; Base element 0 address = _fp - ret_bytes - 2*(slot + arr_len)
         ldy cur_rt_idx & $ffff
         lda rt_is_func & $ffff,y
         beq ecaea_loc_noret
@@ -3418,26 +3019,26 @@ ecaea_loc_got_ret:
         lda #(asm_load_fp & $ffff)
         ldx #asm_load_fp_len
         jsr write_out
-        bcc brf_3284
+        bcc brf_3294
         jmp ecaea_err
-brf_3284:
+brf_3294:
         lda #(asm_sub_imm_pre & $ffff)
         ldx #asm_sub_imm_pre_len
         jsr write_out
-        bcc brf_3290
+        bcc brf_3300
         jmp ecaea_err
-brf_3290:
+brf_3300:
         lda frame_off & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_3295
+        bcc brf_3305
         jmp ecaea_err
-brf_3295:
+brf_3305:
         lda #(asm_arr_loc_post & $ffff)
         ldx #asm_arr_loc_post_len
         jsr write_out
-        bcc brf_3301
+        bcc brf_3311
         jmp ecaea_err
-brf_3301:
+brf_3311:
         clc
         rts
 
@@ -3454,12 +3055,6 @@ emit_lda_arr_elem_addr:
 emit_sta_arr_elem_pushed:
         lda #(asm_sta_elem_ind & $ffff)
         ldx #asm_sta_elem_ind_len
-        jsr write_out
-        rts
-
-emit_sta_arr_elem_addr:
-        lda #(asm_sta_elem_direct & $ffff)
-        ldx #asm_sta_elem_direct_len
         jsr write_out
         rts
 
@@ -3488,28 +3083,28 @@ csva_param:
         lda #(asm_load_fp & $ffff)
         ldx #asm_load_fp_len
         jsr write_out
-        bcc brf_3354
+        bcc brf_3357
         jmp csva_err
-brf_3354:
+brf_3357:
 
         lda #(asm_add_imm_pre & $ffff)
         ldx #asm_add_imm_pre_len
         jsr write_out
-        bcc brf_3361
+        bcc brf_3364
         jmp csva_err
-brf_3361:
+brf_3364:
         lda frame_off & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_3366
+        bcc brf_3369
         jmp csva_err
-brf_3366:
+brf_3369:
 
         lda #(asm_store_tmp_addr & $ffff)
         ldx #asm_store_tmp_addr_len
         jsr write_out
-        bcc brf_3373
+        bcc brf_3376
         jmp csva_err
-brf_3373:
+brf_3376:
         clc
         rts
 
@@ -3535,28 +3130,28 @@ csva_loc_got_ret:
         lda #(asm_load_fp & $ffff)
         ldx #asm_load_fp_len
         jsr write_out
-        bcc brf_3403
+        bcc brf_3406
         jmp csva_err
-brf_3403:
+brf_3406:
 
         lda #(asm_sub_imm_pre & $ffff)
         ldx #asm_sub_imm_pre_len
         jsr write_out
-        bcc brf_3410
+        bcc brf_3413
         jmp csva_err
-brf_3410:
+brf_3413:
         lda frame_off & $ffff
         jsr write_u16_dec_crlf
-        bcc brf_3415
+        bcc brf_3418
         jmp csva_err
-brf_3415:
+brf_3418:
 
         lda #(asm_store_tmp_addr & $ffff)
         ldx #asm_store_tmp_addr_len
         jsr write_out
-        bcc brf_3422
+        bcc brf_3425
         jmp csva_err
-brf_3422:
+brf_3425:
         clc
         rts
 
@@ -3568,35 +3163,35 @@ emit_sta_cur_fn_ret:
         lda #(asm_load_fp & $ffff)
         ldx #asm_load_fp_len
         jsr write_out
-        bcc brf_3437
+        bcc brf_3440
         jmp escfr_err
-brf_3437:
+brf_3440:
 
         lda #(asm_sub_imm_pre & $ffff)
         ldx #asm_sub_imm_pre_len
         jsr write_out
-        bcc brf_3444
+        bcc brf_3447
         jmp escfr_err
-brf_3444:
+brf_3447:
         lda #2
         jsr write_u16_dec_crlf
-        bcc brf_3449
+        bcc brf_3452
         jmp escfr_err
-brf_3449:
+brf_3452:
 
         lda #(asm_store_tmp_addr & $ffff)
         ldx #asm_store_tmp_addr_len
         jsr write_out
-        bcc brf_3456
+        bcc brf_3459
         jmp escfr_err
-brf_3456:
+brf_3459:
 
         lda #(asm_ind_store_a & $ffff)
         ldx #asm_ind_store_a_len
         jsr write_out
-        bcc brf_3463
+        bcc brf_3466
         jmp escfr_err
-brf_3463:
+brf_3466:
         clc
         rts
 escfr_err:
@@ -3607,35 +3202,35 @@ emit_lda_cur_fn_ret:
         lda #(asm_load_fp & $ffff)
         ldx #asm_load_fp_len
         jsr write_out
-        bcc brf_3475
+        bcc brf_3478
         jmp elcfr_err
-brf_3475:
+brf_3478:
 
         lda #(asm_sub_imm_pre & $ffff)
         ldx #asm_sub_imm_pre_len
         jsr write_out
-        bcc brf_3482
+        bcc brf_3485
         jmp elcfr_err
-brf_3482:
+brf_3485:
         lda #2
         jsr write_u16_dec_crlf
-        bcc brf_3487
+        bcc brf_3490
         jmp elcfr_err
-brf_3487:
+brf_3490:
 
         lda #(asm_store_tmp_addr & $ffff)
         ldx #asm_store_tmp_addr_len
         jsr write_out
-        bcc brf_3494
+        bcc brf_3497
         jmp elcfr_err
-brf_3494:
+brf_3497:
 
         lda #(asm_ind_load_a & $ffff)
         ldx #asm_ind_load_a_len
         jsr write_out
-        bcc brf_3501
+        bcc brf_3504
         jmp elcfr_err
-brf_3501:
+brf_3504:
         clc
         rts
 elcfr_err:
@@ -3705,13 +3300,13 @@ evl_global:
         lda #(asm_lda_var_pre & $ffff)
         ldx #asm_lda_var_pre_len
         jsr write_out
-        bcc brf_3570
+        bcc brf_3573
         jmp evl_err
-brf_3570:
+brf_3573:
         jsr write_cur_varname
-        bcc brf_3574
+        bcc brf_3577
         jmp evl_err
-brf_3574:
+brf_3577:
         lda #(asm_var_suf & $ffff)
         ldx #asm_var_suf_len
         jsr write_out
@@ -3732,13 +3327,13 @@ evs_global:
         lda #(asm_sta_var_pre & $ffff)
         ldx #asm_sta_var_pre_len
         jsr write_out
-        bcc brf_3598
+        bcc brf_3601
         jmp evs_err
-brf_3598:
+brf_3601:
         jsr write_cur_varname
-        bcc brf_3602
+        bcc brf_3605
         jmp evs_err
-brf_3602:
+brf_3605:
         lda #(asm_var_suf & $ffff)
         ldx #asm_var_suf_len
         jsr write_out
@@ -3765,54 +3360,54 @@ egvd_scalar:
         lda #(asm_v_prefix & $ffff)
         ldx #asm_v_prefix_len
         jsr write_out
-        bcc brf_3631
+        bcc brf_3634
         jmp egvd_err
-brf_3631:
+brf_3634:
 
         lda var_idx & $ffff
         sta cur_var_idx & $ffff
         jsr write_cur_varname
-        bcc brf_3638
+        bcc brf_3641
         jmp egvd_err
-brf_3638:
+brf_3641:
 
         lda #(asm_v_suffix & $ffff)
         ldx #asm_v_suffix_len
         jsr write_out
-        bcc brf_3645
+        bcc brf_3648
         jmp egvd_err
-brf_3645:
+brf_3648:
         bra egvd_next
 
 egvd_array:
         lda #(asm_arr_prefix & $ffff)
         ldx #asm_arr_prefix_len
         jsr write_out
-        bcc brf_3654
+        bcc brf_3657
         jmp egvd_err
-brf_3654:
+brf_3657:
 
         lda var_idx & $ffff
         sta cur_var_idx & $ffff
         jsr write_cur_varname
-        bcc brf_3661
+        bcc brf_3664
         jmp egvd_err
-brf_3661:
+brf_3664:
 
         lda #(asm_arr_res_mid & $ffff)
         ldx #asm_arr_res_mid_len
         jsr write_out
-        bcc brf_3668
+        bcc brf_3671
         jmp egvd_err
-brf_3668:
+brf_3671:
 
         ldx var_idx & $ffff
         lda var_arr_len & $ffff,x
         asl a
         jsr write_u16_dec_crlf
-        bcc brf_3676
+        bcc brf_3679
         jmp egvd_err
-brf_3676:
+brf_3679:
 
 egvd_next:
         inc var_idx & $ffff
@@ -4050,9 +3645,9 @@ add_var:
         rep #$30
         lda var_cnt & $ffff
         cmp #MAX_VARS
-        bcc brf_3886
+        bcc brf_3889
         jmp av_full
-brf_3886:
+brf_3889:
 
         asl a
         asl a
@@ -4511,16 +4106,6 @@ asm_sta_elem_ind:
         .byte "        pld", 13, 10
 asm_sta_elem_ind_len = * - asm_sta_elem_ind
 
-asm_sta_elem_direct:
-        .byte "        sta _tmp_rhs & $ffff", 13, 10
-        .byte "        phd", 13, 10
-        .byte "        lda #(_tmp_elem_addr & $ffff)", 13, 10
-        .byte "        tcd", 13, 10
-        .byte "        lda _tmp_rhs & $ffff", 13, 10
-        .byte "        sta ($00)", 13, 10
-        .byte "        pld", 13, 10
-asm_sta_elem_direct_len = * - asm_sta_elem_direct
-
 asm_lda_prefix:     .byte "        lda #"
 asm_lda_prefix_len = * - asm_lda_prefix
 asm_lda_var_pre:    .byte "        lda v_"
@@ -4556,29 +4141,44 @@ asm_mul_call:
 asm_mul_call_len = * - asm_mul_call
 
 asm_div_call:
-        .byte "        jsr _div_u16", 13, 10
+        .byte "        jsr _div_i16", 13, 10
 asm_div_call_len = * - asm_div_call
 
 asm_mod_call:
-        .byte "        jsr _mod_u16", 13, 10
+        .byte "        jsr _mod_i16", 13, 10
 asm_mod_call_len = * - asm_mod_call
 
+; Sets A = 1 if signed (_lhs_tmp) < signed (_tmp_rhs), else A = 0;
+; leaves Z set from _tmp_rhs comparison so EQ/NE still work directly.
 asm_cmp_setup:
         .byte "        sta _tmp_rhs & $ffff", 13, 10
         .byte "        pla", 13, 10
+        .byte "        sta _lhs_tmp & $ffff", 13, 10
+        .byte "        sec", 13, 10
+        .byte "        sbc _tmp_rhs & $ffff", 13, 10
+        .byte "        bvc _slt_nv_0", 13, 10
+        .byte "        eor #$8000", 13, 10
+        .byte "_slt_nv_0:", 13, 10
+        .byte "        bpl _slt_false", 13, 10
+        .byte "        lda #1", 13, 10
+        .byte "        bra _slt_done", 13, 10
+        .byte "_slt_false:", 13, 10
+        .byte "        lda #0", 13, 10
+        .byte "_slt_done:", 13, 10
+        .byte "        sta _is_lt_tmp & $ffff", 13, 10
+        .byte "        lda _lhs_tmp & $ffff", 13, 10
         .byte "        cmp _tmp_rhs & $ffff", 13, 10
+        .byte "        lda _is_lt_tmp & $ffff", 13, 10
 asm_cmp_setup_len = * - asm_cmp_setup
+
+asm_signed_lt_rt_pre:
+        .byte "        cmp #1", 13, 10
+asm_signed_lt_rt_pre_len = * - asm_signed_lt_rt_pre
 
 asm_beq_ok_pre:      .byte "        beq "
 asm_beq_ok_pre_len = * - asm_beq_ok_pre
 asm_bne_ok_pre:      .byte "        bne "
 asm_bne_ok_pre_len = * - asm_bne_ok_pre
-asm_bcc_ok_pre:      .byte "        bcc "
-asm_bcc_ok_pre_len = * - asm_bcc_ok_pre
-asm_bcs_ok_pre:      .byte "        bcs "
-asm_bcs_ok_pre_len = * - asm_bcs_ok_pre
-asm_bcc_skip_pre:    .byte "        bcc "
-asm_bcc_skip_pre_len = * - asm_bcc_skip_pre
 asm_beq_skip_pre:    .byte "        beq "
 asm_beq_skip_pre_len = * - asm_beq_skip_pre
 asm_bra_ok_pre:      .byte "        bra "
@@ -4618,6 +4218,8 @@ asm_for_top_pre:     .byte "_for_top_"
 asm_for_top_pre_len = * - asm_for_top_pre
 asm_for_ok_lbl_pre:  .byte "_for_ok_"
 asm_for_ok_lbl_pre_len = * - asm_for_ok_lbl_pre
+asm_for_skip_lbl_pre:.byte "_for_skip_"
+asm_for_skip_lbl_pre_len = * - asm_for_skip_lbl_pre
 asm_jmp_for_end_pre: .byte "        jmp _for_end_"
 asm_jmp_for_end_pre_len = * - asm_jmp_for_end_pre
 asm_for_jmp_top_pre: .byte "        jmp _for_top_"
@@ -4669,18 +4271,18 @@ asm_mul_rt:
 asm_mul_rt_len = * - asm_mul_rt
 
 asm_div_rt:
-        .byte 13, 10, "_div_u16:", 13, 10
-        .byte "        jsr _udivmod_u16", 13, 10
+        .byte 13, 10, "_div_i16:", 13, 10
+        .byte "        jsr _idivmod_i16", 13, 10
         .byte "        lda _d_q & $ffff", 13, 10
         .byte "        rts", 13, 10
 asm_div_rt_len = * - asm_div_rt
 
 asm_mod_rt:
-        .byte 13, 10, "_mod_u16:", 13, 10
-        .byte "        jsr _udivmod_u16", 13, 10
+        .byte 13, 10, "_mod_i16:", 13, 10
+        .byte "        jsr _idivmod_i16", 13, 10
         .byte "        lda _d_r & $ffff", 13, 10
         .byte "        rts", 13, 10, 13, 10
-        .byte "_udivmod_u16:", 13, 10
+        .byte "_idivmod_i16:", 13, 10
         .byte "        sta _d_d & $ffff", 13, 10
         .byte "        pla", 13, 10
         .byte "        sta _d_ret & $ffff", 13, 10
@@ -4688,6 +4290,46 @@ asm_mod_rt:
         .byte "        sta _d_n & $ffff", 13, 10
         .byte "        lda _d_ret & $ffff", 13, 10
         .byte "        pha", 13, 10
+        .byte "        stz _d_q_neg & $ffff", 13, 10
+        .byte "        stz _d_r_neg & $ffff", 13, 10
+        .byte "        lda _d_n & $ffff", 13, 10
+        .byte "        bpl _id_n_pos", 13, 10
+        .byte "        lda #1", 13, 10
+        .byte "        sta _d_r_neg & $ffff", 13, 10
+        .byte "        sta _d_q_neg & $ffff", 13, 10
+        .byte "        lda _d_n & $ffff", 13, 10
+        .byte "        eor #$FFFF", 13, 10
+        .byte "        inc a", 13, 10
+        .byte "        sta _d_n & $ffff", 13, 10
+        .byte "_id_n_pos:", 13, 10
+        .byte "        lda _d_d & $ffff", 13, 10
+        .byte "        bpl _id_d_pos", 13, 10
+        .byte "        lda _d_q_neg & $ffff", 13, 10
+        .byte "        eor #1", 13, 10
+        .byte "        sta _d_q_neg & $ffff", 13, 10
+        .byte "        lda _d_d & $ffff", 13, 10
+        .byte "        eor #$FFFF", 13, 10
+        .byte "        inc a", 13, 10
+        .byte "        sta _d_d & $ffff", 13, 10
+        .byte "_id_d_pos:", 13, 10
+        .byte "        lda _d_d & $ffff", 13, 10
+        .byte "        jsr _udivmod_u16_body", 13, 10
+        .byte "        lda _d_q_neg & $ffff", 13, 10
+        .byte "        beq _id_q_ok", 13, 10
+        .byte "        lda _d_q & $ffff", 13, 10
+        .byte "        eor #$FFFF", 13, 10
+        .byte "        inc a", 13, 10
+        .byte "        sta _d_q & $ffff", 13, 10
+        .byte "_id_q_ok:", 13, 10
+        .byte "        lda _d_r_neg & $ffff", 13, 10
+        .byte "        beq _id_r_ok", 13, 10
+        .byte "        lda _d_r & $ffff", 13, 10
+        .byte "        eor #$FFFF", 13, 10
+        .byte "        inc a", 13, 10
+        .byte "        sta _d_r & $ffff", 13, 10
+        .byte "_id_r_ok:", 13, 10
+        .byte "        rts", 13, 10, 13, 10
+        .byte "_udivmod_u16_body:", 13, 10
         .byte "        stz _d_q & $ffff", 13, 10
         .byte "        stz _d_r & $ffff", 13, 10
         .byte "        lda _d_d & $ffff", 13, 10
@@ -4713,15 +4355,13 @@ asm_mod_rt_len = * - asm_mod_rt
 asm_readln_rt:
         .byte 13, 10, "_read_u16_line:", 13, 10
         .byte "        stz _in_val & $ffff", 13, 10
+        .byte "        stz _in_neg & $ffff", 13, 10
         .byte "        lda #0", 13, 10
         .byte "        ldx #(_in_buf & $ffff)", 13, 10
         .byte "        ldy #16", 13, 10
         .byte "        cop #IO_READ", 13, 10
         .byte "        tay", 13, 10
         .byte "        ldx #0", 13, 10
-        .byte "_rl_skip_ws:", 13, 10
-        .byte "        cpx #0", 13, 10
-        .byte "        beq _rl_check_eof", 13, 10
         .byte "_rl_ws_loop:", 13, 10
         .byte "        cpy #0", 13, 10
         .byte "        beq _rl_done", 13, 10
@@ -4729,22 +4369,36 @@ asm_readln_rt:
         .byte "        lda _in_buf & $ffff,x", 13, 10
         .byte "        rep #$30", 13, 10
         .byte "        and #$00FF", 13, 10
+        .byte "        cmp #$002D", 13, 10
+        .byte "        beq _rl_minus", 13, 10
+        .byte "        cmp #$002B", 13, 10
+        .byte "        beq _rl_plus", 13, 10
         .byte "        cmp #$0030", 13, 10
         .byte "        bcs _rl_dig_loop", 13, 10
         .byte "        inx", 13, 10
         .byte "        dey", 13, 10
         .byte "        bra _rl_ws_loop", 13, 10
+        .byte "_rl_minus:", 13, 10
+        .byte "        lda #1", 13, 10
+        .byte "        sta _in_neg & $ffff", 13, 10
+        .byte "        inx", 13, 10
+        .byte "        dey", 13, 10
+        .byte "        bra _rl_dig_loop", 13, 10
+        .byte "_rl_plus:", 13, 10
+        .byte "        inx", 13, 10
+        .byte "        dey", 13, 10
+        .byte "        bra _rl_dig_loop", 13, 10
         .byte "_rl_dig_loop:", 13, 10
         .byte "        cpy #0", 13, 10
-        .byte "        beq _rl_done", 13, 10
+        .byte "        beq _rl_apply_sign", 13, 10
         .byte "        sep #$20", 13, 10
         .byte "        lda _in_buf & $ffff,x", 13, 10
         .byte "        rep #$30", 13, 10
         .byte "        and #$00FF", 13, 10
         .byte "        cmp #$0030", 13, 10
-        .byte "        bcc _rl_done", 13, 10
+        .byte "        bcc _rl_apply_sign", 13, 10
         .byte "        cmp #$003A", 13, 10
-        .byte "        bcs _rl_done", 13, 10
+        .byte "        bcs _rl_apply_sign", 13, 10
         .byte "        sec", 13, 10
         .byte "        sbc #$0030", 13, 10
         .byte "        pha", 13, 10
@@ -4763,7 +4417,13 @@ asm_readln_rt:
         .byte "        inx", 13, 10
         .byte "        dey", 13, 10
         .byte "        bra _rl_dig_loop", 13, 10
-        .byte "_rl_check_eof:", 13, 10
+        .byte "_rl_apply_sign:", 13, 10
+        .byte "        lda _in_neg & $ffff", 13, 10
+        .byte "        beq _rl_done", 13, 10
+        .byte "        lda _in_val & $ffff", 13, 10
+        .byte "        eor #$FFFF", 13, 10
+        .byte "        inc a", 13, 10
+        .byte "        sta _in_val & $ffff", 13, 10
         .byte "_rl_done:", 13, 10
         .byte "        lda _in_val & $ffff", 13, 10
         .byte "        rts", 13, 10
@@ -4771,9 +4431,22 @@ asm_readln_rt_len = * - asm_readln_rt
 
 asm_print_rt:
         .byte 13, 10, "_print_u16_crlf:", 13, 10
-        .byte "        sta _rem_val & $ffff", 13, 10
         .byte "        stz _dig_cnt & $ffff", 13, 10
         .byte "        ldx #0", 13, 10
+        .byte "        bit #$8000", 13, 10
+        .byte "        beq _p_nonneg", 13, 10
+        .byte "        eor #$FFFF", 13, 10
+        .byte "        inc a", 13, 10
+        .byte "        sta _rem_val & $ffff", 13, 10
+        .byte "        sep #$20", 13, 10
+        .byte "        lda #'-'", 13, 10
+        .byte "        sta _num_buf & $ffff,x", 13, 10
+        .byte "        rep #$30", 13, 10
+        .byte "        inx", 13, 10
+        .byte "        bra _p_digits", 13, 10
+        .byte "_p_nonneg:", 13, 10
+        .byte "        sta _rem_val & $ffff", 13, 10
+        .byte "_p_digits:", 13, 10
         .byte "        ldy #$0000", 13, 10
         .byte "_p_10k:", 13, 10
         .byte "        lda _rem_val & $ffff", 13, 10
@@ -4867,6 +4540,8 @@ asm_data_hdr:
         .byte "_fp:            .word 0", 13, 10
         .byte "_tmp_addr:      .word 0", 13, 10
         .byte "_tmp_elem_addr: .word 0", 13, 10
+        .byte "_lhs_tmp:       .word 0", 13, 10
+        .byte "_is_lt_tmp:     .word 0", 13, 10
         .byte "_tmp_rhs:       .word 0", 13, 10
         .byte "_fn_ret_tmp:    .word 0", 13, 10
 asm_data_hdr_len = * - asm_data_hdr
@@ -4888,18 +4563,21 @@ asm_data_wr_len = * - asm_data_wr
 
 asm_data_rl:
         .byte "_in_val:  .word 0", 13, 10
+        .byte "_in_neg:  .word 0", 13, 10
         .byte "_in_buf:  .res 16", 13, 10
 asm_data_rl_len = * - asm_data_rl
 
 asm_data_math:
-        .byte "_m_a:   .word 0", 13, 10
-        .byte "_m_b:   .word 0", 13, 10
-        .byte "_m_acc: .word 0", 13, 10
-        .byte "_d_n:   .word 0", 13, 10
-        .byte "_d_d:   .word 0", 13, 10
-        .byte "_d_q:   .word 0", 13, 10
-        .byte "_d_r:   .word 0", 13, 10
-        .byte "_d_ret: .word 0", 13, 10
+        .byte "_m_a:     .word 0", 13, 10
+        .byte "_m_b:     .word 0", 13, 10
+        .byte "_m_acc:   .word 0", 13, 10
+        .byte "_d_n:     .word 0", 13, 10
+        .byte "_d_d:     .word 0", 13, 10
+        .byte "_d_q:     .word 0", 13, 10
+        .byte "_d_r:     .word 0", 13, 10
+        .byte "_d_q_neg: .word 0", 13, 10
+        .byte "_d_r_neg: .word 0", 13, 10
+        .byte "_d_ret:   .word 0", 13, 10
 asm_data_math_len = * - asm_data_math
 
 err_io:             .byte "pas618: i/o error", 13, 10
@@ -4928,6 +4606,12 @@ pv_arr_low:       .word 0
 pci_neg:          .word 0
 pci_val:          .word 0
 rl_is_arr:        .word 0
+sbp_ok_pre:       .word 0
+sbp_ok_len:       .word 0
+sbp_skip_pre:     .word 0
+sbp_skip_len:     .word 0
+sbp_jmp_false_pre:.word 0
+sbp_jmp_false_len:.word 0
 rt_cnt:           .word 0
 rt_idx:           .word 0
 cur_rt_idx:       .word 0
