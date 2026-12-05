@@ -17,7 +17,9 @@
  *      --sd       SD card image (without it there is no /bin, so no shell)
  *      --idle N   stop after N steps without UART input (0 = never; default:
  *                 same as --max-steps, so the CLI runs to the prompt)
- *      --forever  no step cap (still stops on halt or --idle)
+ *      --forever  no step cap (still stops on halt or --idle); with a TTY
+ *                 stdin the console is interactive (type at the prompt,
+ *                 Ctrl-C quits)
  * Module: const { Machine, loadIncludes } = require("./mensch.js")
  */
 "use strict";
@@ -556,17 +558,58 @@ function shift(m, op, v) {
 function main() {
   const args = process.argv.slice(2);
   const opt = {};
-  for (let i = 0; i < args.length; i += 2) opt[args[i].replace(/^--/, "")] = args[i + 1];
+  // --key value pairs, but a bare --flag (last arg or followed by another
+  // --flag) is boolean true -- the old i+=2 pairing silently dropped a
+  // trailing --forever (ledger D56)
+  for (let i = 0; i < args.length; i++) {
+    if (args[i].slice(0, 2) !== "--") continue;
+    const key = args[i].slice(2);
+    if (i + 1 < args.length && args[i + 1].slice(0, 2) !== "--") opt[key] = args[++i];
+    else opt[key] = true;
+  }
   const repoRoot = path.join(__dirname, "..");
   const K = loadIncludes(repoRoot);
   const m = new Machine(K, opt.sd ? new Uint8Array(fs.readFileSync(path.resolve(opt.sd))) : null);
   if (opt.image) m.loadFlashPage0(fs.readFileSync(path.resolve(opt.image)));
   if (opt.input) m.uart.inject(fs.readFileSync(path.resolve(opt.input)));
   m.reset();
-  const maxSteps = opt.forever ? Infinity : parseInt(opt["max-steps"] || "1000000", 10);
+  const maxSteps = opt.forever ? Infinity
+    : parseInt(typeof opt["max-steps"] === "string" ? opt["max-steps"] : "1000000", 10);
   // default: no idle stop (run to max-steps); --idle N stops after N quiet
   // steps, --idle 0 disables the idle stop explicitly
-  const idleStop = opt.idle !== undefined ? parseInt(opt.idle, 10) : maxSteps;
+  const idleStop = opt.idle !== undefined && typeof opt.idle === "string" ? parseInt(opt.idle, 10) : maxSteps;
+  if (opt.forever) {
+    // Run indefinitely. Step in chunks and yield to the event loop between
+    // them (a single run(Infinity) would block the loop: no stdin delivery,
+    // no console output until killed). Without --input, a TTY stdin is raw
+    // and forwarded to the emulated UART; Ctrl-C (byte 3 in raw mode) quits.
+    (async () => {
+      const tty = !!process.stdin.isTTY && !opt.input;
+      let quit = false;
+      if (tty) process.stdin.setRawMode(true);
+      if (!opt.input) {
+        process.stdin.resume();
+        process.stdin.on("data", (d) => {
+          for (const b of d) {
+            if (tty && b === 3) quit = true;
+            else m.uart.inject([b]);
+          }
+        });
+      }
+      let steps = 0, flushed = 0;
+      while (!m.halted && !quit) {
+        steps += m.run(100000, 0);
+        if (m.uart.console.length > flushed) {
+          process.stdout.write(Buffer.from(m.uart.console.slice(flushed)));
+          flushed = m.uart.console.length;
+        }
+        await new Promise((r) => setImmediate(r));
+      }
+      if (tty) { process.stdin.setRawMode(false); process.stdin.pause(); }
+      if (opt.trace) process.stderr.write(`\n[${steps} steps, halted=${m.halted}]\n`);
+    })();
+    return;
+  }
   const steps = m.run(maxSteps, idleStop);
   const out = Buffer.from(m.uart.console);
   if (opt.out) fs.writeFileSync(path.resolve(opt.out), out);
