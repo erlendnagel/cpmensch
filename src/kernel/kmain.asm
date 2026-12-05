@@ -1902,10 +1902,10 @@ rf_ck:  ; child frame = switch_out layout [DBR 1, X 2-3, Y 4-5, A 6-7, P 8,
         sta K_TMP2              ; child sp = child_top - count
         lda #0
         sta K_P3                ; dst bank
-        jsr copy24
-        lda K_TMP2
-        clc
-        adc #1
+        jsr copy24              ; clobbers A/X/Y, K_TMP/K_TMP2 -- use K_P4 (= child_sp+2)
+        lda K_P4
+        sec
+        sbc #1
         sta K_TMP
         sep #$20
         ldy #0
@@ -1913,17 +1913,21 @@ rf_ck:  ; child frame = switch_out layout [DBR 1, X 2-3, Y 4-5, A 6-7, P 8,
         sta (K_TMP),y           ; DBR at child_sp+1
         rep #$30
         ; patch child frame: A (sp+6) = 0, Y (sp+4) = 0
-        lda K_TMP2
-        sta K_TMP
-        ldy #6
+        lda K_P4
+        clc
+        adc #2
+        sta K_TMP               ; = child_sp+4
+        ldy #0
         lda #0
-        sta (K_TMP),y
-        ldy #4
-        sta (K_TMP),y
+        sta (K_TMP),y           ; Y at child_sp+4-5
+        ldy #2
+        sta (K_TMP),y           ; A at child_sp+6-7
         ; PCB sp
         ldy K_TMP5
-        lda K_TMP2
-        sta a:PCB_POOL+P_SP,y
+        lda K_P4
+        sec
+        sbc #2
+        sta a:PCB_POOL+P_SP,y   ; child_sp = K_P4-2
         sep #$20
         lda #S_READY
         sta a:PCB_POOL+P_STATE,y

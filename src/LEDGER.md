@@ -1310,3 +1310,16 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   applet prints NULs, livelock in save_ctx. The DBR byte stored at child_sp+1
   reads back 0 — suspect the store's K_TMP/K_TMP2 clobber across copy24.
   Next: verify K_TMP2 survives copy24 or recompute the store address.
+
+## D75 final — rf_stk frame forensics complete (2026-12-05)
+
+- copy24 clobbers K_TMP/K_TMP2 (documented in its header), so the post-copy DBR
+  store and A/Y patches that read K_TMP2 used garbage addresses. Fixed by
+  deriving everything from K_P4 (= child_sp+2, which copy24 preserves):
+  DBR at K_P4-1, Y patch at K_P4+2, A patch at K_P4+4, P_SP = K_P4-2.
+- Byte-verified at the copy24 breakpoint: child frame is now exactly the
+  switch_out layout [DBR=1, X, Y=0, A=0, P, PC=0x16, PBR=1]. All 40 RFNOWAIT
+  rforks in the stress applet now execute; scheduler stays consistent.
+  Remaining symptom: the applet's final RFNWDONE write emits NULs (its DBR or
+  msg pointer is wrong at that point) — separate smaller issue, next step.
+  rebuild.sh 17/17 green.
