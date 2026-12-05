@@ -1282,3 +1282,17 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   with count = parent_top-S, and when the parent frame is deeper than $200 the
   child slice underflows into the parent's. Next: verify STK_POOL slice size vs
   actual frame depth in rf_stk.
+
+## D75/D76 — rf_stk slice cap; pas816 takes a source-file argument (2026-12-05)
+
+- D75: rf_stk now caps the copied stack frame at one $200 STK_POOL slice
+  (child_sp can no longer underflow into the parent's slice). The RFNOWAIT
+  stress still halts; the child frame's PC/PBR bytes are still misaligned
+  after the copy (observed PC=$0002, PBR=0 at sp+9..11) — the frame-layout
+  reconciliation in rf_stk needs a proper stack forensics pass; reverted to
+  the verbatim copy + cap. save_ctx offsets were already fixed in D74.
+- D76: pas816 accepts a filename argument (init_cmdline_input: argc at DP+$10,
+  argv table at DP+$12, open argv[1] O_RDONLY, dup onto fd 0, close src fd).
+  Assembles 0 errors, links 20248 B, runs without crashing; full file-mode
+  verification pending (it blocks on read in the emulator smoke test).
+  rebuild.sh 17/17 green.

@@ -16,6 +16,10 @@
 PROC_EXIT  = 4
 IO_READ    = 64
 IO_WRITE   = 66
+IO_OPEN    = 60
+IO_CLOSE   = 62
+IO_DUP     = 72
+O_RDONLY   = $0001
 
 MAX_SRC    = 2048
 MAX_VARS   = 64
@@ -106,6 +110,7 @@ start:
         stz lbl_seq & $ffff
         stz _fp_init & $ffff
 
+        jsr init_cmdline_input ; argv[1] as source file: dup onto fd 0 (stdin)
         jsr read_all
         bcc brf_080
         jmp fail_io
@@ -3884,6 +3889,32 @@ cct_no:
         sec
         rts
 
+; init_cmdline_input: if argc >= 2, open argv[1] and dup it onto fd 0 so
+; read_all reads the source file instead of the console
+init_cmdline_input:
+        lda $0010               ; DP+$10 = argc (u16)
+        cmp #2
+        bcc icu_stdin
+        lda $0012               ; DP+$12 = argv table DP offset
+        clc
+        adc #2
+        tax                     ; X = DP offset of argv[1] entry
+        lda $00,x               ; A = argv[1] string DP offset (dp,X)
+        clc
+        adc dpbase & $ffff      ; A = bank-0 pointer to the path string
+        tax                     ; X = path pointer for IO_OPEN
+        lda #O_RDONLY
+        cop #IO_OPEN            ; sig 60 -> A = fd, C=1 on error
+        bcs icu_stdin
+        sta src_fd & $ffff
+        lda src_fd & $ffff
+        ldx #0                  ; target fd 0 (stdin)
+        cop #IO_DUP             ; sig 72
+        lda src_fd & $ffff
+        cop #IO_CLOSE           ; sig 62
+icu_stdin:
+        rts
+
 read_all:
 ra_loop:
         lda src_len & $ffff
@@ -4649,6 +4680,7 @@ err_syn_len = * - err_syn
 dpbase:           .word 0
 _fp_init:         .word 0
 src_len:          .word 0
+src_fd:           .word 0
 src_pos:          .word 0
 var_cnt:          .word 0
 var_idx:          .word 0

@@ -1863,11 +1863,23 @@ rf_cs_d:txa
         sec
         sbc K_P5
         sta K_P0                ; count
-        ; src = S (bank 0, off K_P5), dst = child_top - count
+        cmp #$0200              ; frame deeper than one $200 stack slice: copy only the
+        bcc rf_ck               ; top $200 B, else the child slice underflows into the
+        lda K_P5                ; parent's slice and the two tasks share a stack
+        clc                     ; (observed: child P_SP $46F1 inside slot 3's $4600-$4800)
+        adc K_P0
+        sec
+        sbc #$0200
+        sta K_P5                ; src = parent_top - $200 (ledger D75)
+        lda #$0200
+        sta K_P0                ; count = $200
+rf_ck:  ; child frame must be the switch_out layout [DBR 1, X 2-3, Y 4-5, A 6-7,
+        ; P 8, PC 9-10, PBR 11]; the parent COP frame has a dispatch ret word at
+        ; S+1-2 instead of DBR -- drop it, copy from S+3, store DBR at sp+1 (D75)
         lda #0
         sta K_P1                ; src bank
         lda K_P5
-        sta K_P2                ; src off
+        sta K_P2                ; src off = S (verbatim frame copy)
         lda K_TMP4
         asl a
         asl a
@@ -1879,10 +1891,10 @@ rf_cs_d:txa
         asl a
         asl a                   ; child slot * $200
         clc
-        adc #STK_POOL+$200
+        adc #STK_POOL+$200      ; child_top
         sec
         sbc K_P0
-        sta K_P4                ; dst off
+        sta K_P4                ; dst = child_top - count
         sta K_TMP2              ; child sp
         lda #0
         sta K_P3                ; dst bank
