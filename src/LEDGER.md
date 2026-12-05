@@ -1064,3 +1064,97 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Note: `cd /etc` does not freeze the emulator (batch and pty --forever both
   verified on main and this branch); after the prompt the --forever session
   simply idles waiting for input.
+
+## D60 — k_wait(pid) blocked on unrelated children: child_exists ignored K_P0 (2026-12-05)
+
+- Symptom: wait(specific_pid) could block merely because an unrelated child
+  existed, even when the requested pid was not a child. Root cause: k_wait
+  stores the requested pid in K_P0 and child_scan filters dead children by
+  (K_P0 == 0 || child.pid == K_P0), but the fallback child_exists only
+  tested ppid == our pid, never the requested pid. Fix: child_exists now
+  applies the same pid == 0 || child.pid == K_P0 test as child_scan (kw_retry
+  reloads K_P0 from P_WCHAN on every resume, so the filter holds on retries).
+  rebuild.sh 16/16 green (no golden exercised the buggy path).
+
+## D61 — k_open leaked the OFT entry when fd_alloc failed (EMFILE) (2026-12-05)
+
+- Symptom: on all three open paths (device, existing file, O_CREAT create) the
+  OFT was allocated and initialised (O_REF=1) before fd_alloc; if fd_alloc
+  failed the code jumped straight to ko_emfile, leaking the OFT bitmap bit and
+  record (on the create path the new file also remains, which matches open(2)
+  EMFILE semantics). Root cause: no oft_ref_dec on the failure branch. Fix:
+  new ko_emfile_oft label does ldx K_L2 / jsr oft_ref_dec before ko_emfile; all
+  three failure branches route through it. rebuild.sh 16/16 green.
+
+## D62 — interactive `cd` freeze: cop_resume mode desync -> BRK -> halt (2026-12-05)
+
+- Symptom: in interactive --forever, any `cd` froze the emulator right after
+  the new prompt: the CPU spun at $F238 (the `bra *` halt loop) reached via
+  VEC_BRK. Root cause: the shell's read_line runs its blocking `cop #IO_READ`
+  with M=1 (sep #$20); k_block_at patches the frame to cop_resume, and the
+  resume RTI enters cop_resume with M=1, so `lda #0`/`lda #KDP` consume 2
+  bytes instead of 3 and execution desyncs into a 00 byte = BRK -> halt.
+  Batch tests never caught it because pre-injected input means kr_con never
+  blocks. Fix: `rep #$30` at cop_resume entry so the resume path always runs
+  16-bit regardless of the blocked task's mode. Verified with delayed-input
+  pty runs (cd /tmp, pwd, echo, cd / all respond). rebuild.sh 16/16 green.
+
+## D63 — RFNOWAIT children leaked slots/DP pages; zombies held DP until wait (2026-12-05)
+
+- Symptom: RFNOWAIT sets the child's PPID=0, but k_exit left it S_DEAD with
+  `beq ke_no_wake`, so no parent ever reaped it: slot + DP bitmap stayed
+  allocated until process-table exhaustion. Fix: ppid==0 now goes to
+  ke_nowait -> child_free (slot freed, state S_NEW) after exit_sweep, then
+  k_block (state != S_RUN: not relinked). Additionally exit_sweep now frees
+  the DP page bit at exit time (zombies only need PID/PPID/EXIT for wait;
+  32 DP pages made unreaped zombies block PROC_NEW), and child_free no
+  longer clears the DP bit (would double-free a page reused by a newer task);
+  it now derives K_SLOT from X itself. rebuild.sh 16/16 green.
+
+## D64 — 16-bit string copies and byte-bitmap RMW audited and fixed (2026-12-05)
+
+- copy_path_in already had sep #$20 (item 26, fixed earlier). k_getwd (kgw_l)
+  and k_chdir (kcd_s) copied paths with 16-bit lda/sta stepping one byte per
+  iteration (needs two consecutive NULs to terminate) -> now sep #$20 loops.
+- Byte-bitmap RMW sites all forced 8-bit (sep #$20/rep #$30): bm_set, bm_clear,
+  exit_sweep DP clear, oft_ref_dec, child_free, bm_test_slot/bm_set_slot/
+  bm_set_dp, dp_alloc, oft_alloc, the MEMBIT block test (bt_free), and
+  k_pipe's K_PIPE_FREE. Critical: bm_clear and oft_ref_dec did `eor #$FFFF`
+  then `and #$00FF` in 16-bit mode, zeroing the mask hi byte so the 16-bit
+  sta cleared the whole adjacent bitmap byte (bm_clear could free 8 extra KB
+  blocks per clear; t02sys golden mem line corrected 872 -> 880 KB free).
+  Test sites (bm_test_slot, dp_alloc, oft_alloc, bt_free) had the same class
+  of wrong Z from the spanned 16-bit and. t02sys golden regenerated at 300M
+  steps; rebuild.sh 16/16 green.
+
+## D65 — READDIR on a regular file returned file content as dirents (2026-12-05)
+
+- Symptom: `ls /etc/*.cmd` (and any `ls <file>`) printed fragments of the
+  file's content instead of the name. Root cause: kc_readdir never checked
+  the OFT type, so on a regular file it read 32-byte "dirents" straight from
+  the file data until pos >= size. Fix: kc_readdir now requires O_TYPE ==
+  T_DIR and returns ENOTDIR otherwise (this is also what the shell's -f test
+  relies on). ls.asm: when the path argument is a regular file, ls now prints
+  the argument itself + CRLF (real ls behavior for expanded glob matches)
+  instead of "readdir failed". The EOF check `pos >= size -> end` in
+  kc_readdir was already correct (bcs on pos cmp size). Verified: ls /etc/*.cmd
+  -> /etc/rc.cmd, ls /etc -> rc.cmd, ls /nonexistent -> open failed (2).
+  rebuild.sh 16/16 green.
+
+## D66 — Phase 2 step 7 shell core: builtins + if/else + history + t02built (2026-12-05)
+
+- Step 7 WIP (stash step7-wip) resumed and fixed: (a) ev_expr/ev_term shared
+  the global acc cell, so `3+2` computed 2+2=4 — each level now has its own
+  (eacc/tacc, plus psave/facc for paren nesting); (b) ev_expr/ev_term treated
+  any non-operator char after a term as an error instead of ending the
+  expression; (c) div16 rewritten as proper restoring division (was all-ones);
+  (d) dec_parse clobbered sx/rem (callers' operands) and 8-bit `and #$0F`
+  left a stale hi byte that the 16-bit store persisted — own cells drem/dtmp
+  + `and #$00FF`; (e) ca65 .smart desyncs at bt_cmp_l/bt_cmp_g/di_else (16-bit
+  immediate in 8-bit-reached labels -> BRK -> halt): pinned sep #$20;
+  (f) do_if else-'{' branch looped into the space skipper (syntax error) and
+  trx_201 (history down-arrow) was inverted; (g) bare `*` in let/test args was
+  glob-expanded to a directory listing — noglob flag set for let/test lines.
+- New tests/t02built.js + input + golden (byte-exact, 12M steps; input kept
+  <= 62 B because the console RX ring holds 64 B); registered in rebuild.sh.
+- doc/sh.MD written and packed into the image. rebuild.sh 17/17 green.

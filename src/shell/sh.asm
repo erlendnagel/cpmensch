@@ -62,6 +62,7 @@ start:
         jsr init_tables         ; DATA .res is not zeroed by the flat loader
         jsr run_rc              ; /etc/rc.cmd once at boot
 main_loop:
+        stz retflag & $ffff     ; a top-level `return` ends only its own line
         jsr print_prompt
         jsr read_line           ; -> linebuf (image bank), NUL-terminated
         jsr exec_line
@@ -86,6 +87,10 @@ it_p:   stz params & $ffff,x
         stz lastst & $ffff
         stz foract & $ffff
         stz retflag & $ffff
+        stz histn & $ffff
+        stz histhead & $ffff
+        lda #$FFFF
+        sta hrecall & $ffff
         rts
 
 ; ---- prompt: cwd path (kernel keeps it at DP $60) + "> " ----
@@ -126,13 +131,21 @@ rl_l:   phy
         bcs rl_l                ; error: retry
         lda keybuf & $ffff
         cmp #13
-        beq rl_done
+        bne trx_0
+        jmp rl_done
+        trx_0:
         cmp #10
-        beq rl_done
+        bne trx_1
+        jmp rl_done
+        trx_1:
         cmp #8
         beq rl_bs
         cmp #127
         beq rl_bs
+        cmp #$11                ; up arrow: recall older history entry
+        beq rl_up
+        cmp #$12                ; down arrow: recall newer entry
+        beq rl_dn
         cmp #' '
         bcc rl_l                ; drop other control chars
         sta linebuf & $ffff,y
@@ -152,6 +165,93 @@ rl_bs:  cpy #0
         lda #8
         jsr emit1
         bra rl_l
+rl_up:  lda histn & $ffff
+        and #$00FF
+        beq rl_l                ; empty ring
+        lda hrecall & $ffff
+        cmp #$FF
+        bne rl_up1
+        ; not recalling: start at the newest entry = (head+histn-1) mod 5
+        rep #$30
+        lda histhead & $ffff
+        clc
+        adc histn & $ffff
+        sec
+        sbc #1
+        and #4
+        sta hrecall & $ffff
+        sep #$20
+        bra rl_rec
+rl_up1: rep #$30                ; older: hrecall = (hrecall+4) mod 5
+        lda hrecall & $ffff
+        clc
+        adc #4
+        and #4
+        sta hrecall & $ffff
+        sep #$20
+        bra rl_rec
+rl_dn:  lda hrecall & $ffff
+        cmp #$FF
+        bne trx_201             ; recalling: move to a newer entry
+        jmp rl_l                ; not recalling: down arrow is a no-op
+trx_201:
+        rep #$30
+        lda hrecall & $ffff
+        inc a
+        and #4
+        sta hrecall & $ffff
+        tay                     ; Y = candidate recall index
+        lda histhead & $ffff
+        clc
+        adc histn & $ffff
+        and #4                  ; A = index one past the newest entry
+        sta sx & $ffff
+        cpy sx & $ffff
+        bne rl_dn1
+        ; past the newest entry -> back to a fresh empty line
+        sep #$20
+        lda #$FF
+        sta hrecall & $ffff
+        ldy #0
+        bra rl_redraw
+rl_dn1: sep #$20
+rl_rec: ; recall histbuf[hrecall*256] into linebuf, redraw
+        rep #$30
+        lda hrecall & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; hrecall*256
+        clc
+        adc #(histbuf & $ffff)
+        sta PTR & $ffff
+        sep #$20
+        ldy #0
+rl_rl:  lda (PTR),y
+        sta linebuf & $ffff,y
+        beq rl_rd
+        iny
+        bra rl_rl
+rl_rd:  nop                     ; Y = line length already (8-bit)
+rl_redraw:
+        phy
+        lda #13
+        jsr emit1
+        jsr print_prompt        ; cwd + "> " (returns 16-bit)
+        ply
+        sep #$20
+        ldx #0
+rl_re2: lda linebuf & $ffff,x
+        bne trx_2
+        jmp rl_l
+        trx_2:
+        jsr emit1
+        inx
+        bra rl_re2
 rl_done:
         lda #0
         sta linebuf & $ffff,y
@@ -159,6 +259,40 @@ rl_done:
         jsr emit1
         lda #10
         jsr emit1
+        ; push non-empty line onto the 5-entry history ring
+        cpy #0
+        beq rl_hd
+        rep #$30
+        lda histhead & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; histhead*256
+        clc
+        adc #(histbuf & $ffff)
+        sta PTR & $ffff
+        sep #$20
+        ldy #0
+rl_hc:  lda linebuf & $ffff,y
+        sta (PTR),y
+        beq rl_hd
+        iny
+        bra rl_hc
+rl_hd:  rep #$30
+        lda histhead & $ffff
+        inc a
+        and #4
+        sta histhead & $ffff
+        lda histn & $ffff
+        cmp #5
+        bcs rl_hn
+        inc histn & $ffff
+rl_hn:  lda #$FFFF
+        sta hrecall & $ffff
         rep #$30
         rts
 
@@ -205,9 +339,13 @@ ex_cd:  lda #0
         rep #$30
         jsr chk_for             ; for bodies keep $name for per-iteration expand
         bcs ex_for
+        jsr chk_if              ; if pipeline { } [else { }]
+        bcs ex_if
         jsr expand_line         ; $name expansion before tokenizing (ledger D40)
         bra exec_dp
 ex_for: jsr do_for
+        rts
+ex_if:  jsr do_if
         rts
 
 ; exec_dp: execute the statement already in LINE_DP (pipeline or single).
@@ -378,6 +516,41 @@ rw_t_rw_pwd:
         bcc rw_t_rw_exit
         jmp rw_exit
 rw_t_rw_exit:
+        lda #(eq_true & $ffff)
+        jsr streq
+        bcc rw_t_rw_true
+        jmp rw_true
+rw_t_rw_true:
+        lda #(eq_false & $ffff)
+        jsr streq
+        bcc rw_t_rw_false
+        jmp rw_false
+rw_t_rw_false:
+        lda #(eq_unset & $ffff)
+        jsr streq
+        bcc rw_t_rw_unset
+        jmp rw_unset
+rw_t_rw_unset:
+        lda #(eq_return & $ffff)
+        jsr streq
+        bcc rw_t_rw_return
+        jmp rw_return
+rw_t_rw_return:
+        lda #(eq_read & $ffff)
+        jsr streq
+        bcc rw_t_rw_read
+        jmp rw_read
+rw_t_rw_read:
+        lda #(eq_let & $ffff)
+        jsr streq
+        bcc rw_t_rw_let
+        jmp rw_let
+rw_t_rw_let:
+        lda #(eq_test & $ffff)
+        jsr streq
+        bcc rw_t_rw_test
+        jmp rw_test
+rw_t_rw_test:
         ; external: canvas 28 resolution order: WORD.RC (script) -> WORD.X65
         lda dpbase & $ffff
         clc
@@ -534,6 +707,20 @@ rw_pwd: jsr bi_pwd
         bra rw_none
 rw_exit: lda #0
         cop #PROC_EXIT
+rw_true: jsr bi_true
+        bra rw_none
+rw_false: jsr bi_false
+        bra rw_none
+rw_unset: jsr bi_unset
+        bra rw_none
+rw_return: jsr bi_return
+        bra rw_none
+rw_read: jsr bi_read
+        bra rw_none
+rw_let: jsr bi_let
+        bra rw_none
+rw_test: jsr bi_test
+        bra rw_none
 
 ; ---- for loops + $name expansion (canvas 28 for_stmt, ledger D40) ----
 ; for ( var in w1 w2 ... ) { stmt; stmt }  -- single line, body stmts split on
@@ -565,8 +752,54 @@ inc_yes: sec
 ; expand_line: full word expansion (canvas 28): "..."/'...' quoting, \X
 ; escapes, $name/${name}/$0-$9/$#/$?, last-component */? globbing (sorted,
 ; no match -> literal). LINE_DP -> globuf -> LINE_DP (cap 63). 16-bit in/out.
+; set_noglob: noglob=1 if the line's first word is `let` or `test` (their
+; '*'/'?' args are operators, not glob patterns). 16-bit in/out.
+set_noglob:
+        stz noglob & $ffff
+        sep #$20
+        ldx #0
+sng_s:  lda LINE_DP,x
+        beq sng_d
+        cmp #' '
+        beq sng_w
+        inx
+        bra sng_s
+sng_w:  cpx #3
+        bne sng_c4
+        lda LINE_DP
+        cmp #'l'
+        bne sng_d
+        lda LINE_DP+1
+        cmp #'e'
+        bne sng_d
+        lda LINE_DP+2
+        cmp #'t'
+        bne sng_d
+        bra sng_set
+sng_c4: cpx #4
+        bne sng_d
+        lda LINE_DP
+        cmp #'t'
+        bne sng_d
+        lda LINE_DP+1
+        cmp #'e'
+        bne sng_d
+        lda LINE_DP+2
+        cmp #'s'
+        bne sng_d
+        lda LINE_DP+3
+        cmp #'t'
+        bne sng_d
+sng_set:rep #$30
+        lda #1
+        sta noglob & $ffff
+        sep #$20
+sng_d:  rep #$30
+        rts
+
 expand_line:
         rep #$30
+        jsr set_noglob
         stz wlen & $ffff        ; current word length (wbuf write idx)
         stz wglb & $ffff        ; current word has an unquoted glob char
         stz outlen & $ffff      ; globuf write idx
@@ -656,9 +889,11 @@ flush_word:
         sep #$30
         lda wlen & $ffff
         beq fw_e
+        lda noglob & $ffff
+        bne fw_emit             ; let/test line: never glob
         lda wglb & $ffff
         bne fw_glob
-        jsr emit_word
+fw_emit:jsr emit_word
         bra fw_clr
 fw_glob:
         jsr glob_word
@@ -1623,6 +1858,1115 @@ df_bnext:
         bra df_bl
 df_bdone: rts
 
+; ---- Step 7: if/else + builtins true/false/unset/return/read/let/test ----
+
+; chk_if: LINE_DP starts with "if " or "if(" -> C=1
+chk_if: sep #$20
+        lda LINE_DP
+        cmp #'i'
+        bne cif_no
+        lda LINE_DP+1
+        cmp #'f'
+        bne cif_no
+        lda LINE_DP+2
+        cmp #' '
+        beq cif_yes
+        cmp #'('
+        beq cif_yes
+cif_no: rep #$30
+        clc
+        rts
+cif_yes: rep #$30
+        sec
+        rts
+
+; do_if: LINE_DP = "if <cond> { then } [else { else }]". Blocks are saved to
+; forbuf/expbuf, cond is compacted to LINE_DP start and run via exec_dp.
+do_if:  sep #$20
+        ldx #2
+di_sp:  lda LINE_DP,x
+        bne trx_3
+        jmp di_syn
+        trx_3:
+        cmp #' '
+        beq di_spn
+        bra di_cs
+di_spn: inx
+        bra di_sp
+di_cs:  stx liststart & $ffff    ; cond start
+di_sc:  lda LINE_DP,x
+        bne trx_4
+        jmp di_syn
+        trx_4:
+        cmp #'{'
+        beq di_cb
+        inx
+        bra di_sc
+di_cb:  stx closep & $ffff       ; x = then '{'
+        inx
+        stx bodystart & $ffff    ; then-block start
+        lda #1
+        sta i & $ffff           ; brace depth
+di_bd:  lda LINE_DP,x
+        bne trx_5
+        jmp di_syn
+        trx_5:
+        cmp #'{'
+        bne di_bd1
+        inc i & $ffff
+di_bd1: cmp #'}'
+        bne di_bd2
+        dec i & $ffff
+        lda i & $ffff
+        and #$00FF
+        beq di_bend
+di_bd2: inx
+        bra di_bd
+di_bend: stx bodyend & $ffff     ; x = then '}'
+        ; optional else { ... }
+        lda #$FF
+        sta elsest & $ffff
+        inx
+di_sp2: lda LINE_DP,x
+        beq di_nelse
+        cmp #' '
+        beq di_sp2n
+        cmp #'e'
+        bne di_nelse
+        lda LINE_DP+1,x
+        cmp #'l'
+        bne di_nelse
+        lda LINE_DP+2,x
+        cmp #'s'
+        bne di_nelse
+        lda LINE_DP+3,x
+        cmp #'e'
+        bne di_nelse
+        inx
+        inx
+        inx
+        inx
+di_sp3: lda LINE_DP,x
+        bne trx_6
+        jmp di_syn
+        trx_6:
+        cmp #' '
+        beq di_sp3n
+        cmp #'{'
+        beq di_eth
+        jmp di_syn
+di_sp3n: inx
+        bra di_sp3
+di_sp2n: inx
+        bra di_sp2
+di_eth:  ; x at else '{'
+        inx
+        stx elsest & $ffff
+        lda #1
+        sta i & $ffff
+di_ebd: lda LINE_DP,x
+        bne trx_8
+        jmp di_syn
+        trx_8:
+        cmp #'{'
+        bne di_ebd1
+        inc i & $ffff
+di_ebd1: cmp #'}'
+        bne di_ebd2
+        dec i & $ffff
+        lda i & $ffff
+        and #$00FF
+        beq di_ebend
+di_ebd2: inx
+        bra di_ebd
+di_ebend: stx elseend & $ffff
+        bra di_copy
+di_nelse:
+di_copy:
+        ; save then-block -> forbuf
+        ldx bodystart & $ffff
+        ldy #0
+di_ct: cpx bodyend & $ffff
+        beq di_ctd
+        lda LINE_DP,x
+        sta forbuf & $ffff,y
+        inx
+        iny
+        bra di_ct
+di_ctd: lda #0
+        sta forbuf & $ffff,y
+        ; save else-block -> expbuf if present
+        lda elsest & $ffff
+        cmp #$FF
+        beq di_cc
+        ldx elsest & $ffff
+        ldy #0
+di_ce: cpx elseend & $ffff
+        beq di_ced
+        lda LINE_DP,x
+        sta expbuf & $ffff,y
+        inx
+        iny
+        bra di_ce
+di_ced: lda #0
+        sta expbuf & $ffff,y
+        ; compact cond [liststart, closep) to LINE_DP, trimming trailing spaces
+di_cc:  ; copy cond [liststart, closep) into linebuf (exec_line stages it to LINE_DP)
+        ldx liststart & $ffff
+        ldy #0
+di_cp:  cpx closep & $ffff
+        beq di_cpd
+        lda LINE_DP,x           ; dp,X: bank-0 line
+        sta linebuf & $ffff,y   ; abs,Y: image bank
+        inx
+        iny
+        bra di_cp
+di_cpd: lda #0
+        sta linebuf & $ffff,y
+        dey
+di_tr:  cpy #$FF
+        beq di_run
+        lda linebuf & $ffff,y
+        cmp #' '
+        bne di_run
+        lda #0
+        sta linebuf & $ffff,y
+        dey
+        bra di_tr
+di_run: rep #$30
+        jsr exec_line           ; cond pipeline -> lastst
+        sep #$20
+        lda lastst & $ffff
+        and #$00FF
+        bne di_else
+        ; run then-block (forbuf)
+        jsr df_runbody
+        rep #$30
+        rts
+di_else:
+        sep #$20                ; reached from 8-bit mode: pin before the cmp
+        lda elsest & $ffff
+        cmp #$FF
+        beq di_nel
+        ; copy expbuf (else-block) -> forbuf, then run
+        ldx #0
+di_ec: lda expbuf & $ffff,x
+        sta forbuf & $ffff,x
+        beq di_ecd
+        inx
+        bra di_ec
+di_ecd: jsr df_runbody
+di_nel: rep #$30
+        rts
+di_syn: rep #$30
+        lda #1
+        ldx #(errsyn & $ffff)
+        ldy #errsynlen
+        cop #IO_WRITE
+        rts
+
+; ---- Step 7 builtins: true/false/unset/return/read/let/test ----
+
+; arg_to_buf: append ARGV_TBL[i]-th word (DP offset into LINE_DP) at (PTR2)[nlen].
+; 8-bit in/out; i = arg index, nlen = write cursor.
+arg_to_buf:
+        sep #$30
+        lda i & $ffff
+        asl a
+        clc
+        adc #ARGV_TBL
+        tax
+        lda $00,x               ; dp,X: DP offset of the word
+        tax                     ; X = source cursor
+atb_l:  lda $00,x
+        ldy nlen & $ffff
+        sta (PTR2),y
+        cmp #0                  ; A = byte just stored (sta does not set flags)
+        beq atb_d
+        iny
+        sty nlen & $ffff
+        inx
+        bra atb_l
+atb_d:  rts
+
+; dec_parse: decimal string at (PTR) -> A = u16. 16-bit in/out.
+dec_parse:
+        rep #$30
+        stz decv & $ffff
+        ldy #0
+dp_l:   sep #$20
+        lda (PTR),y
+        beq dp_d
+        cmp #'0'
+        bcc dp_d
+        cmp #'9'+1
+        bcs dp_d
+        and #$0F
+        rep #$30
+        and #$00FF              ; 8-bit and #$0F keeps A's stale hi byte
+        sta drem & $ffff        ; own scratch: callers keep operands in sx/rem
+        lda decv & $ffff
+        asl a
+        sta dtmp & $ffff        ; *2
+        asl a
+        asl a                   ; *8
+        clc
+        adc dtmp & $ffff        ; *10
+        clc
+        adc drem & $ffff
+        sta decv & $ffff
+        iny
+        bra dp_l
+dp_d:   rep #$30
+        lda decv & $ffff
+        rts
+
+; dec_emit: decv -> decimal ASCII at varval (NUL). 16-bit in/out.
+dec_emit:
+        rep #$30
+        lda decv & $ffff
+        stz decv+1 & $ffff
+        stz varlen & $ffff
+        sep #$30
+        ldy #0
+de_l:   jsr div10               ; decv /= 10, A = digit
+        sep #$30
+        clc
+        adc #'0'
+        sta decbuf & $ffff,y
+        iny
+        lda decv & $ffff
+        ora decv+1 & $ffff
+        bne de_l
+de_e:   dey
+        lda decbuf & $ffff,y
+        phy
+        ldy varlen & $ffff
+        sta varval & $ffff,y
+        inc varlen & $ffff
+        ply
+        cpy #0
+        bne de_e
+        ldy varlen & $ffff
+        lda #0
+        sta varval & $ffff,y
+        rep #$30
+        rts
+
+bi_true:
+        rep #$30
+        stz lastst & $ffff
+        rts
+bi_false:
+        rep #$30
+        lda #1
+        sta lastst & $ffff
+        rts
+
+; bi_unset: unset varname -> free the var slot
+bi_unset:
+        rep #$30
+        lda #1
+        sta i & $ffff
+        cmp argi & $ffff
+        bcs biu_ok
+        lda #(vartmp & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        rep #$30
+        jsr var_lookup
+        bcc biu_ok
+        rep #$30
+        lda vslot & $ffff
+        jsr vslot_addr          ; PTR = slot name addr
+        sep #$20
+        ldy #0
+        lda #0
+        sta (PTR),y
+biu_ok: rep #$30
+        stz lastst & $ffff
+        rts
+
+; bi_return: retflag=1; with arg, $? = arg
+bi_return:
+        rep #$30
+        lda #1
+        sta retflag & $ffff
+        lda #1
+        sta i & $ffff
+        cmp argi & $ffff
+        bcs bir_d
+        lda #(varval & $ffff)
+        sta PTR
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        rep #$30
+        jsr dec_parse
+        sta lastst & $ffff
+bir_d:  rts
+
+; bi_read: read var <- one line from stdin (echoed), no history push
+bi_read:
+        rep #$30
+        lda #1
+        sta i & $ffff
+        cmp argi & $ffff
+        bcs bire
+        lda #(vartmp & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf          ; vartmp = var name
+        ldy #0
+bir_l:  rep #$30              ; 16-bit for the cop arg loads
+        phy
+        lda #0
+        ldx #(keybuf & $ffff)
+        ldy #1
+        cop #IO_READ
+        ply
+        bcs bir_l
+        sep #$20
+        lda keybuf & $ffff
+        cmp #13
+        beq bird_
+        cmp #10
+        beq bird_
+        cmp #8
+        beq bir_bs
+        cmp #127
+        beq bir_bs
+        cmp #' '
+        bcc bir_l
+        sta varval & $ffff,y
+        iny
+        bne bir_e
+        dey
+bir_e:  jsr emit1
+        bra bir_l
+bir_bs: cpy #0
+        beq bir_l
+        dey
+        lda #8
+        jsr emit1
+        lda #' '
+        jsr emit1
+        lda #8
+        jsr emit1
+        bra bir_l
+bird_:  lda #0
+        sta varval & $ffff,y
+        lda #13
+        jsr emit1
+        lda #10
+        jsr emit1
+        rep #$30
+        jsr var_set
+        rep #$30
+        stz lastst & $ffff
+bire:   rts
+
+; bi_let: `let name = expr...` — join expr words, evaluate u16, bind name
+bi_let:  rep #$30
+        lda #1
+        sta i & $ffff
+        cmp argi & $ffff
+        bcc trx_9
+        jmp blet_err
+        trx_9:
+        lda #(vartmp & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf          ; vartmp = name
+        rep #$30
+        lda #2
+        sta i & $ffff
+        cmp argi & $ffff
+        bcc trx_10
+        jmp blet_err
+        trx_10:
+        lda #(expbuf & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        lda expbuf & $ffff
+        cmp #'='
+        bne blet_err
+        lda expbuf+1 & $ffff
+        bne blet_err
+        ; join args 3.. into forbuf with spaces
+        rep #$30
+        lda #3
+        sta i & $ffff
+        lda #(forbuf & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+blet_j: lda i & $ffff
+        cmp argi & $ffff
+        bcs blet_ev
+        lda nlen & $ffff
+        beq blet_ns
+        lda #' '
+        sep #$20
+        ldy nlen & $ffff
+        sta forbuf & $ffff,y
+        iny
+        sty nlen & $ffff
+        rep #$30
+blet_ns: sep #$30
+        jsr arg_to_buf
+        rep #$30
+        inc i & $ffff
+        bra blet_j
+blet_ev: rep #$30
+        lda nlen & $ffff
+        beq blet_err
+        sep #$20
+        ldy nlen & $ffff
+        lda #0
+        sta forbuf & $ffff,y
+        rep #$30
+        lda #(forbuf & $ffff)
+        sta PTR2
+        stz expi & $ffff
+        jsr ev_expr
+        bcs blet_err
+        sta decv & $ffff
+        jsr dec_emit
+        rep #$30
+        jsr var_set
+        rep #$30
+        stz lastst & $ffff
+        rts
+blet_err:
+        rep #$30
+        lda #1
+        sta lastst & $ffff
+        rts
+
+; ev_skip: advance expi past spaces in (PTR2). 16-bit in/out.
+ev_skip:
+        rep #$30
+evs_l:  lda expi & $ffff
+        tay
+        sep #$20
+        lda (PTR2),y
+        cmp #' '
+        bne evs_d
+        rep #$30
+        inc expi & $ffff
+        bra evs_l
+evs_d:  rep #$30
+        rts
+
+; ev_expr: term (('+'|'-') term)* -> A, C=1 on error. 16-bit in/out.
+ev_expr:
+        rep #$30
+        jsr ev_skip
+        jsr ev_term
+        bcs evx_e
+        sta eacc & $ffff
+evx_l:  jsr ev_skip
+        lda expi & $ffff
+        tay
+        sep #$20
+        lda (PTR2),y
+        beq evx_d8
+        cmp #'+'
+        beq evx_a
+        cmp #'-'
+        beq evx_s
+        jmp evx_d8              ; any other char ends the expression (e.g. ')')
+evx_a:  rep #$30
+        inc expi & $ffff
+        jsr ev_term
+        bcs evx_e
+        clc
+        adc eacc & $ffff
+        sta eacc & $ffff
+        bra evx_l
+evx_s:  rep #$30
+        inc expi & $ffff
+        jsr ev_term
+        bcs evx_e
+        sta rem & $ffff
+        lda eacc & $ffff
+        sec
+        sbc rem & $ffff
+        sta eacc & $ffff
+        bra evx_l
+evx_d8: rep #$30
+evx_d:  lda eacc & $ffff
+        clc
+        rts
+evx_e8: rep #$30
+evx_e:  sec
+        rts
+
+; ev_term: factor (('*'|'/') factor)* -> A, C=1 on error (incl. div by zero)
+ev_term:
+        rep #$30
+        jsr ev_skip
+        jsr ev_factor
+        bcs evt_e
+        sta tacc & $ffff
+evt_l:  jsr ev_skip
+        lda expi & $ffff
+        tay
+        sep #$20
+        lda (PTR2),y
+        beq evt_d8
+        cmp #'*'
+        beq evt_m
+        cmp #'/'
+        beq evt_v
+        jmp evt_d8              ; any other char ends the term (e.g. '+' or ')')
+evt_m:  rep #$30
+        inc expi & $ffff
+        jsr ev_factor
+        bcs evt_e
+        sta rem & $ffff
+        lda tacc & $ffff
+        jsr mul16
+        sta tacc & $ffff
+        bra evt_l
+evt_v:  rep #$30
+        inc expi & $ffff
+        jsr ev_factor
+        bcs evt_e
+        sta rem & $ffff
+        lda rem & $ffff
+        beq evt_e              ; div by zero
+        lda tacc & $ffff
+        jsr div16
+        sta tacc & $ffff
+        bra evt_l
+evt_d8: rep #$30
+evt_d:  lda tacc & $ffff
+        clc
+        rts
+evt_e8: rep #$30
+evt_e:  sec
+        rts
+
+; ev_factor: number | name | '(' expr ')' | '-' factor -> A, C=1 on error
+ev_factor:
+        rep #$30
+        jsr ev_skip
+        lda expi & $ffff
+        tay
+        sep #$20
+        lda (PTR2),y
+        bne trx_11
+        jmp evf_e8
+        trx_11:
+        cmp #'('
+        beq evf_p
+        cmp #'-'
+        beq evf_neg
+        cmp #'0'
+        bcs trx_12
+        jmp evf_nm
+        trx_12:
+        cmp #'9'+1
+        bcc trx_12b             ; digit -> evf_num
+        jmp evf_nm
+        trx_12b:
+        jmp evf_num
+evf_p:  rep #$30
+        inc expi & $ffff
+        lda eacc & $ffff
+        sta psave & $ffff       ; inner ev_expr reuses eacc: save the outer one
+        jsr ev_expr
+        bcc trx_13
+        jmp evf_e
+        trx_13:
+        sta facc & $ffff
+        lda psave & $ffff
+        sta eacc & $ffff        ; restore outer accumulator
+        jsr ev_skip
+        lda expi & $ffff
+        tay
+        sep #$20
+        lda (PTR2),y
+        cmp #')'
+        beq trx_14
+        jmp evf_e8
+        trx_14:
+        rep #$30
+        inc expi & $ffff
+        lda facc & $ffff
+        clc
+        rts
+evf_neg:
+        rep #$30
+        inc expi & $ffff
+        jsr ev_factor
+        bcc trx_15
+        jmp evf_e
+        trx_15:
+        eor #$FFFF
+        inc a
+        clc
+        rts
+evf_num:
+        rep #$30
+        stz decv & $ffff
+evf_nl: lda expi & $ffff
+        tay
+        sep #$20
+        lda (PTR2),y
+        cmp #'0'
+        bcc evf_nd
+        cmp #'9'+1
+        bcs evf_nd
+        and #$0F
+        rep #$30
+        and #$00FF              ; 8-bit and #$0F keeps A's stale hi byte
+        sta rem & $ffff
+        lda decv & $ffff
+        asl a
+        sta sx & $ffff
+        asl a
+        asl a
+        clc
+        adc sx & $ffff
+        clc
+        adc rem & $ffff
+        sta decv & $ffff
+        inc expi & $ffff
+        bra evf_nl
+evf_nd: rep #$30
+        lda decv & $ffff
+        clc
+        rts
+evf_nm:  ; variable name -> vartmp -> lookup -> decimal value (unset = 0)
+        rep #$30
+        lda #(vartmp & $ffff)
+        sta PTR
+        stz nlen & $ffff
+evf_nc: lda expi & $ffff
+        tay
+        sep #$20
+        lda (PTR2),y
+        jsr is_namech
+        bcc evf_nd2
+        ldy nlen & $ffff
+        sta (PTR),y
+        iny
+        sty nlen & $ffff
+        rep #$30
+        inc expi & $ffff
+        bra evf_nc
+evf_nd2:
+        rep #$30
+        lda nlen & $ffff
+        beq evf_e
+        sep #$20
+        ldy nlen & $ffff
+        lda #0
+        sta vartmp & $ffff,y
+        rep #$30
+        jsr var_lookup
+        bcc evf_zero
+        rep #$30
+        lda vslot & $ffff
+        jsr vslot_addr
+        lda PTR
+        clc
+        adc #16
+        sta PTR
+        jsr dec_parse
+        clc
+        rts
+evf_zero:
+        rep #$30
+        lda #0
+        clc
+        rts
+evf_e8: rep #$30
+evf_e:  sec
+        rts
+
+; mul16: A * rem -> A. 16-bit in/out.
+mul16:  sta sx & $ffff
+        stz decv & $ffff
+        lda rem & $ffff
+        sta sxnext & $ffff
+        ldy #16
+mul_l:  lda sxnext & $ffff
+        and #1
+        beq mul_n
+        lda decv & $ffff
+        clc
+        adc sx & $ffff
+        sta decv & $ffff
+mul_n:  lda sx & $ffff
+        asl a
+        sta sx & $ffff
+        lda sxnext & $ffff
+        lsr a
+        sta sxnext & $ffff
+        dey
+        bne mul_l
+        lda decv & $ffff
+        rts
+
+; div16: A / rem -> A (u16 quotient). 16-bit in/out; rem must be != 0.
+; Restoring division: R = (R<<1)|dividend_bit; if R>=divisor {R-=divisor; Q bit 1}
+div16:  sta sx & $ffff          ; dividend, shifted out MSB first
+        lda rem & $ffff
+        sta sxnext & $ffff      ; divisor
+        stz drem & $ffff        ; remainder
+        stz decv & $ffff        ; quotient
+        ldy #16
+dv_l:   lda sx & $ffff
+        rol a                   ; next dividend bit -> C
+        sta sx & $ffff
+        lda drem & $ffff
+        rol a                   ; R = (R<<1) | C
+        sta drem & $ffff
+        sec
+        sbc sxnext & $ffff      ; R - divisor
+        bcc dv_no
+        sta drem & $ffff        ; R -= divisor
+        lda decv & $ffff
+        rol a                   ; Q = (Q<<1) | 1 (C=1 from successful sbc)
+        sta decv & $ffff
+        bra dv_n
+dv_no:  lda decv & $ffff
+        asl a                   ; Q = Q<<1 (C=0 from the borrow)
+        sta decv & $ffff
+dv_n:   dey
+        bne dv_l
+        lda decv & $ffff
+        rts
+
+; bufcmp: C=1 if expbuf == forbuf (NUL-terminated). 8-bit in/out.
+bufcmp: ldy #0
+bc_l:   lda expbuf & $ffff,y
+        cmp forbuf & $ffff,y
+        bne bc_no
+        cmp #0
+        beq bc_yes
+        iny
+        bra bc_l
+bc_yes: sec
+        rts
+bc_no:  clc
+        rts
+
+; bt_file: file test on path in forbuf; A(low) = mode 'e'/'f'/'d'/'s' -> C=1 pass.
+; 8-bit in/out. Stages path via LINE_DP (bank-0), saves/restores it in wbuf.
+bt_file:
+        sta rem & $ffff         ; mode char
+        ldx #0
+bf_sv:  lda LINE_DP,x
+        sta wbuf & $ffff,x
+        inx
+        cpx #64
+        bne bf_sv
+        ldx #0
+bf_cp:  lda forbuf & $ffff,x
+        sta LINE_DP,x
+        beq bf_cd
+        inx
+        bra bf_cp
+bf_cd:  rep #$30
+        lda dpbase & $ffff
+        clc
+        adc #LINE_DP
+        tax
+        lda #O_RDONLY
+        cop #IO_OPEN
+        bcs bf_rsclc
+        sta gfd & $ffff
+        sep #$20
+        lda rem & $ffff
+        cmp #'e'
+        beq bf_pass
+        cmp #'f'
+        beq bf_isfile
+        cmp #'d'
+        beq bf_isdir
+        cmp #'s'
+        beq bf_size
+        bra bf_fail
+bf_isdir:
+        rep #$30
+        lda gfd & $ffff
+        ldy #2
+        cop #IO_CTL
+        lda gfd & $ffff
+        ldy #3
+        cop #IO_CTL              ; READDIR: C set = not a directory
+        bcs bf_fail
+        bra bf_pass
+bf_isfile:
+        rep #$30
+        lda gfd & $ffff
+        ldy #2
+        cop #IO_CTL
+        lda gfd & $ffff
+        ldy #3
+        cop #IO_CTL
+        bcs bf_pass             ; READDIR failed -> regular file
+        bra bf_fail
+bf_size:
+        rep #$30
+        lda gfd & $ffff
+        ldx #(keybuf & $ffff)
+        ldy #1
+        cop #IO_READ
+        bcs bf_fail
+        cmp #0
+        beq bf_fail
+        bra bf_pass
+bf_pass:
+        lda gfd & $ffff
+        cop #IO_CLOSE
+        bra bf_rssec
+bf_fail:
+        lda gfd & $ffff
+        cop #IO_CLOSE
+bf_rsclc:
+        ldx #0
+bf_rs:  lda wbuf & $ffff,x
+        sta LINE_DP,x
+        inx
+        cpx #64
+        bne bf_rs
+        sep #$20
+        clc
+        rts
+bf_rssec:
+        ldx #0
+bf_rs2: lda wbuf & $ffff,x
+        sta LINE_DP,x
+        inx
+        cpx #64
+        bne bf_rs2
+        sep #$20
+        sec
+        rts
+
+; bi_test: sets $? only. test w | test -z/-n w | test -e/-f/-d/-s f | test a OP b
+bi_test:
+        rep #$30
+        lda argi & $ffff
+        cmp #2
+        bne bt_n2
+        lda #1
+        sta i & $ffff
+        rep #$30
+        lda #(expbuf & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        lda expbuf & $ffff
+        rep #$30
+        beq trx_16
+        jmp bt_true
+        trx_16:
+        jmp bt_false
+bt_n2:  rep #$30
+        cmp #3
+        bne bt_n3
+        lda #1
+        sta i & $ffff
+        lda #(expbuf & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        rep #$30
+        lda #2
+        sta i & $ffff
+        lda #(forbuf & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        sep #$20
+        lda expbuf & $ffff
+        cmp #'-'
+        beq trx_18
+        jmp bt_syn
+        trx_18:
+        lda expbuf+1 & $ffff
+        cmp #'z'
+        beq bt_z
+        cmp #'n'
+        beq bt_n
+        cmp #'e'
+        beq bt_fe
+        cmp #'f'
+        beq bt_fe
+        cmp #'d'
+        beq bt_fe
+        cmp #'s'
+        beq bt_fe
+        jmp bt_syn
+bt_z:   lda forbuf & $ffff
+        bne trx_20
+        jmp bt_true
+        trx_20:
+        jmp bt_false
+bt_n:   lda forbuf & $ffff
+        beq trx_22
+        jmp bt_true
+        trx_22:
+        jmp bt_false
+bt_fe:  lda expbuf+1 & $ffff
+        jsr bt_file
+        bcc trx_24
+        jmp bt_true
+        trx_24:
+        jmp bt_false
+bt_n3:  rep #$30
+        cmp #4
+        beq trx_26
+        jmp bt_syn
+trx_26: rep #$30
+        lda #1
+        sta i & $ffff
+        lda #(expbuf & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        rep #$30
+        lda #2
+        sta i & $ffff
+        lda #(vartmp & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        rep #$30
+        lda #3
+        sta i & $ffff
+        lda #(forbuf & $ffff)
+        sta PTR2
+        stz nlen & $ffff
+        sep #$30
+        jsr arg_to_buf
+        sep #$20
+        lda vartmp & $ffff
+        cmp #'='
+        beq bt_eq
+        cmp #'!'
+        beq bt_neck
+        cmp #'-'
+        beq bt_numop
+        jmp bt_syn
+bt_neck:
+        lda vartmp+1 & $ffff
+        cmp #'='
+        beq trx_28
+        jmp bt_syn
+        trx_28:
+        jsr bufcmp
+        bcc trx_29
+        jmp bt_false
+        trx_29:
+        jmp bt_true
+bt_eq:  jsr bufcmp
+        bcc trx_31
+        jmp bt_true
+        trx_31:
+        jmp bt_false
+bt_numop:
+        rep #$30
+        lda #(expbuf & $ffff)
+        sta PTR
+        jsr dec_parse
+        sta sx & $ffff
+        lda #(forbuf & $ffff)
+        sta PTR
+        jsr dec_parse
+        sta rem & $ffff
+        sep #$20
+        lda vartmp+1 & $ffff
+        cmp #'e'
+        beq bt_cmp_eq
+        cmp #'n'
+        beq bt_cmp_ne
+        cmp #'l'
+        beq bt_cmp_l
+        cmp #'g'
+        beq bt_cmp_g
+        bra bt_syn
+bt_cmp_eq:
+        rep #$30
+        lda sx & $ffff
+        cmp rem & $ffff
+        beq bt_true
+        bra bt_false
+bt_cmp_ne:
+        rep #$30
+        lda sx & $ffff
+        cmp rem & $ffff
+        bne bt_true
+        bra bt_false
+bt_cmp_l:
+        sep #$20                ; reached from 8-bit mode: pin before 8-bit cmp
+        lda vartmp+2 & $ffff
+        cmp #'t'
+        beq bt_cmp_lt
+        bra bt_cmp_le
+bt_cmp_g:
+        sep #$20
+        lda vartmp+2 & $ffff
+        cmp #'t'
+        beq bt_cmp_gt
+        bra bt_cmp_ge
+bt_cmp_lt:
+        rep #$30
+        lda sx & $ffff
+        cmp rem & $ffff
+        bcc bt_true
+        bra bt_false
+bt_cmp_le:
+        rep #$30
+        lda sx & $ffff
+        cmp rem & $ffff
+        bcc bt_true
+        beq bt_true
+        bra bt_false
+bt_cmp_gt:
+        rep #$30
+        lda rem & $ffff
+        cmp sx & $ffff
+        bcc bt_true
+        bra bt_false
+bt_cmp_ge:
+        rep #$30
+        lda rem & $ffff
+        cmp sx & $ffff
+        bcc bt_true
+        beq bt_true
+        bra bt_false
+bt_true:
+        rep #$30
+        stz lastst & $ffff
+        rts
+bt_false:
+        rep #$30
+        lda #1
+        sta lastst & $ffff
+        rts
+bt_syn: rep #$30
+        lda #2
+        sta lastst & $ffff
+        rts
+
 ; ---- pipelines (Step 3, canvas 28): `a | b | c` ----
 ; ex_pipe: nstage stages in LINE_DP separated by '|'. Pipes pr[i]/pw[i] are
 ; wired per stage; the parent closes its pipe cells after each stage so pipe
@@ -2437,6 +3781,18 @@ rfd:     .word 0
 flen:    .word 0
 pathlen: .word 0
 fcur:    .word 0               ; run_file_lines file cursor (pathlen is IO_WRITE scratch)
+histn:   .word 0               ; history ring: entries used (max 5)
+histhead: .word 0              ; next ring slot to overwrite
+hrecall: .word 0               ; recall cursor ($FFFF = editing a fresh line)
+histbuf: .res 1280             ; 5 x 256 B history lines (interactive only)
+elsest:  .word 0               ; do_if else-block start ($FFFF = no else)
+elseend: .word 0               ; do_if else-block end
+expi:    .word 0               ; let expression cursor
+acc:     .word 0               ; let expression accumulator (ev_factor scratch)
+eacc:    .word 0               ; ev_expr accumulator (own cell: ev_term nests)
+tacc:    .word 0               ; ev_term accumulator (own cell: ev_expr nests)
+psave:   .word 0               ; evf_p saves outer eacc across nested ev_expr
+facc:    .word 0               ; evf_p inner result
 rcount:  .word 0
 rix:     .word 0
 rpend:   .word 0
@@ -2478,6 +3834,7 @@ wlen:    .word 0
 wlen2:   .word 0
 xcur:    .word 0
 wglb:    .word 0
+noglob:  .word 0               ; set by set_noglob for let/test lines
 outlen:  .word 0
 dq:      .word 0
 sq:      .word 0
@@ -2499,6 +3856,8 @@ starp:   .word 0
 starn:   .word 0
 decv:    .word 0
 rem:     .word 0
+drem:    .word 0               ; div16 remainder / dec_parse digit scratch
+dtmp:    .word 0               ; dec_parse *2 scratch
 wbuf:    .res 256
 globuf:  .res 4096
 matchbuf: .res 1024
@@ -2539,3 +3898,10 @@ eq_echo: .byte "echo",0
 eq_cd:   .byte "cd",0
 eq_pwd:  .byte "pwd",0
 eq_exit: .byte "exit",0
+eq_true:  .byte "true",0
+eq_false: .byte "false",0
+eq_unset: .byte "unset",0
+eq_return: .byte "return",0
+eq_read:  .byte "read",0
+eq_let:   .byte "let",0
+eq_test:  .byte "test",0
