@@ -1222,3 +1222,13 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   runs with P_PBR/P_DBR = 0 and spins in bank-0 kernel data until BRK. Likely
   ke_nowait/child_free freeing the slot (and exit_sweep the DP bit) while the
   exiting task is still running on them. Next investigation step.
+
+## D71 — pas816 ships in the distribution (2026-12-05)
+
+- The user's array/signed-int additions (107 KB source) broke assembly again:
+  1 undefined symbol (`_tmp_rhs` used in real code but only defined in emitted
+  templates -> own DATA cell `tmp_rhs`) plus 36+8 out-of-range branches (29
+  inverse-branch/jmp trampolines, 7 `bra`->`jmp`, 1 `beq` trampoline).
+- Now: ca65 0 errors, ld65 links to a 20198 B binary; removed from SKIP_WIP,
+  packed as /bin/pas816.x65 with doc/pas816.MD. Source stays off /src (>67072 B
+  cap). rebuild.sh 17/17 green, fsck clean (498 data blocks).
