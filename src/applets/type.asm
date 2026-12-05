@@ -66,6 +66,7 @@ ty_cp:  sep #$20
         bne ty_ns
         lda #1
         sta has_slash & $ffff
+        lda #'/'               ; restore A: has_slash store clobbered it
 ty_ns:  sep #$20
         sta wbuf & $ffff,y
         rep #$30

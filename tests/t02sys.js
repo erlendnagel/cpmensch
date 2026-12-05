@@ -16,7 +16,9 @@ const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.jo
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.uart.inject(fs.readFileSync(path.join(__dirname, "input", "t02sys.txt")));
 m.reset();
-const steps = m.run(30000000, 30000000);
+// fsck walks all 8192 blocks; the full 7-command session needs ~3e8 steps
+// (ledger D55: the old 3e7 budget silently truncated the golden at fsck).
+const steps = m.run(300000000, 300000000);
 
 const got = Buffer.from(m.uart.console);
 const want = fs.readFileSync(path.join(__dirname, "golden", "t02sys.console.txt"));

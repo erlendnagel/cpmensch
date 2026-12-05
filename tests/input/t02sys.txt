@@ -5,3 +5,4 @@ date
 type ls
 type echo
 type nope
+type /bin/ls
