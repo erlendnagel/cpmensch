@@ -1,7 +1,7 @@
 ; pas618.asm — Modular Native 65816 Pascal Compiler
 ; Features: program, var : integer, begin/end., compound begin...end blocks,
-;           :=, +, -, ( expr ), if <cond> then <stmt>,
-;           while <cond> do <stmt>, writeln(<expr>).
+;           :=, +, -, ( expr ), if <cond> then <stmt> [else <stmt>],
+;           while <cond> do <stmt>, readln(<var>), writeln(<expr>).
 ; Target: CP/Mensch / Native 65816 (fd 0 = stdin, fd 1 = stdout)
 
         .setcpu "65816"
@@ -31,8 +31,6 @@ TOK_KW_END      = 7
 TOK_KW_WRITELN  = 8
 TOK_KW_IF       = 9
 TOK_KW_THEN     = 10
-TOK_KW_WHILE    = 23
-TOK_KW_DO       = 24
 TOK_SEMI        = 11
 TOK_COLON       = 12
 TOK_COMMA       = 13
@@ -45,6 +43,10 @@ TOK_MINUS       = 19
 TOK_EQ          = 20
 TOK_LT          = 21
 TOK_GT          = 22
+TOK_KW_WHILE    = 23
+TOK_KW_DO       = 24
+TOK_KW_ELSE     = 25
+TOK_KW_READLN   = 26
 
         .segment "CODE"
 start:
@@ -58,6 +60,8 @@ start:
         stz src_pos & $ffff
         stz var_cnt & $ffff
         stz has_writeln & $ffff
+        stz has_readln & $ffff
+        stz need_sep & $ffff
         stz lbl_seq & $ffff
 
         jsr read_all
@@ -129,9 +133,17 @@ pp_body:
         bcs pp_err
 
         lda has_writeln & $ffff
-        beq pp_emit_data
+        beq pp_check_readln_rt
         lda #(asm_print_rt & $ffff)
         ldx #asm_print_rt_len
+        jsr write_out
+        bcs pp_err
+
+pp_check_readln_rt:
+        lda has_readln & $ffff
+        beq pp_emit_data
+        lda #(asm_readln_rt & $ffff)
+        ldx #asm_readln_rt_len
         jsr write_out
         bcs pp_err
 
@@ -144,11 +156,22 @@ pp_emit_data:
         jsr emit_var_decls
         bcs pp_err
 
-        lda #(asm_data_tail & $ffff)
-        ldx #asm_data_tail_len
+        lda has_writeln & $ffff
+        beq pp_data_rl_chk
+        lda #(asm_data_wr & $ffff)
+        ldx #asm_data_wr_len
         jsr write_out
         bcs pp_err
 
+pp_data_rl_chk:
+        lda has_readln & $ffff
+        beq pp_done
+        lda #(asm_data_rl & $ffff)
+        ldx #asm_data_rl_len
+        jsr write_out
+        bcs pp_err
+
+pp_done:
         clc
         rts
 
@@ -158,8 +181,6 @@ pp_err:
 
 ; -------------------------------------------------------------------
 ; parse_compound_block: 'begin' [ <stmt> ( ';' <stmt> )* [ ';' ] ] 'end'
-; Enforces ';' between consecutive statements while allowing empty/trailing ';'.
-; Preserves outer block's need_sep state across nested blocks via stack.
 ; -------------------------------------------------------------------
 parse_compound_block:
         lda cur_tok_type & $ffff
@@ -186,7 +207,7 @@ pcb_loop:
 
 pcb_expect_stmt:
         lda need_sep & $ffff
-        bne pcb_err_pop         ; Missing ';' between statements
+        bne pcb_err_pop
 
         jsr parse_statement
         bcs pcb_err_pop
@@ -217,6 +238,8 @@ parse_statement:
         beq ps_if
         cmp #TOK_KW_WHILE
         beq ps_while
+        cmp #TOK_KW_READLN
+        beq ps_readln
         cmp #TOK_KW_WRITELN
         beq ps_writeln
         cmp #TOK_IDENT
@@ -230,6 +253,8 @@ ps_if:
         jmp parse_if_stmt
 ps_while:
         jmp parse_while_stmt
+ps_readln:
+        jmp parse_readln_stmt
 ps_writeln:
         jmp parse_writeln_stmt
 ps_assign:
@@ -283,16 +308,17 @@ pv_err:
         rts
 
 ; -------------------------------------------------------------------
-; parse_if_stmt: if <expr> ( '=' | '<' | '>' ) <expr> then <stmt>
-; Uses short branch over 'jmp _if_end_<id>' to local '_if_ok_<id>'
-; so distant bodies never exceed 8-bit relative branch range.
+; parse_if_stmt:
+;   if <expr> <relop> <expr> then <stmt> [ else <stmt> ]
+; Uses short branches over 16-bit JMPs to distant labels so large
+; then/else bodies never exceed 8-bit relative branch displacement.
 ; -------------------------------------------------------------------
 parse_if_stmt:
         jsr lexer_next_token
 
         inc lbl_seq & $ffff
         lda lbl_seq & $ffff
-        pha
+        pha                     ; push label ID for this if/else
 
         jsr parse_expr
         bcs pif_err_pop
@@ -325,7 +351,7 @@ pif_got_op:
         pla
         sta cur_lbl_id & $ffff
         pha
-        jsr emit_if_cond_and_jmp
+        jsr emit_if_cond_and_jmp_false
         bcs pif_err_pop
 
         lda cur_tok_type & $ffff
@@ -336,6 +362,29 @@ pif_got_op:
         jsr parse_statement
         bcs pif_err_pop
 
+        ; Jump past else branch to _if_end_<id>
+        pla
+        sta cur_lbl_id & $ffff
+        pha
+        jsr emit_jmp_if_end
+        bcs pif_err_pop
+
+        ; Emit _if_else_<id>:
+        pla
+        sta cur_lbl_id & $ffff
+        pha
+        jsr emit_if_else_label
+        bcs pif_err_pop
+
+        ; Optional 'else <stmt>'
+        lda cur_tok_type & $ffff
+        cmp #TOK_KW_ELSE
+        bne pif_no_else
+        jsr lexer_next_token
+        jsr parse_statement
+        bcs pif_err_pop
+
+pif_no_else:
         pla
         jsr emit_if_end_label
         rts
@@ -416,132 +465,140 @@ pwh_err:
         sec
         rts
 
-; After "lda _tmp_lhs & $ffff : cmp _tmp_rhs & $ffff":
-;   lhs == rhs  -> Z=1 (beq)
-;   lhs <  rhs  -> C=0 (bcc for unsigned 16-bit)
-;   lhs >  rhs  -> C=1 and Z=0 (bcs then bne)
-emit_if_cond_and_jmp:
+; False target for 'if' is _if_else_<id> (which immediately precedes
+; _if_end_<id> if there is no 'else' clause).
+emit_if_cond_and_jmp_false:
         lda relop_tok & $ffff
         cmp #TOK_EQ
-        beq eic_eq
+        beq eicf_eq
         cmp #TOK_LT
-        beq eic_lt
+        beq eicf_lt
         cmp #TOK_GT
-        beq eic_gt
+        beq eicf_gt
         sec
         rts
 
-eic_eq:
-        ; If equal (beq), branch over jmp to _if_ok_<id>
+eicf_eq:
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs eic_err
+        bcs eicf_err
 
-        jsr emit_jmp_if_end
-        bcs eic_err
+        jsr emit_jmp_if_else
+        bcs eicf_err
 
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
         clc
         rts
 
-eic_lt:
-        ; If less (bcc), branch over jmp to _if_ok_<id>
+eicf_lt:
         lda #(asm_bcc_ok_pre & $ffff)
         ldx #asm_bcc_ok_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs eic_err
+        bcs eicf_err
 
-        jsr emit_jmp_if_end
-        bcs eic_err
+        jsr emit_jmp_if_else
+        bcs eicf_err
 
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
         clc
         rts
 
-eic_gt:
-        ; If lhs <= rhs (bcc -> skip, beq -> skip), jmp _if_end_<id>; else _if_ok_<id>
+eicf_gt:
         lda #(asm_bcc_skip_pre & $ffff)
         ldx #asm_bcc_skip_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda #(asm_if_skip_lbl_pre & $ffff)
         ldx #asm_if_skip_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs eic_err
+        bcs eicf_err
 
         lda #(asm_beq_skip_pre & $ffff)
         ldx #asm_beq_skip_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda #(asm_if_skip_lbl_pre & $ffff)
         ldx #asm_if_skip_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs eic_err
+        bcs eicf_err
 
         lda #(asm_bra_ok_pre & $ffff)
         ldx #asm_bra_ok_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_crlf
-        bcs eic_err
+        bcs eicf_err
 
         lda #(asm_if_skip_lbl_pre & $ffff)
         ldx #asm_if_skip_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
-        bcs eic_err
+        bcs eicf_err
 
-        jsr emit_jmp_if_end
-        bcs eic_err
+        jsr emit_jmp_if_else
+        bcs eicf_err
 
         lda #(asm_if_ok_lbl_pre & $ffff)
         ldx #asm_if_ok_lbl_pre_len
         jsr write_out
-        bcs eic_err
+        bcs eicf_err
         lda cur_lbl_id & $ffff
         jsr write_u16_dec_colon_crlf
         clc
         rts
 
-eic_err:
+eicf_err:
+        sec
+        rts
+
+emit_jmp_if_else:
+        lda #(asm_jmp_if_else_pre & $ffff)
+        ldx #asm_jmp_if_else_pre_len
+        jsr write_out
+        bcs ejiel_err
+        lda cur_lbl_id & $ffff
+        jsr write_u16_dec_crlf
+        clc
+        rts
+ejiel_err:
         sec
         rts
 
@@ -555,6 +612,19 @@ emit_jmp_if_end:
         clc
         rts
 ejie_err:
+        sec
+        rts
+
+emit_if_else_label:
+        lda #(asm_if_else_lbl_pre & $ffff)
+        ldx #asm_if_else_lbl_pre_len
+        jsr write_out
+        bcs eifels_err
+        lda cur_lbl_id & $ffff
+        jsr write_u16_dec_colon_crlf
+        clc
+        rts
+eifels_err:
         sec
         rts
 
@@ -746,6 +816,47 @@ ewel_err:
         sec
         rts
 
+; -------------------------------------------------------------------
+; parse_readln_stmt: readln ( <var_ident> )
+; -------------------------------------------------------------------
+parse_readln_stmt:
+        jsr lexer_next_token
+        lda cur_tok_type & $ffff
+        cmp #TOK_LPAREN
+        bne prl_err
+        jsr lexer_next_token
+
+        lda cur_tok_type & $ffff
+        cmp #TOK_IDENT
+        bne prl_err
+        jsr find_var
+        bcs prl_err
+        sta cur_var_idx & $ffff
+        jsr lexer_next_token
+
+        lda cur_tok_type & $ffff
+        cmp #TOK_RPAREN
+        bne prl_err
+        jsr lexer_next_token
+
+        lda #1
+        sta has_readln & $ffff
+
+        lda #(asm_readln_call & $ffff)
+        ldx #asm_readln_call_len
+        jsr write_out
+        bcs prl_err
+
+        jsr emit_sta_var
+        rts
+
+prl_err:
+        sec
+        rts
+
+; -------------------------------------------------------------------
+; parse_writeln_stmt: writeln ( <expr> )
+; -------------------------------------------------------------------
 parse_writeln_stmt:
         jsr lexer_next_token
         lda cur_tok_type & $ffff
@@ -772,6 +883,9 @@ pws_err:
         sec
         rts
 
+; -------------------------------------------------------------------
+; parse_assign_stmt: <target_id> := <expr>
+; -------------------------------------------------------------------
 parse_assign_stmt:
         jsr find_var
         bcs pas_err
@@ -793,6 +907,9 @@ pas_err:
         sec
         rts
 
+; -------------------------------------------------------------------
+; parse_expr: <term> ( ( '+' | '-' ) <term> )*
+; -------------------------------------------------------------------
 parse_expr:
         jsr parse_term
         bcs pe_err
@@ -838,6 +955,9 @@ pe_err:
         sec
         rts
 
+; -------------------------------------------------------------------
+; parse_term: <int_literal> | <var_ident> | '(' <expr> ')'
+; -------------------------------------------------------------------
 parse_term:
         lda cur_tok_type & $ffff
         cmp #TOK_INT
@@ -1534,8 +1654,10 @@ kw_integer:  .byte "integer", 0
 kw_begin:    .byte "begin", 0
 kw_end:      .byte "end", 0
 kw_writeln:  .byte "writeln", 0
+kw_readln:   .byte "readln", 0
 kw_if:       .byte "if", 0
 kw_then:     .byte "then", 0
+kw_else:     .byte "else", 0
 kw_while:    .byte "while", 0
 kw_do:       .byte "do", 0
 
@@ -1546,8 +1668,10 @@ kw_table:
         .word kw_begin,   TOK_KW_BEGIN
         .word kw_end,     TOK_KW_END
         .word kw_writeln, TOK_KW_WRITELN
+        .word kw_readln,  TOK_KW_READLN
         .word kw_if,      TOK_KW_IF
         .word kw_then,    TOK_KW_THEN
+        .word kw_else,    TOK_KW_ELSE
         .word kw_while,   TOK_KW_WHILE
         .word kw_do,      TOK_KW_DO
         .word 0, 0
@@ -1557,6 +1681,7 @@ hdr_prolog:
         .byte "        .p816", 13, 10
         .byte "        .smart  on", 13, 10, 13, 10
         .byte "PROC_EXIT = 4", 13, 10
+        .byte "IO_READ   = 64", 13, 10
         .byte "IO_WRITE  = 66", 13, 10, 13, 10
         .byte "        .segment ", 34, "CODE", 34, 13, 10
         .byte "start:", 13, 10
@@ -1598,38 +1723,46 @@ asm_cmp_setup:
         .byte "        cmp _tmp_rhs & $ffff", 13, 10
 asm_cmp_setup_len = * - asm_cmp_setup
 
-asm_beq_ok_pre:     .byte "        beq "
+asm_beq_ok_pre:      .byte "        beq "
 asm_beq_ok_pre_len = * - asm_beq_ok_pre
-asm_bcc_ok_pre:     .byte "        bcc "
+asm_bcc_ok_pre:      .byte "        bcc "
 asm_bcc_ok_pre_len = * - asm_bcc_ok_pre
-asm_bcc_skip_pre:   .byte "        bcc "
+asm_bcc_skip_pre:    .byte "        bcc "
 asm_bcc_skip_pre_len = * - asm_bcc_skip_pre
-asm_beq_skip_pre:   .byte "        beq "
+asm_beq_skip_pre:    .byte "        beq "
 asm_beq_skip_pre_len = * - asm_beq_skip_pre
-asm_bra_ok_pre:     .byte "        bra "
+asm_bra_ok_pre:      .byte "        bra "
 asm_bra_ok_pre_len = * - asm_bra_ok_pre
 
-asm_if_ok_lbl_pre:  .byte "_if_ok_"
+asm_if_ok_lbl_pre:   .byte "_if_ok_"
 asm_if_ok_lbl_pre_len = * - asm_if_ok_lbl_pre
-asm_if_skip_lbl_pre:.byte "_if_skip_"
+asm_if_skip_lbl_pre: .byte "_if_skip_"
 asm_if_skip_lbl_pre_len = * - asm_if_skip_lbl_pre
-asm_jmp_if_end_pre: .byte "        jmp _if_end_"
+asm_jmp_if_else_pre: .byte "        jmp _if_else_"
+asm_jmp_if_else_pre_len = * - asm_jmp_if_else_pre
+asm_jmp_if_end_pre:  .byte "        jmp _if_end_"
 asm_jmp_if_end_pre_len = * - asm_jmp_if_end_pre
-asm_if_lbl_pre:     .byte "_if_end_"
+asm_if_else_lbl_pre: .byte "_if_else_"
+asm_if_else_lbl_pre_len = * - asm_if_else_lbl_pre
+asm_if_lbl_pre:      .byte "_if_end_"
 asm_if_lbl_pre_len = * - asm_if_lbl_pre
 
-asm_wh_top_pre:     .byte "_wh_top_"
+asm_wh_top_pre:      .byte "_wh_top_"
 asm_wh_top_pre_len = * - asm_wh_top_pre
-asm_wh_ok_lbl_pre:  .byte "_wh_ok_"
+asm_wh_ok_lbl_pre:   .byte "_wh_ok_"
 asm_wh_ok_lbl_pre_len = * - asm_wh_ok_lbl_pre
-asm_wh_skip_lbl_pre:.byte "_wh_skip_"
+asm_wh_skip_lbl_pre: .byte "_wh_skip_"
 asm_wh_skip_lbl_pre_len = * - asm_wh_skip_lbl_pre
-asm_jmp_wh_end_pre: .byte "        jmp _wh_end_"
+asm_jmp_wh_end_pre:  .byte "        jmp _wh_end_"
 asm_jmp_wh_end_pre_len = * - asm_jmp_wh_end_pre
-asm_wh_jmp_top_pre: .byte "        jmp _wh_top_"
+asm_wh_jmp_top_pre:  .byte "        jmp _wh_top_"
 asm_wh_jmp_top_pre_len = * - asm_wh_jmp_top_pre
-asm_wh_end_pre:     .byte "_wh_end_"
+asm_wh_end_pre:      .byte "_wh_end_"
 asm_wh_end_pre_len = * - asm_wh_end_pre
+
+asm_readln_call:
+        .byte "        jsr _read_u16_line", 13, 10
+asm_readln_call_len = * - asm_readln_call
 
 asm_print_call:
         .byte "        jsr _print_u16_crlf", 13, 10
@@ -1639,6 +1772,65 @@ asm_epilog:
         .byte "        lda #$0000", 13, 10
         .byte "        cop #PROC_EXIT", 13, 10
 asm_epilog_len = * - asm_epilog
+
+asm_readln_rt:
+        .byte 13, 10, "_read_u16_line:", 13, 10
+        .byte "        stz _in_val & $ffff", 13, 10
+        .byte "        lda #0", 13, 10
+        .byte "        ldx #(_in_buf & $ffff)", 13, 10
+        .byte "        ldy #16", 13, 10
+        .byte "        cop #IO_READ", 13, 10
+        .byte "        tay", 13, 10
+        .byte "        ldx #0", 13, 10
+        .byte "_rl_skip_ws:", 13, 10
+        .byte "        cpx #0", 13, 10
+        .byte "        beq _rl_check_eof", 13, 10
+        .byte "_rl_ws_loop:", 13, 10
+        .byte "        cpy #0", 13, 10
+        .byte "        beq _rl_done", 13, 10
+        .byte "        sep #$20", 13, 10
+        .byte "        lda _in_buf & $ffff,x", 13, 10
+        .byte "        rep #$30", 13, 10
+        .byte "        and #$00FF", 13, 10
+        .byte "        cmp #$0030", 13, 10
+        .byte "        bcs _rl_dig_loop", 13, 10
+        .byte "        inx", 13, 10
+        .byte "        dey", 13, 10
+        .byte "        bra _rl_ws_loop", 13, 10
+        .byte "_rl_dig_loop:", 13, 10
+        .byte "        cpy #0", 13, 10
+        .byte "        beq _rl_done", 13, 10
+        .byte "        sep #$20", 13, 10
+        .byte "        lda _in_buf & $ffff,x", 13, 10
+        .byte "        rep #$30", 13, 10
+        .byte "        and #$00FF", 13, 10
+        .byte "        cmp #$0030", 13, 10
+        .byte "        bcc _rl_done", 13, 10
+        .byte "        cmp #$003A", 13, 10
+        .byte "        bcs _rl_done", 13, 10
+        .byte "        sec", 13, 10
+        .byte "        sbc #$0030", 13, 10
+        .byte "        pha", 13, 10
+        .byte "        lda _in_val & $ffff", 13, 10
+        .byte "        asl a", 13, 10
+        .byte "        sta _tmp_rhs & $ffff", 13, 10
+        .byte "        asl a", 13, 10
+        .byte "        asl a", 13, 10
+        .byte "        clc", 13, 10
+        .byte "        adc _tmp_rhs & $ffff", 13, 10
+        .byte "        sta _in_val & $ffff", 13, 10
+        .byte "        pla", 13, 10
+        .byte "        clc", 13, 10
+        .byte "        adc _in_val & $ffff", 13, 10
+        .byte "        sta _in_val & $ffff", 13, 10
+        .byte "        inx", 13, 10
+        .byte "        dey", 13, 10
+        .byte "        bra _rl_dig_loop", 13, 10
+        .byte "_rl_check_eof:", 13, 10
+        .byte "_rl_done:", 13, 10
+        .byte "        lda _in_val & $ffff", 13, 10
+        .byte "        rts", 13, 10
+asm_readln_rt_len = * - asm_readln_rt
 
 asm_print_rt:
         .byte 13, 10, "_print_u16_crlf:", 13, 10
@@ -1736,16 +1928,23 @@ asm_data_hdr:
         .byte 13, 10, "        .segment ", 34, "DATA", 34, 13, 10
         .byte "_dpbase:  .word 0", 13, 10
         .byte "_tmp_rhs: .word 0", 13, 10
-        .byte "_rem_val: .word 0", 13, 10
-        .byte "_dig_cnt: .word 0", 13, 10
 asm_data_hdr_len = * - asm_data_hdr
 
 asm_v_prefix:       .byte "v_"
 asm_v_prefix_len = * - asm_v_prefix
 asm_v_suffix:       .byte ":    .word 0", 13, 10
 asm_v_suffix_len = * - asm_v_suffix
-asm_data_tail:      .byte "_num_buf: .res 8", 13, 10
-asm_data_tail_len = * - asm_data_tail
+
+asm_data_wr:
+        .byte "_rem_val: .word 0", 13, 10
+        .byte "_dig_cnt: .word 0", 13, 10
+        .byte "_num_buf: .res 8", 13, 10
+asm_data_wr_len = * - asm_data_wr
+
+asm_data_rl:
+        .byte "_in_val:  .word 0", 13, 10
+        .byte "_in_buf:  .res 16", 13, 10
+asm_data_rl_len = * - asm_data_rl
 
 err_io:             .byte "pas618: i/o error", 13, 10
 err_io_len = * - err_io
@@ -1760,6 +1959,7 @@ var_cnt:      .word 0
 var_idx:      .word 0
 cur_var_idx:  .word 0
 has_writeln:  .word 0
+has_readln:   .word 0
 need_sep:     .word 0
 lbl_seq:      .word 0
 cur_lbl_id:   .word 0
