@@ -156,13 +156,23 @@ emit1:  pha
         rts
 
 ; ---- exec_line: linebuf -> DP line, split on '|', run stage(s) ----
+; Leading spaces are skipped so an indented `for (...)` still parses
+; (ledger D55): Y reads linebuf (abs,Y), X writes LINE_DP (dp,X).
 exec_line:
         sep #$20
-        ldx #0
-ex_c:   lda linebuf & $ffff,x
+        ldy #0
+ex_skip: lda linebuf & $ffff,y
+        beq ex_cd
+        cmp #' '
+        bne ex_c0
+        iny
+        bra ex_skip
+ex_c0:  ldx #0
+ex_c:   lda linebuf & $ffff,y
         beq ex_cd
         sta LINE_DP,x           ; dp,X
         inx
+        iny
         cpx #63
         bne ex_c
 ex_cd:  lda #0

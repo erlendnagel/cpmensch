@@ -961,3 +961,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   read while blk+1 < nblk).
 - Shell: xl_dollar restored X from exsav (xl_nend's tax clobbered the line
   cursor after '$'), fixing for-loop $var expansion.
+
+## D55 — Step 9 finish: t02sys golden was truncated at fsck; indented `for` broken; `type /p` corrupted the word (2026-12-05)
+
+- t02sys.js ran a 3e7-step budget, but fsck's full-card walk (8192 blocks)
+  needs more, so the committed golden ended at the `fsck` prompt: fsck's
+  own output and the date/type/type /bin/ls commands never executed in the
+  test. Budget raised to 3e8 (10 s wall in node), `type /bin/ls` added to
+  tests/input/t02sys.txt, golden regenerated to the full 957-byte session.
+  Byte-exact and deterministic (date seconds derive from the deterministic
+  tick count).
+- Shell for-construct fix: exec_line copied linebuf to LINE_DP verbatim, so
+  chk_for (which reads LINE_DP[0..3]) missed an indented `for` and the line
+  fell through to run_word ("sh: not found"). exec_line now skips leading
+  spaces while copying (Y reads linebuf abs,Y, X writes LINE_DP dp,X).
+  Covered by new tests/t02for.js (plain for, indented for, pipeline body),
+  golden tests/golden/t02for.console.txt, registered in rebuild.sh.
+- type applet: the word-copy loop stored A after `lda #1 / sta has_slash`,
+  so a '/' in the word was written as $01 into wbuf and pbuf — `type
+  /bin/ls` printed "\x01bin\x01ls: not found". A restored to '/' before the
+  store; now prints `/bin/ls: /bin/ls.x65 (image)`.

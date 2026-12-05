@@ -37,6 +37,9 @@ for f in \
   tests/t02utils.js \
   tests/t02cp.js \
   tests/t02sys.js \
+  tests/t02for.js \
+  tests/input/t02for.txt \
+  tests/golden/t02for.console.txt \
   tests/input/t00boot.txt \
   tests/input/t02shell.txt \
   tests/input/t02pipe.txt \
