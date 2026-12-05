@@ -160,7 +160,9 @@ JTVEC      = $07F0               ; bank-0 scratch: COP dispatch vector (jmp (abs
 K_TMP2     = $17
 K_TMP3     = $19
 K_TMP4     = $1B
-K_TMP5     = $1D
+K_TMP5     = $F0                 ; 16-bit cell ($F0-$F1 free); was $1D whose high byte $1E
+                                ; is K_CDBR, so 16-bit reads picked up the caller DBR bank
+                                ; and child PCB fields were written to wrong offsets (D70)
 K_CDBR     = $1E                 ; caller DBR saved by k_cop (handlers run with DBR=0)
 K_ATMP     = $1F                 ; arg A saved by k_cop (dp, D = caller DP)
 K_BM_SLOT  = $21                ; u32
@@ -1669,9 +1671,7 @@ brfix0_3:
         lda K_SLOT
         sta K_TMP4              ; child slot
         jsr slot_off
-        sep #$30
-        stx K_TMP5              ; 8-bit X: 16-bit store would spill into K_CDBR (ledger D19)
-        rep #$30
+        stx K_TMP5              ; 16-bit cell $F0 (ledger D70)
         ; ppid / pid
         lda K_L0
         and #RFNOWAIT
@@ -2196,9 +2196,7 @@ li_tlv_done:
         tya
         clc
         adc #1
-        sep #$30
-        sta K_TMP5              ; 8-bit A: 16-bit store would spill into K_CDBR (ledger D19)
-        rep #$30
+        sta K_TMP5              ; 16-bit cell $F0 (ledger D70)
         ; allocate slot / dp / region
         jsr slot_alloc
         bcc brfix0_16
@@ -2284,9 +2282,7 @@ li_pcbfill:
         lda K_P8
         sta K_L5                ; bank
         jsr slot_off
-        sep #$30
-        stx K_TMP5              ; 8-bit X: 16-bit store would spill into K_CDBR (ledger D19)
-        rep #$30
+        stx K_TMP5              ; 16-bit cell $F0 (ledger D70)
         lda K_NEXT_PID
         sta a:PCB_POOL+P_PID,x
         sta K_P8                ; pid out
@@ -2297,8 +2293,8 @@ li_ni:  ldx K_CUR
         lda a:PCB_POOL+P_PID,x
         pha                     ; parent pid
         jsr slot_off            ; X = child slot offset (K_SLOT still intact);
-        txa                     ; a 16-bit ldy K_TMP5 would read K_CDBR ($1E) as
-        tay                     ; the high byte and write the wrong PCB (ledger D29)
+        txa                     ; (K_TMP5 is a clean 16-bit cell since ledger D70; kept)
+        tay                     ; txa kept from the D29 workaround
         pla
         sta a:PCB_POOL+P_PPID,y
         ldx K_CUR

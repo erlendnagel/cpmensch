@@ -1202,3 +1202,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   hello, strings and wc shipped without their /doc/*.MD in the image.
 - Fix: build.sh now globs doc/*.MD into the mksd args. fsck: clean, 456 data
   blocks referenced (was 449). rebuild.sh 17/17 green.
+
+## D70 — K_TMP5 shared its high byte with K_CDBR (rfork/run-queue corruption) (2026-12-05)
+
+- Symptom: repeated PROC_RFORK (rfnw stress applet) wedged the machine after a
+  few iterations; PC histogram showed a spin at `halt` (BRK), K_CUR left at a
+  misaligned offset (0x1c0), and a live slot's P_NEXT corrupted.
+- Root cause: K_TMP5 was KDP $1D with high byte $1E = K_CDBR (caller DBR,
+  written by k_cop on every COP). The D19 workaround stored the child slot
+  offset into K_TMP5 with an 8-bit store, so every 16-bit `ldy K_TMP5` read
+  (caller_DBR << 8) | offset_lo — child PCB fields (P_SP/P_STATE/P_NEXT/...)
+  were written at PCB_POOL+$100+off, corrupting other slots' run-queue links.
+  (Slots > 5 also lose the offset's own high bit at 8-bit store time.)
+- Fix: K_TMP5 moved to $F0 (verified free), a real 16-bit cell; the three
+  8-bit-store sites (k_rfork, load_image x2) now store 16-bit. K_CDBR stays
+  at $1E. Run-queue corruption is gone (watcher shows no misaligned live
+  P_NEXT/head/K_CUR). rebuild.sh 17/17 green.
+- Still open: the RFNOWAIT stress still halts — the child (slot with ppid=0)
+  runs with P_PBR/P_DBR = 0 and spins in bank-0 kernel data until BRK. Likely
+  ke_nowait/child_free freeing the slot (and exit_sweep the DP bit) while the
+  exiting task is still running on them. Next investigation step.
