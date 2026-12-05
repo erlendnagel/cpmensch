@@ -1268,3 +1268,17 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Issue 7 confirmed+fixed: k_sbrk never rejected growth past block 1007 (MEMBIT
   area / flash boundary). Now rejects rbase+rlen+need > 1008 with ENOMEM.
 - rebuild.sh 17/17 green. RFNOWAIT stress still halts (save_ctx lds offsets, see D72).
+
+## D74 — save_ctx stack offsets reconciled (2026-12-05)
+
+- Both save_ctx callers (k_irq, k_block/k_block_at) have the same frame at
+  save_ctx entry: ret 1-2, DBR 3, X 4-5, Y 6-7, A 8-9, P 10, PC 11-12, PBR 13
+  (k_block's pla drops the KJTAB ret before phb, so no extra word). The old
+  `lds 0` read below-stack garbage into P_DBR; fixed to `lds 3`. PBR's `lds 13`
+  was already correct for both. rebuild.sh 17/17 green.
+- RFNOWAIT stress STILL halts. New evidence (stack dump at the fault): the
+  child's P_SP is $46F1, inside slot 3's stack slice ($4600-$4800) instead of
+  its own ($4800-$4A00) — rf_stk's count math gives child_sp = child_top-count
+  with count = parent_top-S, and when the parent frame is deeper than $200 the
+  child slice underflows into the parent's. Next: verify STK_POOL slice size vs
+  actual frame depth in rf_stk.

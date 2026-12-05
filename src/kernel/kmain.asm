@@ -502,8 +502,8 @@ save_ctx:                       ; A/X/Y/DBR pushed on the task stack, D = task D
         lda a:KDP+K_SAVEDP
         sta a:PCB_POOL+P_DP,x
         sep #$20
-        lds 0                 ; DBR (save_ctx frame: DBR 0, ret 1-2, X 4-5, Y 6-7, A 8-9, PBR 13)
-        sta a:PCB_POOL+P_DBR,x
+        lds 3                 ; DBR (both callers: ret 1-2, DBR 3, X 4-5, Y 6-7, A 8-9,
+        sta a:PCB_POOL+P_DBR,x ; P 10, PC 11-12, PBR 13 -- lds 0 read below-stack garbage, D74)
         lds 13                ; PBR
         sta a:PCB_POOL+P_PBR,x
         rep #$30
