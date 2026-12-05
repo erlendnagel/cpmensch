@@ -1051,3 +1051,16 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   `t zz` -> /bin/t.rc -> "T.RC zz", nope -> sh: not found. All t02* goldens
   regenerated for the 5-line rc.cmd; t01maxmask back to 612 cycles.
   rebuild.sh 16/16 green.
+
+## D59 — mem "0 of 1024 KB free" root cause: k_meminfo Y clobbered by bm_test (2026-12-05)
+
+- Symptom: `mem` reported 0 of 1024 KB free with only 4 tasks live (MEMBIT
+  itself was correct: 64 of 1008 bits set). Root cause: k_meminfo's free-block
+  count loop calls bm_test, which leaves Y = bit index (0-7); the store
+  `sta (K_TMP),y` for the +4 field then used a garbage Y, so the free-count
+  landed on a random field and +4 read 0 (and +6/+8 shifted). Fix: `ldy #4`
+  at km_fd before storing. t01soak + t02sys goldens regenerated (they embed the
+  mem line); rebuild.sh 16/16 green.
+- Note: `cd /etc` does not freeze the emulator (batch and pty --forever both
+  verified on main and this branch); after the prompt the --forever session
+  simply idles waiting for input.

@@ -15,9 +15,9 @@ RC LINE 5
 ps: 4 tasks live, 28 slots free
 ps: pid 5 ppid 4
 /> mem
-mem: 0 of 1024 KB free
+mem: 872 of 1024 KB free
 mem: slots 4 used, 28
-mem: region base 8704 len 32768 KB
+mem: region base 128 len 64 KB
 /> fsck
 fsck: clean (8192 blocks)
 /> date

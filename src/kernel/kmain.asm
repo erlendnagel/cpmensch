@@ -2785,7 +2785,8 @@ km_f:   lda K_P1
         inc K_P0
 km_fn:  inc K_P1
         bra km_f
-km_fd:  lda K_P0
+km_fd:  ldy #4                  ; bm_test clobbered Y in the count loop
+        lda K_P0
         sta (K_TMP),y
         iny
         iny
