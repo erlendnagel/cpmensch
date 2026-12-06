@@ -12,3 +12,19 @@ SUB:
         RTS
         .BYTE $01,$02,$03
         .WORD $BEEF
+        JSL $1234
+        JMP ($1000)
+        JMP ($1000,X)
+        BRL FAR2
+        PER FAR2
+        PEA $1234
+        PEI ($10)
+        LDA $10,S
+        STA ($20,S),Y
+        ORA ($30,S),Y
+        RTL
+        TXY
+        TYX
+        WAI
+        STP
+FAR2:   NOP

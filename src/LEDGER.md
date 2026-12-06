@@ -1464,3 +1464,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   corrupts the outer script's buffer/cursor. Verified on-target:
   `echo t > /bin/u.rc` then `u` prints T.RC (u.rc -> t.rc nesting).
 - rebuild.sh 20/20 green.
+
+## D83 — asm816: 65816 far/stack/block-move and stack-relative coverage (2026-12-06)
+- New mnemonics (table-driven, one mnem_tab entry each): JSL $22, JMPL $5C
+  (24-bit abs, bank byte 0 — single-bank images), JML $DC (long indirect),
+  JMPI $6C / JMPX $7C, and JMP now parses (abs) / (abs,X) indirect forms;
+  BRL $82 and PER $62 as rel16 with a [-32768..32767] range check;
+  PEA $F4 (imm16), PEI $D4 (dp), MVN $54 / MVP $44 (two bank bytes, written
+  src,dst, emitted dst,src to match ca65); implied RTL TXY TYX WAI STP WDM.
+- dp,S now set (sr_op) for the whole ALU group (ORA AND EOR ADC STA LDA CMP
+  SBC), and a new (dp,S),Y parse branch (emx_dpsy) emits sr_op+$10.
+- Pitfalls: new handler block placed at the end of CODE (inserting mid-file
+  broke existing rel8 branches); conditional error exits in the block use
+  invert+jmp (rel8 can't reach ds_fail); `lda op_val+1` is a 16-bit load —
+  the rel16 range check must mask with `and #$FF00` on op_val itself;
+  (abs,X) has the comma INSIDE the parens.
+- t05asm sample extended with all dual-assemblable new forms; on-target
+  output byte-identical to host ca65/ld65 (95/95 B, crc in golden).
+  MVN/MVP/JML/JMPL/JML are not in the byte-compare sample because ca65's
+  syntax for them differs ($xx0000 bank operands / jml=$5C naming).
+- rebuild.sh 20/20 green.
