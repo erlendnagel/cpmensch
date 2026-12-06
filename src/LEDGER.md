@@ -1741,3 +1741,29 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   helper. pas816 (which emits `lda (dp)`-style accesses) previously crashed
   on-target with "unimplemented opcode $92"; with these cases it runs and
   emits its prologue. Existing tests unaffected (rebuild.sh green).
+
+## D96 — ps: per-task names via new PROC_STAT cop (sig 48) (2026-12-06)
+
+- PCB has no name field and PCB_POOL has no slack (32x48 B ends exactly at
+  OFT_POOL), so the 8-char name lives in the per-task kernel scratch page at
+  KSCRATCH_POOL+slot*$80+$60 (k_scratch_save/restore only copy $00-$5A and the
+  syscall frame uses $57/$59/$5B, so $60+ is free).
+- k_new stages the name into the PARENT's page +$70 (K_P0 dies inside
+  load_image); load_image's li_pcbfill copies it to the child's page +$60
+  (zeroed when K_CUR=$FFFF). boot_spawn stages "sh" in slot 0's +$70 so the
+  shell is named too. sched_init zeroes +$60..$6F of all 32 pages so reused
+  slots never show a stale name.
+- New cop sig 48 k_procstat (KJTAB 48 was kop_enosys): A = slot, X = bank-0
+  buffer; writes +0 state u16, +2 pid, +4 ppid, +6..+13 name; A out = state.
+- ps.asm: after the existing MEM_INFO/GETPID lines, loops slots 0..31 with
+  PROC_STAT and prints "  pid N ppid N st XXX name" (state name from a
+  NEW/RDY/RUN/WAI/DEA table, "-" when the name is empty). t02sys golden
+  regenerated (only the 5 new ps lines differ). rebuild.sh all green.
+- Gotchas hit: `.smart on` downgrades `a:$0000,x` to DBR-relative abs,X, so
+  applets must read DP-page cells via dp,X (the name scan now does); and
+  sep #$20 + txa/adc/tax loop counters corrupt X on this CPU (emulator TXA in
+  8-bit A keeps the stale high byte) — the sched_init zero loop is all-16-bit.
+- The $DF00-$DF1F I/O-window pad (.res before the MEM canvas) moved from
+  before fs_split_path to before the MEM section and is now sized $C6E so it
+  covers image offsets $1F00-$1F1F again (code grew); build.sh window check
+  green.

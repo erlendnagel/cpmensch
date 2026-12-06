@@ -11,8 +11,10 @@ PROC_EXIT  = 4
 PROC_GETPID = 12
 IO_WRITE   = 66
 MEM_INFO   = 44
+PROC_STAT  = 48
 
 MIBUF      = $60                 ; DP user area A, bank-0 landing for MEM_INFO
+STATBUF    = $70                 ; DP user area A, 16 B record from PROC_STAT
 
         .segment "CODE"
 start:
@@ -39,7 +41,9 @@ start:
         adc #MIBUF
         tax
         cop #MEM_INFO
-        bcs ps_err
+        bcc ps_mi_ok
+        jmp ps_err
+ps_mi_ok:
         cop #PROC_GETPID         ; A = pid, Y = ppid -- save before any other COP
         sta mypid & $ffff
         tya
@@ -84,8 +88,94 @@ start:
         lda #(crlf & $ffff)
         ldx #crlf_len
         jsr wstr
+        ; per-slot lines: "  pid <pid> ppid <ppid> st <ST> <name>" CRLF
         lda #0
-        bra ps_ex
+        sta slot & $ffff
+ps_l:   lda slot & $ffff
+        cmp #32
+        bcc ps_l2
+        jmp ps_done
+ps_l2:
+        lda dpbase & $ffff
+        clc
+        adc #STATBUF
+        tax
+        lda slot & $ffff
+        cop #PROC_STAT
+        bcc ps_have
+        jmp ps_next
+ps_have:
+        ldx #STATBUF
+        lda $00,x               ; state
+        and #$00FF
+        bne ps_live
+        jmp ps_next             ; S_NEW: free slot
+ps_live:
+        lda #1
+        sta wfd & $ffff
+        lda #(l3a & $ffff)
+        ldx #l3a_len
+        jsr wstr
+        ldx #STATBUF+2
+        lda $00,x               ; pid
+        jsr pr_u16
+        jsr wnum
+        lda #(l3b & $ffff)
+        ldx #l3b_len
+        jsr wstr
+        ldx #STATBUF+4
+        lda $00,x               ; ppid
+        jsr pr_u16
+        jsr wnum
+        lda #(l3c & $ffff)
+        ldx #l3c_len
+        jsr wstr
+        ldx #STATBUF
+        lda $00,x
+        and #$00FF
+        cmp #5
+        bcc ps_stok
+        lda #0
+ps_stok: asl a
+        tax
+        lda sttab & $ffff,x
+        ldx #3
+        jsr wstr
+        lda #(l3d & $ffff)
+        ldx #l3d_len
+        jsr wstr
+        ; name: copy from STATBUF+6 (dp,X) into decbuf up to NUL/8, print it
+        ldx #STATBUF+6
+        ldy #0
+ps_nc:  cpy #8
+        bcs ps_ncd
+        lda $00,x
+        sep #$20
+        sta decbuf & $ffff,y
+        rep #$30
+        and #$00FF
+        beq ps_ncd
+        inx
+        iny
+        bra ps_nc
+ps_ncd: cpy #0
+        bne ps_npr
+        lda #(dash & $ffff)
+        ldx #dash_len
+        jsr wstr
+        bra ps_ncr
+ps_npr: tya
+        tax
+        lda #(decbuf & $ffff)
+        jsr wstr
+ps_ncr:  lda #(crlf & $ffff)
+        ldx #crlf_len
+        jsr wstr
+ps_next: inc slot & $ffff
+        jmp ps_l
+ps_done:
+        lda #0
+        jmp ps_ex
 ps_err:
         lda #(em_mi & $ffff)
         ldx #em_mi_len
@@ -243,6 +333,14 @@ dig2:   .word 0
 declen: .word 0
 mypid:  .word 0
 myppid: .word 0
+slot:   .word 0
+
+sttab:  .word st_s0 & $ffff, st_s1 & $ffff, st_s2 & $ffff, st_s3 & $ffff, st_s4 & $ffff
+st_s0:  .byte "NEW"
+st_s1:  .byte "RDY"
+st_s2:  .byte "RUN"
+st_s3:  .byte "WAI"
+st_s4:  .byte "DEA"
 
 pfx:    .byte "ps: "
 pfx_len = * - pfx
@@ -262,3 +360,13 @@ rparen: .byte ")",13,10
 rparen_len = * - rparen
 em_mi:  .byte "mem_info failed"
 em_mi_len = * - em_mi
+l3a:    .byte "  pid "
+l3a_len = * - l3a
+l3b:    .byte " ppid "
+l3b_len = * - l3b
+l3c:    .byte " st "
+l3c_len = * - l3c
+l3d:    .byte " "
+l3d_len = * - l3d
+dash:   .byte "-"
+dash_len = * - dash

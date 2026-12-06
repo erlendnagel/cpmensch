@@ -361,6 +361,19 @@ si_mb:  sta a:0,x
         stz a:K_T100
         stz a:KDP+K_PIPE_FREE
         stz a:KDP+K_FS_MOUNTED
+        ; zero per-task name slots (scratch page +$60..$6F) so a reused slot
+        ; never shows a stale name (procstat sig 48); 16-bit stz clears 2 B
+        ldx #KSCRATCH_POOL
+si_nm:  stz a:$60,x
+        stz a:$62,x
+        stz a:$64,x
+        stz a:$66,x
+        txa
+        clc
+        adc #$80
+        tax
+        cpx #KSCRATCH_POOL+32*$80
+        bne si_nm
         rts
 
 ; frame_build: K_SLOT = slot, A = entry PC (16-bit), K_TMP3 = PBR/DBR bank byte.
@@ -930,7 +943,7 @@ KJTAB:  .word k_new, k_wait, k_exit, k_yield        ; 0,2,4,6
         .word k_rendz, k_note, kop_enosys, kop_enosys ; 20,22,24,26
         .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 28-38
         .word k_sbrk, k_shrink, k_meminfo, kop_enosys ; 40,42,44,46
-        .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 48-58
+        .word k_procstat, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 48-58
         .word k_open, k_close, k_read, k_write, k_seek, k_ctl, k_dup, k_pipe ; 60-74
         .word k_chdir, k_getwd, kop_enosys, kop_enosys ; 76-82
         .word kop_enosys, kop_enosys                 ; 84,86
@@ -2026,7 +2039,25 @@ k_new:
 kn_abs: rep #$30
         jsr build_abs_path      ; PATHBUF = <name>.x65 (ledger D58)
         bcs kn_err
-kn_go:  jsr fs_lookup_path      ; K_P3 = ino, C=1
+kn_go:  ; stash the 8-char name into the parent's scratch page +$70 so
+        ; load_image can stamp it into the child's page (K_P0 dies there)
+        lda K_CUR
+        cmp #$FFFF
+        beq kn_gonm             ; boot (no current task): nothing to stage
+        jsr slot_page           ; A = parent scratch page (clobbers A,X)
+        clc
+        adc #$70
+        tax
+        ldy #0
+kn_ns:  lda (K_P0),y
+        sep #$20
+        sta a:$0000,x
+        rep #$30
+        inx
+        iny
+        cpy #8
+        bne kn_ns
+kn_gonm: jsr fs_lookup_path      ; K_P3 = ino, C=1
         bcs kn_enoent
         jsr load_image
         bcs kn_err
@@ -2373,6 +2404,44 @@ li_cwd_set:
         lda #QUANTUM_TICKS
         sta a:PCB_POOL+P_QUAN,y
         inc K_SLOTS
+        ; stamp the child's 8-char name into its scratch page +$60, staged by
+        ; k_new in the parent's page +$70 (zero it for the boot caller)
+        lda K_CUR
+        cmp #$FFFF
+        beq li_nmz
+        jsr slot_page           ; A = parent scratch page (clobbers A,X)
+        clc
+        adc #$70
+        sta K_TMP
+        lda K_TMP5
+        jsr slot_page           ; A = child scratch page (K_TMP5 = slot offset)
+        clc
+        adc #$60
+        tax                     ; X = child page+$60
+        ldy #0
+        sep #$20
+li_nm:  lda (K_TMP),y
+        sta a:$0000,x
+        inx
+        iny
+        cpy #8
+        bne li_nm
+        rep #$30
+        bra li_nmd
+li_nmz: lda K_TMP5
+        jsr slot_page
+        clc
+        adc #$60
+        tax
+        lda #0
+        ldy #8
+        sep #$20
+li_nmz2: sta a:$0000,x
+        inx
+        dey
+        bne li_nmz2
+        rep #$30
+li_nmd:
         ; --- DP page: zero, then identity + fd table ---
         lda K_L6
         sta K_TMP
@@ -2735,6 +2804,12 @@ kn_esrch:
         sec
         rts
 
+        .res $C6E               ; pad over the 0xDF00-0xDF1F internal-I/O window
+                                ; (must cover image offsets $1F00-$1F1F for the
+                                ; current layout; tools/host/build.sh fails the
+                                ; build otherwise, ledger D14/D15 — resize/move
+                                ; as code grows)
+
 ; ================= MEM (canvas 10d/10e) =================
 ; ks_top: -> K_P3 = top lo, K_P4 = top hi (top = (rbase+rlen) << 10)
 ks_top:
@@ -2920,6 +2995,54 @@ km_fd:  ldy #4                  ; bm_test clobbered Y in the count loop
         iny
         iny
         clc
+        rts
+
+k_procstat:                     ; sig 48: A = slot, X = bank-0 buffer (16 B);
+        stx K_TMP               ; +0 state u16, +2 pid, +4 ppid, +6..+13 name;
+        cmp #32                 ; A out = state (0 = free slot)
+        bcs kps_err
+        sta K_SLOT
+        jsr slot_off            ; X = PCB offset
+        stx K_TMP2
+        ldy K_TMP
+        lda a:PCB_POOL+P_STATE,x
+        and #$00FF
+        sta a:$0000,y           ; state
+        lda a:PCB_POOL+P_PID,x
+        iny
+        iny
+        sta a:$0000,y           ; pid
+        lda a:PCB_POOL+P_PPID,x
+        iny
+        iny
+        sta a:$0000,y           ; ppid
+        lda K_TMP2
+        jsr slot_page           ; A = scratch page
+        clc
+        adc #$60
+        sta K_TMP3              ; src = page+$60 (name)
+        lda K_TMP
+        clc
+        adc #6
+        tax                     ; X = dst+6
+        ldy #0
+kps_nm: lda (K_TMP3),y
+        sep #$20
+        sta a:$0000,x
+        rep #$30
+        inx
+        iny
+        cpy #8
+        bne kps_nm
+        ldx K_TMP2
+        lda a:PCB_POOL+P_STATE,x
+        and #$00FF
+        sts 7                   ; A = state
+        clc
+        rts
+kps_err:
+        lda #ENOENT
+        sec
         rts
 
 ; ================= CH376 block driver + request queue (canvas 10f/10h) =====
@@ -4541,11 +4664,6 @@ fl_done0:
         rts
 
 PATHBUF2 = $1980                 ; 128 B dir-part staging
-
-        .res $3D0               ; pad over the 0xDF00-0xDF1F internal-I/O window
-                                ; (must cover $1F00-$1F1F for the current layout;
-                                ; tools/host/build.sh fails the build otherwise,
-                                ; ledger D14/D15 — resize/move as code grows)
 
 ; fs_split_path: PATHBUF -> PATHBUF2 = dir part, COMPBUF = name (+0 len).
 ; K_L1 = 1 if a '/' was present, else 0 (relative single component)
@@ -6680,7 +6798,22 @@ bs_d:   rep #$30
         jsr fs_lookup_path
         bcc bs_go
         rts
-bs_go:  jsr load_image
+bs_go:  ; stage the name "sh" in slot 0's scratch page +$70 (K_CUR=0 here) so
+        ; load_image stamps it into the shell's page +$60
+        lda #0
+        jsr slot_page
+        clc
+        adc #$70
+        tax
+        sep #$20
+        lda #'s'
+        sta a:$0000,x
+        lda #'h'
+        sta a:$0001,x
+        lda #0
+        sta a:$0002,x
+        rep #$30
+        jsr load_image
         rts
 bootpath: .byte "/bin/sh.x65",0
 
