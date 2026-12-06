@@ -630,6 +630,8 @@ ds_and:
         sta imm_op & $ffff
         lda #$002D              ; AND abs
         sta abs_op & $ffff
+        lda #$0023              ; AND dp,S
+        sta sr_op & $ffff
         lda m16_flag & $ffff
         sta width16_cur & $ffff
         jmp emit_m_or_x_arg
@@ -639,6 +641,8 @@ ds_ora:
         sta imm_op & $ffff
         lda #$000D              ; ORA abs
         sta abs_op & $ffff
+        lda #$0003              ; ORA dp,S
+        sta sr_op & $ffff
         lda m16_flag & $ffff
         sta width16_cur & $ffff
         jmp emit_m_or_x_arg
@@ -728,6 +732,8 @@ ds_adc:
         sta imm_op & $ffff
         lda #$006D              ; ADC abs
         sta abs_op & $ffff
+        lda #$0063              ; ADC dp,S
+        sta sr_op & $ffff
         lda m16_flag & $ffff
         sta width16_cur & $ffff
         jmp emit_m_or_x_arg
@@ -736,6 +742,8 @@ ds_sbc:
         sta imm_op & $ffff
         lda #$00ED
         sta abs_op & $ffff
+        lda #$00E3              ; SBC dp,S
+        sta sr_op & $ffff
         lda m16_flag & $ffff
         sta width16_cur & $ffff
         jmp emit_m_or_x_arg
@@ -744,6 +752,8 @@ ds_cmp:
         sta imm_op & $ffff
         lda #$00CD
         sta abs_op & $ffff
+        lda #$00C3              ; CMP dp,S
+        sta sr_op & $ffff
         lda m16_flag & $ffff
         sta width16_cur & $ffff
         jmp emit_m_or_x_arg
@@ -752,6 +762,8 @@ ds_eor:
         sta imm_op & $ffff
         lda #$004D
         sta abs_op & $ffff
+        lda #$0043              ; EOR dp,S
+        sta sr_op & $ffff
         lda m16_flag & $ffff
         sta width16_cur & $ffff
         jmp emit_m_or_x_arg
@@ -802,10 +814,57 @@ ds_sty:
         sta width16_cur & $ffff
         jmp emit_m_or_x_arg
 ds_jmp:
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc jmp_ck
+        jmp sx_fail
+jmp_ck: cmp #$0028              ; '(' -> JMP (abs) $6C / JMP (abs,X) $7C
+        beq jmp_ind
         jsr parse_operand_addr
         bcs sx_fail
         lda #$004C              ; JMP abs
         jmp emit_op_addr16
+jmp_ind:
+        inc src_pos & $ffff     ; past '('
+        jsr eval_expr
+        bcs sx_fail
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc jmp_i1
+        jmp sx_fail
+jmp_i1: cmp #$002C              ; ',' inside parens: (abs,X)
+        beq jmp_ix
+        cmp #$0029              ; ')': (abs)
+        bne sx_fail
+        inc src_pos & $ffff
+        lda #$006C              ; JMP (abs)
+        bra jmp_i3
+jmp_ix: inc src_pos & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc jmp_i5
+        jmp sx_fail
+jmp_i5: cmp #$0058              ; 'X'
+        beq jmp_ix2
+        cmp #$0078              ; 'x'
+        bne sx_fail
+jmp_ix2:
+        inc src_pos & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc jmp_i6
+        jmp sx_fail
+jmp_i6: cmp #$0029              ; ')'
+        bne sx_fail
+        inc src_pos & $ffff
+        lda #$007C              ; JMP (abs,X)
+jmp_i3: jsr emit_byte_val
+        bcs sx_fail
+        lda op_val & $ffff
+        jsr emit_byte_val
+        bcs sx_fail
+        lda op_val+1 & $ffff
+        jmp emit_byte_val
 
 sx_fail:
         jmp ds_fail
@@ -1070,9 +1129,58 @@ LBR802:
         bcc LBR803
         jmp emx_err
 LBR803:
+        cmp #$002C              ; ',' -> maybe ,S),Y stack-relative
+        beq emxss1
         cmp #$0029              ; ')'
         beq LBR804
         jmp emx_err
+emxss1: inc src_pos & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc emxss2
+        jmp emx_err
+emxss2: cmp #$0053              ; 'S'
+        beq emxss3
+        cmp #$0073              ; 's'
+        beq emxss3
+        jmp emx_err
+emxss3: inc src_pos & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc emxss4
+        jmp emx_err
+emxss4: cmp #$0029              ; ')'
+        bne emxssE
+        inc src_pos & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc emxss5
+        jmp emx_err
+emxss5: cmp #$002C              ; ','
+        bne emxssE
+        inc src_pos & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc emxss6
+        jmp emx_err
+emxss6: cmp #$0059              ; 'Y'
+        beq emx_dpsy
+        cmp #$0079              ; 'y'
+        beq emx_dpsy
+        jmp emx_err
+emx_dpsy:
+        inc src_pos & $ffff
+        lda sr_op & $ffff
+        bne emxss7
+        jmp emx_err              ; instruction has no (dp,S),Y form
+emxss7: clc
+        adc #$0010              ; (dp,S),Y = dp,S opcode + $10
+        jsr emit_byte_val
+        bcc emxss8
+        jmp emx_err
+emxss8: lda op_val & $ffff
+        jmp emit_byte_val       ; 8-bit dp operand
+emxssE: jmp emx_err
 LBR804:
         inc src_pos & $ffff
         jsr skip_ws_inline
@@ -2569,7 +2677,234 @@ nm_dot_p816:    .byte ".P816",0
 nm_dot_smart:   .byte ".SMART",0
 nm_dot_segment: .byte ".SEGMENT",0
 
-        .segment "DATA"
+; ---- implied one-byte additions (65816) ----
+ds_rtl: lda #$006B              ; RTL
+        jmp emit_byte_val
+ds_txy: lda #$009B              ; TXY
+        jmp emit_byte_val
+ds_tyx: lda #$00BB              ; TYX
+        jmp emit_byte_val
+ds_wai: lda #$00CB              ; WAI
+        jmp emit_byte_val
+ds_stp: lda #$00DB              ; STP
+        jmp emit_byte_val
+ds_wdm: lda #$0042              ; WDM (implied)
+        jmp emit_byte_val
+
+; ---- long / far control flow ----
+; emit_long24: opcode in A -> emit opcode + op_val lo + op_val hi + bank 0
+ds_jsl: jsr parse_operand_addr     ; JSL $22: 24-bit absolute
+        bcc dsfx1
+        jmp ds_fail
+dsfx1:
+        lda #$0022
+        jsr emit_byte_val
+        bcc dsfx2
+        jmp ds_fail
+dsfx2:
+        lda op_val & $ffff
+        jsr emit_byte_val
+        bcc dsfx3
+        jmp ds_fail
+dsfx3:
+        lda op_val+1 & $ffff
+        jsr emit_byte_val
+        bcc dsfx4
+        jmp ds_fail
+dsfx4:
+        lda #0                  ; bank byte (single-bank images)
+        jmp emit_byte_val
+ds_jmpl: jsr parse_operand_addr    ; JMPL $5C: long jump (ca65 "jml")
+        bcc dsfx5
+        jmp ds_fail
+dsfx5:
+        lda #$005C
+        jsr emit_byte_val
+        bcc dsfx6
+        jmp ds_fail
+dsfx6:
+        lda op_val & $ffff
+        jsr emit_byte_val
+        bcc dsfx7
+        jmp ds_fail
+dsfx7:
+        lda op_val+1 & $ffff
+        jsr emit_byte_val
+        bcc dsfx8
+        jmp ds_fail
+dsfx8:
+        lda #0
+        jmp emit_byte_val
+ds_jml: jsr parse_operand_addr     ; JML $DC: long indirect (jmp [abs])
+        bcc dsfx9
+        jmp ds_fail
+dsfx9:
+        lda #$00DC
+        jmp emit_op_addr16
+ds_jmpi: jsr parse_operand_addr    ; JMP (abs) $6C: jmp (addr)
+        bcc dsfx10
+        jmp ds_fail
+dsfx10:
+        lda #$006C
+        jmp emit_op_addr16
+ds_jmpx: jsr parse_operand_addr    ; JMP (abs,X) $7C: jmp (addr,X)
+        bcc dsfx11
+        jmp ds_fail
+dsfx11:
+        lda #$007C
+        jmp emit_op_addr16
+
+; ---- rel16: BRL $82 / PER $62 (disp = target - (code_len+3)) ----
+ds_brl: jsr parse_operand_addr
+        bcc dsfx12
+        jmp ds_fail
+dsfx12:
+        lda op_val & $ffff
+        sec
+        sbc code_len & $ffff
+        sec
+        sbc #3
+        sta op_val & $ffff
+        bit #$8000
+        bne r16_neg
+        lda op_val & $ffff
+        and #$FF00
+        bne r16_err             ; positive: high byte must be $00
+        bra r16_emit
+r16_neg: lda op_val & $ffff
+        and #$FF00
+        cmp #$FF00
+        bne r16_err             ; negative: high byte must be $FF
+r16_emit:
+        lda #$0082              ; BRL
+        jsr emit_byte_val
+        bcs r16_err
+        lda op_val & $ffff
+        jsr emit_byte_val
+        bcs r16_err
+        lda op_val+1 & $ffff
+        jmp emit_byte_val
+r16_err: jmp ds_fail
+ds_per: jsr parse_operand_addr     ; PER $62: same encoding, pushes PC+disp
+        bcc dsfx13
+        jmp ds_fail
+dsfx13:
+        lda op_val & $ffff
+        sec
+        sbc code_len & $ffff
+        sec
+        sbc #3
+        sta op_val & $ffff
+        bit #$8000
+        bne per_neg
+        lda op_val & $ffff
+        and #$FF00
+        bne per_err
+        bra per_emit
+per_neg: lda op_val & $ffff
+        and #$FF00
+        cmp #$FF00
+        bne per_err
+per_emit:
+        lda #$0062              ; PER
+        jsr emit_byte_val
+        bcs per_err
+        lda op_val & $ffff
+        jsr emit_byte_val
+        bcs per_err
+        lda op_val+1 & $ffff
+        jmp emit_byte_val
+per_err: jmp ds_fail
+
+; ---- stack/frame helpers ----
+ds_pea: jsr parse_operand_addr     ; PEA $F4: push imm16
+        bcc dsfx14
+        jmp ds_fail
+dsfx14:
+        lda #$00F4
+        jsr emit_byte_val
+        bcc dsfx15
+        jmp ds_fail
+dsfx15:
+        lda op_val & $ffff
+        jsr emit_byte_val
+        bcc dsfx16
+        jmp ds_fail
+dsfx16:
+        lda op_val+1 & $ffff
+        jmp emit_byte_val
+ds_pei: jsr skip_ws_inline         ; PEI $D4: push (dp) -- parse (expr)
+        jsr peek_byte
+        bcc pei1
+        jmp ds_fail
+pei1:   cmp #$0028              ; '('
+        beq dsfx17
+        jmp ds_fail
+dsfx17:
+        inc src_pos & $ffff
+        jsr eval_expr
+        bcc dsfx18
+        jmp ds_fail
+dsfx18:
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc pei2
+        jmp ds_fail
+pei2:   cmp #$0029              ; ')'
+        beq dsfx19
+        jmp ds_fail
+dsfx19:
+        inc src_pos & $ffff
+        lda #$00D4
+        jsr emit_byte_val
+        bcc dsfx20
+        jmp ds_fail
+dsfx20:
+        lda op_val & $ffff
+        jmp emit_byte_val       ; 8-bit dp
+; MVN $54 / MVP $44: two bank bytes, written src,dst -> emitted dst,src (ca65 order)
+ds_mvn: lda #$0054
+        sta blk_op & $ffff
+        bra ds_blk
+ds_mvp: lda #$0044
+        sta blk_op & $ffff
+ds_blk: jsr parse_operand_addr
+        bcc dsfx21
+        jmp ds_fail
+dsfx21:
+        lda op_val & $ffff
+        sta blk_a & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc blk1
+        jmp ds_fail
+blk1:   cmp #$002C              ; ','
+        beq dsfx22
+        jmp ds_fail
+dsfx22:
+        inc src_pos & $ffff
+        jsr parse_operand_addr
+        bcc dsfx23
+        jmp ds_fail
+dsfx23:
+        lda blk_op & $ffff
+        jsr emit_byte_val
+        bcc dsfx24
+        jmp ds_fail
+dsfx24:
+        lda op_val & $ffff      ; second operand (dst bank) first
+        jsr emit_byte_val
+        bcc dsfx25
+        jmp ds_fail
+dsfx25:
+        lda blk_a & $ffff       ; then first operand (src bank)
+        jmp emit_byte_val
+
+
+        
+dsf_loc: jmp ds_fail
+
+.segment "DATA"
 dpbase:      .word 0
 src_len:     .word 0
 src_pos:     .word 0
@@ -2597,6 +2932,8 @@ mode_idx:    .word 0
 use_dp:      .word 0
 sr_op:       .word 0
 tab_ix:      .word 0
+blk_op:     .word 0
+blk_a:      .word 0
 final_op:    .word 0
 plain_num:   .word 0
 mul_a:       .word 0
@@ -2689,6 +3026,23 @@ nm_beq:      .byte "BEQ",0
 nm_bcs:      .byte "BCS",0
 nm_bcc:      .byte "BCC",0
 nm_bra:      .byte "BRA",0
+nm_rtl:      .byte "RTL",0
+nm_txy:      .byte "TXY",0
+nm_tyx:      .byte "TYX",0
+nm_wai:      .byte "WAI",0
+nm_stp:      .byte "STP",0
+nm_wdm:      .byte "WDM",0
+nm_jsl:      .byte "JSL",0
+nm_jmpl:      .byte "JMPL",0
+nm_jml:      .byte "JML",0
+nm_jmpi:      .byte "JMPI",0
+nm_jmpx:      .byte "JMPX",0
+nm_brl:      .byte "BRL",0
+nm_per:      .byte "PER",0
+nm_pea:      .byte "PEA",0
+nm_pei:      .byte "PEI",0
+nm_mvn:      .byte "MVN",0
+nm_mvp:      .byte "MVP",0
 
 ; mnem_tab: name ptr, handler ptr pairs; 0 name = end of table
 mnem_tab:
@@ -2774,6 +3128,23 @@ mnem_tab:
         .word nm_php & $ffff, ds_php & $ffff
         .word nm_plp & $ffff, ds_plp & $ffff
         .word nm_rti & $ffff, ds_rti & $ffff
+        .word nm_rtl & $ffff, ds_rtl & $ffff
+        .word nm_txy & $ffff, ds_txy & $ffff
+        .word nm_tyx & $ffff, ds_tyx & $ffff
+        .word nm_wai & $ffff, ds_wai & $ffff
+        .word nm_stp & $ffff, ds_stp & $ffff
+        .word nm_wdm & $ffff, ds_wdm & $ffff
+        .word nm_jsl & $ffff, ds_jsl & $ffff
+        .word nm_jmpl & $ffff, ds_jmpl & $ffff
+        .word nm_jml & $ffff, ds_jml & $ffff
+        .word nm_jmpi & $ffff, ds_jmpi & $ffff
+        .word nm_jmpx & $ffff, ds_jmpx & $ffff
+        .word nm_brl & $ffff, ds_brl & $ffff
+        .word nm_per & $ffff, ds_per & $ffff
+        .word nm_pea & $ffff, ds_pea & $ffff
+        .word nm_pei & $ffff, ds_pei & $ffff
+        .word nm_mvn & $ffff, ds_mvn & $ffff
+        .word nm_mvp & $ffff, ds_mvp & $ffff
         .word 0
 
 tok_buf:     .res SYM_LEN

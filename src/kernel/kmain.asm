@@ -2679,12 +2679,12 @@ k_note:                         ; sig 22: A = pid, X = note value
         sep #$20
         lda #1
         sta (K_TMP),y           ; note-pending = 1
-        lda K_P2
-        sta K_TMP
-        lda a:PCB_POOL+P_DP,x
-        clc
+        rep #$30                ; 16-bit: the 8-bit address math below read only
+        lda a:PCB_POOL+P_DP,x   ; P_DP's low byte and left K_TMP's high byte
+        clc                     ; stale after the stray K_P2 store (D85)
         adc #$14
         sta K_TMP
+        sep #$20
         lda K_P2
         sta (K_TMP),y           ; note value
         rep #$30
@@ -5834,16 +5834,15 @@ kw_sd0: ; sd0 raw block write
         bcc kw_sd_n
         lda #512
 kw_sd_n:sta K_P0
+        ; zero the scratch block first: a partial (<512 B) write must pad
+        ; with zeros, not stale SDSCRATCH contents (D85)
         lda #0
-        sta K_P1
-        jsr get_dbr
-        sta K_P3
-        lda K_L1
-        sta K_P4
-        ; copy buf -> CACHE_DAT
-        lda K_P0
-        sta K_P0
-        ; src bank = dbr, src off = buf; dst bank 0 off CACHE_DAT
+        ldy #0
+kwsd_z: sta a:SDSCRATCH,y       ; 16-bit store: 256 iters cover 512 B
+        iny
+        cpy #256
+        bcc kwsd_z
+        ; copy buf -> SDSCRATCH (src bank = caller DBR, dst bank 0)
         jsr get_dbr
         sta K_P1
         lda K_L1
@@ -5852,8 +5851,6 @@ kw_sd_n:sta K_P0
         sta K_P3
         lda #SDSCRATCH
         sta K_P4
-        lda K_P0
-        sta K_P0
         jsr copy24
         lda #SDSCRATCH
         sta K_DST

@@ -84,6 +84,23 @@ struct.pack_into("<H", hdr, 10, len(text))   # tlen; tbase and all other fields 
 tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
 open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
 PYEOF
+# Phase 3 step 2 reference: host ca65/ld65 build of the hand-preprocessed
+# t05cpp.c sample (tests/input/t05cpp.pp.asm), same o65 wrapper as t05ref,
+# for tests/t05cpp.js to byte-compare the on-target /o against.
+printf '.setcpu "65816"\n.p816\n.a16\n.i16\n.include "t05cpp.pp.asm"\n' > build/t05cppef.asm
+"$CA65" -t none -I src/include -I tests/input -o build/t05cppef.o build/t05cppef.asm
+"$LD65" -C src/applets/applet.cfg -o build/t05cppef.bin build/t05cppef.o
+python3 - build/t05cppef.bin build/t05cpp.ref.x65 <<'PYEOF'
+import struct, sys
+text = open(sys.argv[1], "rb").read()
+hdr = bytearray(26)
+hdr[0] = 1
+hdr[2:5] = b"o65"
+hdr[7] = 0x8A                          # CPU65816 | simple | bsszero, obj=0
+struct.pack_into("<H", hdr, 10, len(text))   # tlen; tbase and all other fields 0
+tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
+open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
+PYEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
 # Phase 2 step 6 acceptance)
 printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
@@ -96,5 +113,7 @@ python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
   "tmp/t05rng.asm=tests/input/t05rng.asm" \
-  "tmp/t05rng2.asm=tests/input/t05rng2.asm" $DOCS
+  "tmp/t05rng2.asm=tests/input/t05rng2.asm" \
+  "tmp/c=tests/input/t05cpp.c" \
+  "tmp/h=tests/input/t05cpp.h" $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

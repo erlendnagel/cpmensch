@@ -25,7 +25,8 @@ O_WRONLY   = $0002
 O_CREAT    = $0100
 O_TRUNC    = $0200
 O_RDWR_FLG = $0003
-tmp_ptr    = $40        ; DP cell: 16-bit pointer for (tmp_ptr),y indirection
+tmp_ptr    = $02        ; DP scratch cell (DP $40-$5F is the kernel fd table)
+PATH_DP    = $14        ; DP scratch buffer for kernel-facing paths (bank-0)
 
 DIAL_C     = 0
 DIAL_ASM   = 1
@@ -52,8 +53,10 @@ start:
         tdc
         sta dpbase
 
-        stx argv_dp
-        sty argc_save
+        lda $0012               ; DP+$12 = argv table offset (loader-set; X/Y are 0 at entry)
+        sta argv_dp
+        lda $0010               ; DP+$10 = argc
+        sta argc_save
 
         ; Defaults
         lda #DIAL_GEN
@@ -106,11 +109,16 @@ default_out_name:
         bcc def_out_ok
         jmp fatal_io
 def_out_ok:
-        lda #(def_out_buf & $ffff)
+        ldx #(def_out_buf & $ffff)
+        jsr stage_path_dp       ; kernel IO_OPEN needs a bank-0 path
+        lda #PATH_DP
         sta out_path_ptr
 
 open_io:
-        ldx in_path_ptr
+        lda in_path_ptr         ; argv strings live in the bank-0 DP page
+        clc
+        adc dpbase
+        tax
         lda #O_RDONLY
         cop #IO_OPEN
         bcc open_in_ok
@@ -120,7 +128,10 @@ open_in_ok:
 
         lda out_is_stdout
         bne open_done
-        ldx out_path_ptr
+        lda out_path_ptr
+        clc
+        adc dpbase
+        tax
         lda #O_RDWR_FLG
         ; O_WRONLY | O_CREAT | O_TRUNC = $0302
         lda #$0302
@@ -263,13 +274,13 @@ pa_more:
 
         sep #$20
         ldx cur_arg
-        lda a:$0000,x
+        lda $00,x
         cmp #'-'
         beq pa_dash
         jmp pa_pos_8
 pa_dash:
         inx
-        lda a:$0000,x
+        lda $00,x
         bne pa_opt
         jmp pa_pos_8
 pa_opt:
@@ -322,7 +333,7 @@ pa_flag_x:
         sta tmp_ptr
         sep #$20
         ldx tmp_ptr
-        lda a:$0000,x
+        lda $00,x
         cmp #'c'
         beq pa_set_c
         cmp #'a'
@@ -358,11 +369,11 @@ pa_flag_o:
         sta tmp_ptr
         sep #$20
         ldx tmp_ptr
-        lda a:$0000,x
+        lda $00,x
         cmp #'-'
         bne pa_o_file
         inx
-        lda a:$0000,x
+        lda $00,x
         bne pa_o_file
         rep #$30
         lda #1
@@ -448,7 +459,7 @@ get_attached_or_next_arg:
         sta opt_p
         sep #$20
         ldx opt_p
-        lda a:$0000,x
+        lda $00,x
         bne gaona_attached
         rep #$30
         inc arg_idx
@@ -475,9 +486,41 @@ get_argv_ptr:
         asl a
         clc
         adc argv_dp
-        sta tmp_ptr
+        tax
+        lda $00,x               ; dp,X: argv table lives in the bank-0 DP page
+        rts
+
+; -------------------------------------------------------------------
+; stage_path_dp: X = image-bank (DBR-relative) NUL-terminated string ->
+; copy into DP PATH_DP (bank 0) so kernel IO_OPEN can use dpbase+PATH_DP
+; -------------------------------------------------------------------
+stage_path_dp:
+        stx t1
+        lda #PATH_DP
+        sta t2
         ldy #0
-        lda (tmp_ptr),y
+stpd_l: sep #$20
+        rep #$10
+        ldx t1
+        lda a:$0000,x
+        pha                     ; ldx below clobbers Z: keep the char + flags
+        ldx t2
+        pla
+        sta $00,x
+        beq stpd_d
+        rep #$30
+        inc t1
+        inc t2
+        iny
+        cpy #43                 ; PATH_DP $14..$3F must not reach FDTBL $40
+        bcc stpd_l
+        sep #$20
+        rep #$10
+        lda #0
+        ldx t2
+        sta $00,x
+        rep #$30
+stpd_d: rep #$30
         rts
 
 ; -------------------------------------------------------------------
@@ -499,7 +542,7 @@ ada_room:
 ada_name_loop:
         sep #$20
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         beq ada_name_done_8
         cmp #'='
         beq ada_eq_8
@@ -538,8 +581,11 @@ ada_has_name:
         ldy #0
 ada_cp_n:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda tok_name,y
+        pha
         ldx dst_ptr
+        pla
         sta a:$0000,x
         beq ada_cp_n_done_8
         rep #$30
@@ -560,8 +606,9 @@ ada_cp_n_done_8:
         ldy #0
 ada_val_loop:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         beq ada_val_end_8
         cpy #VAL_CAP-1
         bcs ada_val_end_8
@@ -575,6 +622,7 @@ ada_val_loop:
 
 ada_val_end_8:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda #0
         ldx dst_ptr
         sta a:$0000,x
@@ -583,6 +631,7 @@ ada_val_end_8:
 
 ada_default_one:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda #'1'
         ldx dst_ptr
         sta a:$0000,x
@@ -605,7 +654,7 @@ apply_undef_arg:
 aua_cp:
         sep #$20
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         beq aua_done_8
         cpy #NAME_CAP-1
         bcs aua_done_8
@@ -623,6 +672,7 @@ aua_done_8:
         jsr mac_name_addr
         tax
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda #0
         sta a:$0000,x
         rep #$30
@@ -646,8 +696,9 @@ aid_room:
         ldy #0
 aid_loop:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         beq aid_end_8
         cpy #PATH_CAP-2
         bcs aid_end_8
@@ -661,6 +712,7 @@ aid_loop:
 
 aid_end_8:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda #0
         ldx dst_ptr
         sta a:$0000,x
@@ -708,6 +760,11 @@ init_rtc_macros:
 
 read_rtc_seconds:
         ldx #(rtc_dev_path & $ffff)
+        jsr stage_path_dp
+        lda #PATH_DP
+        clc
+        adc dpbase
+        tax
         lda #O_RDONLY
         cop #IO_OPEN
         bcs rrs_none
@@ -1266,6 +1323,7 @@ set_predefined_macro:
         ldy #0
 spm_nc:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         ldx scan_ptr
         lda a:$0000,x
         sta tok_name,y
@@ -1299,8 +1357,11 @@ spm_store:
         ldy #0
 spm_cn:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda tok_name,y
+        pha
         ldx dst_ptr
+        pla
         sta a:$0000,x
         beq spm_cnd
         rep #$30
@@ -1317,9 +1378,12 @@ spm_cnd:
         ldy #0
 spm_cb:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         ldx scan_ptr
         lda a:$0000,x
+        pha
         ldx dst_ptr
+        pla
         sta a:$0000,x
         beq spm_cbd
         rep #$30
@@ -1329,6 +1393,7 @@ spm_cb:
         cpy #VAL_CAP-1
         bcc spm_cb
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda #0
         ldx dst_ptr
         sta a:$0000,x
@@ -1347,7 +1412,7 @@ infer_dialect_from_ext:
 ide_s:
         sep #$20
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         beq ide_end
         cmp #'.'
         bne ide_n
@@ -1367,7 +1432,7 @@ ide_end:
         sta scan_ptr
         sep #$20
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         cmp #'c'
         beq ide_c
         cmp #'h'
@@ -1401,10 +1466,10 @@ paths_equal:
 pe_l:
         sep #$20
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         sta t1
         ldx dst_ptr
-        lda a:$0000,x
+        lda $00,x
         cmp t1
         bne pe_ne
         cmp #0
@@ -1431,8 +1496,9 @@ build_default_out_name:
         sty last_dot_idx
 bd_c:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         beq bd_done
         cmp #'.'
         bne bd_st
@@ -1460,6 +1526,7 @@ bd_app:
         ldx #0
 bd_ext:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda def_out_ext,x
         ldy dst_ptr
         sta a:$0000,y
@@ -1804,6 +1871,7 @@ cmp_kw_str:
         ldy #0
 cks_l:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda kw_buf,y
         sta t1
         ldx scan_ptr
@@ -1845,6 +1913,7 @@ do_undef:
         jsr mac_name_addr
         tax
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda #0
         sta a:$0000,x
         rep #$30
@@ -2099,8 +2168,11 @@ smtn_write:
         ldy #0
 smtn_n:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda tok_name,y
+        pha
         ldx dst_ptr
+        pla
         sta a:$0000,x
         beq smtn_nd
         rep #$30
@@ -2115,8 +2187,11 @@ smtn_nd:
         ldy #0
 smtn_b:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda mac_body_tmp,y
+        pha
         ldx dst_ptr
+        pla
         sta a:$0000,x
         beq smtn_bd
         rep #$30
@@ -2268,16 +2343,24 @@ toi_d0:
 toi_op0:
         rep #$30
         ldx #(inc_path_buf & $ffff)
+        jsr stage_path_dp
+        lda #PATH_DP
+        clc
+        adc dpbase
+        tax
         lda #O_RDONLY
         cop #IO_OPEN
-        bcc toi_found
-
+        bcs toi_op0x
+        jmp toi_found
+toi_op0x:
         ; Try include search directories
         stz dir_idx
 toi_dl:
         lda dir_idx
         cmp inc_dir_count
-        bcs toi_fail
+        bcc toi_dlx
+        jmp toi_fail
+toi_dlx:
         jsr inc_dir_addr
         sta scan_ptr
         lda #(inc_path_buf & $ffff)
@@ -2285,6 +2368,7 @@ toi_dl:
         ldy #0
 toi_cp_d:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         ldx scan_ptr
         lda a:$0000,x
         beq toi_slash
@@ -2300,6 +2384,7 @@ toi_slash:
         cpy #0
         beq toi_cp_f
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         ldx dst_ptr
         dex
         lda a:$0000,x
@@ -2314,8 +2399,11 @@ toi_cp_f:
         ldy #0
 toi_f_l:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda inc_name_buf,y
+        pha
         ldx dst_ptr
+        pla
         sta a:$0000,x
         beq toi_try
         rep #$30
@@ -2325,11 +2413,18 @@ toi_f_l:
 toi_try:
         rep #$30
         ldx #(inc_path_buf & $ffff)
+        jsr stage_path_dp
+        lda #PATH_DP
+        clc
+        adc dpbase
+        tax
         lda #O_RDONLY
         cop #IO_OPEN
-        bcc toi_found
+        bcs toi_tryx
+        jmp toi_found
+toi_tryx:
         inc dir_idx
-        bra toi_dl
+        jmp toi_dl
 
 toi_found:
         clc
@@ -2352,6 +2447,7 @@ fmi_l:
         ldy #0
 fmi_c:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         lda tok_name,y
         sta t1
         ldx scan_ptr
@@ -2443,7 +2539,9 @@ eal_lit:
         lda linebuf,x
         rep #$30
         and #$00FF
+        phx                     ; emit_byte_a clobbers X (ldx outpos)
         jsr emit_byte_a
+        plx
         bcs eal_err
         inx
         bra eal_l
@@ -2477,11 +2575,11 @@ iis_y:
         rts
 
 try_expand_ident_at_x:
+        phx                     ; caller's X: restored on the no-expand path
         lda exp_depth
         cmp #MAX_DEPTH
         bcs tei_no
 
-        phx
         ldy #0
 tei_c:
         cpx llen
@@ -2507,7 +2605,6 @@ tei_cd:
         sta tok_name,y
         rep #$30
         stx t3                  ; end index after identifier
-        plx
 
         jsr find_macro_index
         bcs tei_no
@@ -2517,6 +2614,7 @@ tei_cd:
         inc exp_depth
 tei_bl:
         sep #$20
+        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
         ldx scan_ptr
         lda a:$0000,x
         beq tei_bd
@@ -2528,14 +2626,18 @@ tei_bl:
         bra tei_bl
 tei_bd:
         rep #$30
+        plx                     ; discard saved start X
         dec exp_depth
         ldx t3
         clc
         rts
 tei_no:
+        plx                     ; restore caller's X (find_macro_index clobbers it)
         sec
         rts
 tei_err:
+        rep #$30
+        plx
         dec exp_depth
         sec
         rts
@@ -2574,7 +2676,7 @@ emit_line_marker:
 elm_fl:
         sep #$20
         ldx scan_ptr
-        lda a:$0000,x
+        lda $00,x
         beq elm_fd
         rep #$30
         and #$00FF
