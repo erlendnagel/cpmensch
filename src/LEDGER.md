@@ -1693,3 +1693,12 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   bank-0 absolute but readers used dp,X, double-adding D; now returns the DP
   offset and st_file_arg adds dpbase for the kernel open) and raised the -n
   cap to 256 (runbuf .res 256); `strings -n 6` now suppresses a 5-char string.
+
+## D93 — emulator: plain (dp) indirect opcode family (2026-12-06)
+
+- emu/mensch.js: added the unindexed (dp) addressing-mode opcodes that were
+  missing entirely — LDA $B2, STA $92, AND $32, ORA $12, EOR $52, ADC $72,
+  SBC $F2, CMP $D2 — all via the existing ea("dpInd") effective-address
+  helper. pas816 (which emits `lda (dp)`-style accesses) previously crashed
+  on-target with "unimplemented opcode $92"; with these cases it runs and
+  emits its prologue. Existing tests unaffected (rebuild.sh green).

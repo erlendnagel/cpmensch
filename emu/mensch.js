@@ -306,6 +306,7 @@ class Machine {
       case 0xA7: this.setA(this.load(this.ea("dpIndL"), wA)); break;
       case 0xA3: this.setA(this.load(this.ea("srS"), wA)); break;
       case 0xB1: this.setA(this.load(this.ea("dpIndY"), wA)); break;
+      case 0xB2: this.setA(this.load(this.ea("dpInd"), wA)); break;
       case 0xB7: this.setA(this.load(this.ea("dpIndLY"), wA)); break;
       case 0xA1: this.setA(this.load(this.ea("dpIndX"), wA)); break;
       case 0xB3: this.setA(this.load(this.ea("srSIndY"), wA)); break;
@@ -326,6 +327,7 @@ class Machine {
       case 0x99: this.store(this.ea("absY"), this.getA(), wA); break;
       case 0x8F: this.store(this.ea("long"), this.getA(), wA); break;
       case 0x91: this.store(this.ea("dpIndY"), this.getA(), wA); break;
+      case 0x92: this.store(this.ea("dpInd"), this.getA(), wA); break;
       case 0x97: this.store(this.ea("dpIndLY"), this.getA(), wA); break;
       case 0x81: this.store(this.ea("dpIndX"), this.getA(), wA); break;
       case 0x87: this.store(this.ea("dpIndL"), this.getA(), wA); break;
@@ -349,6 +351,7 @@ class Machine {
       case 0x39: this.alu("and", this.load(this.ea("absY"), wA)); break;
       case 0x2F: this.alu("and", this.load(this.ea("long"), wA)); break;
       case 0x31: this.alu("and", this.load(this.ea("dpIndY"), wA)); break;   // ca65 emits $31 for and (dp),y
+      case 0x32: this.alu("and", this.load(this.ea("dpInd"), wA)); break;
       case 0x09: this.alu("ora", this.load(this.ea("imm"), wA)); break;
       case 0x05: this.alu("ora", this.load(this.ea("dp"), wA)); break;
       case 0x0D: this.alu("ora", this.load(this.ea("abs"), wA)); break;
@@ -357,6 +360,7 @@ class Machine {
       case 0x19: this.alu("ora", this.load(this.ea("absY"), wA)); break;
       case 0x0F: this.alu("ora", this.load(this.ea("long"), wA)); break;
       case 0x11: this.alu("ora", this.load(this.ea("dpIndY"), wA)); break;   // ca65 emits $11 for ora (dp),y
+      case 0x12: this.alu("ora", this.load(this.ea("dpInd"), wA)); break;
       case 0x49: this.alu("eor", this.load(this.ea("imm"), wA)); break;
       case 0x45: this.alu("eor", this.load(this.ea("dp"), wA)); break;
       case 0x4D: this.alu("eor", this.load(this.ea("abs"), wA)); break;
@@ -364,6 +368,7 @@ class Machine {
       case 0x5D: this.alu("eor", this.load(this.ea("absX"), wA)); break;
       case 0x59: this.alu("eor", this.load(this.ea("absY"), wA)); break;
       case 0x4F: this.alu("eor", this.load(this.ea("long"), wA)); break;
+      case 0x52: this.alu("eor", this.load(this.ea("dpInd"), wA)); break;
       case 0x89: this.alu("bit", this.load(this.ea("imm"), wA)); break;
       case 0x24: this.alu("bit", this.load(this.ea("dp"), wA)); break;
       case 0x2C: this.alu("bit", this.load(this.ea("abs"), wA)); break;
@@ -376,6 +381,7 @@ class Machine {
       case 0x7D: this.alu("adc", this.load(this.ea("absX"), wA)); break;
       case 0x79: this.alu("adc", this.load(this.ea("absY"), wA)); break;
       case 0x6F: this.alu("adc", this.load(this.ea("long"), wA)); break;
+      case 0x72: this.alu("adc", this.load(this.ea("dpInd"), wA)); break;
       case 0xE9: this.alu("sbc", this.load(this.ea("imm"), wA)); break;
       case 0xE5: this.alu("sbc", this.load(this.ea("dp"), wA)); break;
       case 0xED: this.alu("sbc", this.load(this.ea("abs"), wA)); break;
@@ -383,6 +389,7 @@ class Machine {
       case 0xFD: this.alu("sbc", this.load(this.ea("absX"), wA)); break;
       case 0xF9: this.alu("sbc", this.load(this.ea("absY"), wA)); break;
       case 0xEF: this.alu("sbc", this.load(this.ea("long"), wA)); break;
+      case 0xF2: this.alu("sbc", this.load(this.ea("dpInd"), wA)); break;
       case 0xE3: this.alu("sbc", this.load(this.ea("srS"), wA)); break;
       case 0xC9: this.alu("cmp", this.load(this.ea("imm"), wA)); break;
       case 0xC5: this.alu("cmp", this.load(this.ea("dp"), wA)); break;
@@ -391,6 +398,7 @@ class Machine {
       case 0xDD: this.alu("cmp", this.load(this.ea("absX"), wA)); break;
       case 0xD9: this.alu("cmp", this.load(this.ea("absY"), wA)); break;
       case 0xD1: this.alu("cmp", this.load(this.ea("dpIndY"), wA)); break;   // cmp (dp),y
+      case 0xD2: this.alu("cmp", this.load(this.ea("dpInd"), wA)); break;
       case 0xCF: this.alu("cmp", this.load(this.ea("long"), wA)); break;
       case 0xC3: this.alu("cmp", this.load(this.ea("srS"), wA)); break;
       case 0xE0: { const v = this.load(this.ea("immX"), wX); this.p = (this.p & ~C) | (this.getXY("x") >= v ? C : 0); this.setNZ((this.getXY("x") - v) & 0xFFFF, wX === 1 ? 0xFF : 0xFFFF); break; }
