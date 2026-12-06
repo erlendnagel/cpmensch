@@ -14,6 +14,11 @@ RC LINE 5
 /> ps
 ps: 4 tasks live, 28 slots free
 ps: pid 5 ppid 4
+  pid 1 ppid 0 st RDY -
+  pid 2 ppid 0 st RDY -
+  pid 3 ppid 0 st RDY -
+  pid 4 ppid 1 st RDY sh
+  pid 5 ppid 4 st RUN ps
 /> mem
 mem: 880 of 1024 KB free
 mem: slots 4 used, 28
