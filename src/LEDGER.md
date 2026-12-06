@@ -1604,7 +1604,35 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   base is m1_dlen, not 0; ar_ve clobbered A (the found value) when restoring
   the reloc cursor — now pha/pla around it.
 
-## D90 — Phase 3 step 4: ar + strip applets (2026-12-06)
+## D90 — kernel: per-task syscall frame + per-task kernel scratch pages (2026-12-06)
+
+- New KSCRATCH_POOL = $A400: 32 x $80 B per-task scratch pages (bank 0, free
+  gap above PIPERINGS). Page layout: $00-$01 K_TMP, $02-$0A K_TMP2..K_ATMP
+  (src $17-$1F), $0B-$54 K_LBA..K_PTR2 (src $A8-$F1), $55-$5C per-task
+  syscall frame snapshot (A/X/Y at $57/$59/$5B).
+- k_block_at now calls k_scratch_save (MVN copies of the three volatile
+  ranges KDP -> task page); cop_resume calls k_scratch_restore after the
+  frame-base tcs. Handlers run with D=KDP under SEI, so the cells are only
+  ever clobbered across a block; save/restore makes them per-task across
+  blocking syscalls without switching D mid-handler. This fixes the latent
+  sr_retry hazard (sd_request queue-full re-entry used K_LBA/K_DST/K_OP/K_TMP
+  after the block) uniformly.
+- k_cop snapshots the syscall frame (arg A/X/Y) into the task's scratch page
+  at dispatch, guarded for K_CUR=$FFFF (idle/boot). X/Y are preserved via
+  K_PTR/K_PTR2 temps because the dispatch frame pushes the live X/Y.
+- Gotchas hit while landing this: cop_resume's jsr must sit AFTER the
+  tsc/sbc/tcs frame-base fixup (before it, even an empty callee corrupted
+  the resume); the frame snapshot must not clobber X/Y (k_cop's phy/phx feed
+  the handler args); slot_page takes the K_CUR slot OFFSET (slot*48), not the
+  slot number.
+- rebuild.sh 22/22 green (blocking paths: console read, pipes, SD queue,
+  power-cut writes all covered).
+- Long-term direction (not done): run handlers with D = the task's scratch
+  page so K_L*/K_P*/K_TMP* are per-task by construction; requires converting
+  true-global cells (K_CUR, K_RQ_*, K_SDQ_*, K_CONH/TAIL, ...) to a:KDP+...
+  absolute form inside handlers. The save/restore pool gives the same
+  semantics today at a fraction of the diff.
+## D91 — Phase 3 step 4: ar + strip applets (2026-12-06)
 
 - New applets src/applets/ar.asm and src/applets/strip.asm, acceptance test
   tests/t05ar.js (+ tests/input/t05ar.txt, tests/golden/t05ar.console.txt,
@@ -1635,3 +1663,4 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Verified: rebuild.sh all green incl. t05ar (console byte-exact, ar
   round-trip CRCs match, ld816 relink of extracted modules exits 52,
   /tmp/as.o65 = 43 B and /tmp/sc.x65 = crc32.x65 minus 4 B, byte-exact).
+
