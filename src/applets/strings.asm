@@ -155,7 +155,7 @@ ps_read_loop:
         brl ps_err
 ps_not_rd_err:
         cmp #0
-        bne PS_not_eof
+        bne ps_not_eof
         brl ps_eof
 ps_not_eof:
         sta rlen & $ffff
