@@ -2821,6 +2821,8 @@ kh_ok:  beq kh_done
         sec
         sbc #1
         sta K_P1                ; last block
+        lda K_P0
+        sta K_P2                ; release count: the loop below zeroes K_P0 (D87)
 kh_l:   lda K_P1
         jsr bm_clear
         dec K_P1
@@ -2829,7 +2831,7 @@ kh_l:   lda K_P1
         ldx K_CUR
         lda a:PCB_POOL+P_RLEN,x
         sec
-        sbc K_P0
+        sbc K_P2
         sta K_P0
         sta a:PCB_POOL+P_RLEN,x
 kh_done:clc
@@ -3652,7 +3654,9 @@ fs_alloc_chunk:
         lsr a                   ; as ENOSPC after one bitmap read (ledger D20)
         lsr a
         lsr a
-        sta K_L9                ; last bit
+        sta K_L9                ; bitmap byte count (exclusive bound: K_L8 is a
+                                ; bitmap BYTE index, so bytes 0..K_L9-1 are all
+                                ; valid; the loop below tests each of them, D87)
 fac_l:  lda K_L8
         cmp K_L9
         bcs fac_full
@@ -5494,12 +5498,16 @@ kr_nul: lda #0
 kr_con: ; console read from CONRING; block if empty
         lda K_CONH
         cmp K_CONTAIL
-        bne kr_con_have
+        beq kr_con_empty
+        jmp kr_con_have
+kr_con_empty:
         ; empty: block unless nonblocking
         ldy #1
         lda (K_CDP),y           ; caller DP flags bit 0 = stdin nonblocking
         and #$01
-        bne kr_eagain
+        beq kr_con_blk
+        jmp kr_eagain          ; rel8 can't reach kr_eagain past kr_con_have
+kr_con_blk:
         ldx K_CUR
         sep #$20
         lda #S_WAIT
@@ -5514,33 +5522,66 @@ kr_con: ; console read from CONRING; block if empty
         sta a:PCB_POOL+P_WLEN,x
         jmp k_block_at
 kr_con_have:
-        ; n = min(len, avail); avail = (tail-head) & $3F, ring is 64 B (ledger D73)
+        ; avail = (tail - head) & $3F; ring is 64 B. Without the mask a
+        ; wrapped ring (tail < head) yields a huge avail (D87).
         lda K_CONTAIL
         sec
         sbc K_CONH
+        and #$3F
         sta K_P7
         lda K_L2
         cmp K_P7
         bcc kr_con_n
         lda K_P7
-kr_con_n:sta K_P0               ; n
+kr_con_n:sta K_P6               ; n = min(len, avail) (survives copy24)
+        ; slice1 = min(n, 64 - head): bytes up to the ring end
+        lda #64
+        sec
+        sbc K_CONH
+        sta K_P7
+        lda K_P6
+        cmp K_P7
+        bcc kr_con_s1
+        lda K_P7
+kr_con_s1:sta K_P5               ; slice1 len
         lda #0
         sta K_P1                ; src bank 0
         lda K_CONH
         clc
         adc #CONRING
-        sta K_P2                ; src off
+        sta K_P2                ; src off = ring + head
         jsr get_dbr
         sta K_P3
         lda K_L1
         sta K_P4
+        lda K_P5
+        sta K_P0
         jsr copy24
-        ; advance head, masked to the 64 B ring (ledger D73)
+        ; slice2 = n - slice1: the wrapped part from ring base
+        lda K_P6
+        sec
+        sbc K_P5
+        beq kr_con_adv
+        sta K_P0
+        lda #0
+        sta K_P1
+        lda #CONRING
+        sta K_P2
+        jsr get_dbr
+        sta K_P3
+        lda K_L1
+        clc
+        adc K_P5
+        sta K_P4
+        jsr copy24
+kr_con_adv:
+        ; advance head, masked to the 64 B ring
         lda K_CONH
         clc
-        adc K_P0
+        adc K_P6
+        and #$3F
         sta K_CONH
-        lda K_P0
+        lda K_P6
         sts 7
         clc
         rts
@@ -6341,12 +6382,12 @@ kpp_found:
         ; stores at N,S -- outstanding pha's shift it onto the wrong slot,
         ; ledger D21)
         jsr fd_alloc
-        bcs kpp_emfile
+        bcs kpp_emfile_oft
         sta K_L2              ; read fd
         ldx K_L1
         jsr fd_set
         jsr fd_alloc
-        bcs kpp_emfile
+        bcs kpp_emfile_fd
         sta K_L3              ; write fd
         ldx K_L1
         jsr fd_set
@@ -6361,12 +6402,42 @@ kpp_full:
         sec
         rts
 kpp_enfile:
+        ; oft_alloc failed after the pipe id bit was set: release it (D87)
+        jsr kpp_rel_pipe
         lda #ENFILE
         sec
         rts
-kpp_emfile:
+kpp_emfile_oft:
+        ; first fd_alloc failed: free the OFT entry, then the pipe id
+        ldx K_L1
+        jsr oft_ref_dec
+        jsr oft_ref_dec         ; O_REF was 2 -> 0 frees the bitmap bit
+        jsr kpp_rel_pipe
         lda #EMFILE
         sec
+        rts
+kpp_emfile_fd:
+        ; second fd_alloc failed: uninstall the first fd, free OFT + pipe id
+        lda K_L2
+        ldx #$00FF
+        jsr fd_set              ; fd entry <- $00FF (free)
+        ldx K_L1
+        jsr oft_ref_dec
+        jsr oft_ref_dec
+        jsr kpp_rel_pipe
+        lda #EMFILE
+        sec
+        rts
+; kpp_rel_pipe: clear pipe id K_L0 in K_PIPE_FREE (D87)
+kpp_rel_pipe:
+        ldy K_L0
+        lda bitmask,y
+        and #$00FF              ; 16-bit load spans 2 bitmask entries
+        eor #$00FF
+        sep #$20
+        and K_PIPE_FREE
+        sta K_PIPE_FREE
+        rep #$30
         rts
 
 ; k_chdir (76): X = path -> C=0

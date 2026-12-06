@@ -1539,3 +1539,26 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Known remaining: child fd-2 writes never reach console TXD (kernel k_write
   fd-2 path); `cpp | asm816` pipe stage hits EBADF on the pipe read (pipe
   wakeup path, separate issue) — the test uses a temp file instead.
+
+## D87 — kernel audit fixes: k_shrink count, console ring wrap mask, k_pipe unwind (2026-12-06)
+
+- k_shrink (sig 42): the release loop decremented K_P0 to zero, so the final
+  `sbc K_P0` subtracted 0 and P_RLEN never shrank. Release count is now
+  preserved in K_P2 across the loop (bm_clear only clobbers A/X/Y).
+- kr_con: avail = (tail-head) was NOT masked — a wrapped 64 B ring
+  (tail < head) produced a huge avail and the copy read past CONRING.
+  Fixed: avail and the advanced head are masked with `and #$3F`, and the
+  copy is split into two slices at the ring end so wrapped reads return the
+  right bytes instead of zeros past $1C3F. rel8 range grew past kr_con_have:
+  `bne kr_con_have` and `bne kr_eagain` converted to jmp trampolines.
+- fs_alloc_chunk: audited, NOT a bug — K_L8 is a bitmap byte index and
+  K_L9 = blocks>>3 is the exclusive byte bound, so the loop tests all valid
+  bytes 0..K_L9-1 (bcs fac_full at K_L8 == K_L9). Comment clarified.
+- k_pipe: error paths leaked — on oft_alloc failure the pipe-id bit stayed
+  set in K_PIPE_FREE; on fd_alloc failure the OFT entry (O_REF=2) and pipe id
+  leaked, and a second fd_alloc failure also left the first fd installed.
+  New kpp_rel_pipe helper clears the pipe bit; kpp_enfile/kpp_emfile_oft/
+  kpp_emfile_fd unwind OFT (two oft_ref_dec) and uninstall the first fd
+  (fd_set $00FF).
+- rebuild.sh 21/21 green; wrap-path smoke: long input lines with ring wrap
+  keep the shell consistent (halted=0).
