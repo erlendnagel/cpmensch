@@ -1782,3 +1782,38 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Repro-app bug found while tracing: IO_WRITE convention is A=fd, X=buf,
   Y=len (k_write reads fd from A); the first tsbrk draft passed them rotated
   and failed with EBADF at kw_badf — unrelated to the hang.
+
+## D98 — make.asm: assemble fixes, 64 KB budget, ABI fixes; ships in the image (2026-12-06)
+
+- .res overflow fixed: rule_recipes was MAX_RULES*MAX_RECIPE*VAL_CAP = 65536
+  (invalid .res count, the assemble error). Now MAX_RECIPE=8, new
+  RECIPE_CAP=64: rule_recipes = 32*8*64 = 16 KB; DATA total ~32 KB, image
+  36440 B < 64 KB. get_recipe_slot_ptr stride fixed to match (rule stride
+  9 asl = 512, slot 6 asl = 64); recipe copy sites capped at RECIPE_CAP.
+  Existing NAME_CAP/VAL_CAP/LINE_CAP/IN_CAP copy sites already had
+  `cpx #CAP-1` ceilings.
+- 22 branch-range errors fixed with inverted-branch+jmp trampolines;
+  `lda (mpn_raw),y` in materialize_prereq_name replaced with abs,X via
+  tya/adc (DATA cell can't be a dp-indirect base).
+- ABI bugs: write_err/write_out passed X=len,Y=ptr to IO_WRITE (wants
+  A=fd, X=buf, Y=len) — errors were silently dropped; IO_OPEN/IO_CHDIR now
+  get bank-0 absolute paths (adc dpbase) like ls.asm; recipe lines are
+  detected by raw first char == tab BEFORE trim_ws (trim_ws ate the tab, so
+  recipes were parsed as rules).
+- Removed make from SKIP_WIP in tools/host/build.sh; bumped build/sd.img
+  4096->8192 KB (mksd allocates a 4 KB chunk per 512 B block, so the 4 MB
+  image was ~97% full; make's 169 blocks overflowed it -> "disk full").
+  t02sys golden regenerated (fsck block count 16384, date tick shift).
+- Verified on-target: make -f <file> parses the makefile, does mtime
+  lookups, exits 0/2 with messages on fd 2; no hang. OPEN: the recipe
+  execution path (PROC_NEW of the recipe command) still doesn't fire —
+  needs its own debug pass.
+
+## D99 — Phase 3 step 5 closed: tests/t05lib.js committed (2026-12-06)
+
+- The D92 blocker (sbrk-grow cop hang, fixed in D97) was the reason the
+  t05lib acceptance test wasn't committed. Now committed: boots, runs
+  /tmp/tl.cmd (asm816 assembles the libc test on-target, installs /bin/tl,
+  tl exercises malloc_init/open/write/close/puts via sbrk, crc32 checks
+  /tmp/t05lib.txt). Golden tests/golden/t05lib.console.txt: "LIB OK",
+  crc32 989F0A83, DONE. rebuild.sh 24 tests green.

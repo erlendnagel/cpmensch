@@ -26,13 +26,14 @@ CMD_GETDEV = 1
 MAX_VARS   = 32
 MAX_RULES  = 32
 MAX_PREREQ = 8
-MAX_RECIPE = 16
+MAX_RECIPE = 8
 MAX_ARGV   = 16
 MAX_DEPTH  = 16
 LINE_CAP   = 256
 PATH_CAP   = 128
 NAME_CAP   = 32
 VAL_CAP    = 128
+RECIPE_CAP = 64
 IN_CAP     = 512
 EXP_CAP    = 256
 CMD_CAP    = 256
@@ -75,15 +76,20 @@ start:
         jsr parse_cli_args
         bcs fatal_usage
 
-        ; If -C specified, chdir first
+        ; If -C specified, chdir first (kernel reads paths bank-0 absolute)
         lda chdir_path & $ffff
         beq open_mk
-        ldx chdir_path & $ffff
+        clc
+        adc dpbase & $ffff
+        tax
         cop #IO_CHDIR
         bcs fatal_chdir
 
 open_mk:
-        ldx makefile_ptr & $ffff
+        lda makefile_ptr & $ffff
+        clc
+        adc dpbase & $ffff
+        tax
         lda #O_RDONLY
         cop #IO_OPEN
         bcs fatal_open_mk
@@ -193,7 +199,9 @@ parse_cli_args:
 pca_loop:
         lda arg_idx & $ffff
         cmp argc_save & $ffff
-        bcs pca_ok
+        bcc tr197
+        jmp pca_ok
+tr197:
 
         jsr get_argv_ptr
         sta cur_arg & $ffff
@@ -258,14 +266,14 @@ pca_k:
         lda #1
         sta flag_k & $ffff
         inc arg_idx & $ffff
-        bra pca_loop
+        jmp pca_loop
 
 pca_B:
         rep #$30
         lda #1
         sta flag_B & $ffff
         inc arg_idx & $ffff
-        bra pca_loop
+        jmp pca_loop
 
 pca_C:
         rep #$30
@@ -273,7 +281,7 @@ pca_C:
         bcs pca_bad
         sta chdir_path & $ffff
         inc arg_idx & $ffff
-        bra pca_loop
+        jmp pca_loop
 
 pca_bad:
         rep #$30
@@ -348,6 +356,14 @@ pm_loop:
         jsr read_next_line
         bcs pm_done
 
+        ; a recipe line is one whose FIRST raw char is a tab (trim_ws would
+        ; eat it, so test before trimming)
+        sep #$20
+        lda linebuf & $ffff
+        cmp #9
+        rep #$30
+        beq pm_recipe_line
+
         jsr trim_ws
         cmp llen & $ffff
         bcs pm_loop
@@ -357,8 +373,6 @@ pm_loop:
         lda linebuf & $ffff,x
         cmp #'#'
         beq pm_loop_rep
-        cmp #9
-        beq pm_recipe_line
         rep #$30
 
         jsr parse_rule_or_var
@@ -371,6 +385,7 @@ pm_loop_rep:
 
 pm_recipe_line:
         rep #$30
+        stz lead_idx & $ffff
         jsr add_recipe_to_current_rule
         bcs pm_err
         bra pm_loop
@@ -678,12 +693,16 @@ esv_loop:
         sep #$20
         ldy exp_src & $ffff
         lda $0000,y
-        beq esv_done_8
+        bne tr682
+        jmp esv_done_8
+tr682:
         cmp #'$'
         beq esv_dollar_8
         rep #$30
         jsr exp_emit_char
-        bcs esv_err
+        bcc tr687
+        jmp esv_err
+tr687:
         inc exp_src & $ffff
         bra esv_loop
 
@@ -693,7 +712,9 @@ esv_dollar_8:
         sep #$20
         ldy exp_src & $ffff
         lda $0000,y
-        beq esv_done_8
+        bne tr697
+        jmp esv_done_8
+tr697:
         cmp #'$'
         beq esv_lit_dollar_8
         cmp #'('
@@ -712,7 +733,9 @@ esv_lit_dollar_8:
         rep #$30
         lda #'$'
         jsr exp_emit_char
-        bcs esv_err
+        bcc tr716
+        jmp esv_err
+tr716:
         inc exp_src & $ffff
         bra esv_loop
 
@@ -748,7 +771,9 @@ esv_pname_end_8:
 esv_lookup_emit:
         lda #(vname_buf & $ffff)
         jsr lookup_var_val
-        bcs esv_loop
+        bcc tr752
+        jmp esv_loop
+tr752:
         sta exp_vcur & $ffff
 esv_vcopy:
         sep #$20
@@ -762,7 +787,7 @@ esv_vcopy:
         bra esv_vcopy
 esv_vdone_8:
         rep #$30
-        bra esv_loop
+        jmp esv_loop
 
 esv_done_8:
         rep #$30
@@ -890,7 +915,7 @@ add_pattern_rule:
         sta dst_p & $ffff
         lda cur_rec_s & $ffff
         sta src_p & $ffff
-        ldx #VAL_CAP
+        ldx #RECIPE_CAP
         jsr copy_cstr_n
 
         lda r_idx & $ffff
@@ -905,7 +930,9 @@ create_rule_from_line:
         ; Target is linebuf[lead_idx .. op_idx-1]; prereqs follow ':' up to llen
         lda rule_count & $ffff
         cmp #MAX_RULES
-        bcs crfl_full
+        bcc tr909
+        jmp crfl_full
+tr909:
         sta r_idx & $ffff
         jsr init_rule_slot
 
@@ -932,7 +959,9 @@ crfl_t_adv:
 
 crfl_t_trim:
         cpx #0
-        beq crfl_err
+        bne tr936
+        jmp crfl_err
+tr936:
 crfl_t_tr_loop:
         cpx #0
         beq crfl_t_term
@@ -1090,7 +1119,7 @@ artcr_cloop:
         tay
         lda linebuf & $ffff,y
         rep #$30
-        cpx #VAL_CAP-1
+        cpx #RECIPE_CAP-1
         bcs artcr_cadv
         sep #$20
         sta tmp_val & $ffff,x
@@ -1112,7 +1141,7 @@ artcr_cterm:
         sta dst_p & $ffff
         lda #(tmp_val & $ffff)
         sta src_p & $ffff
-        ldx #VAL_CAP
+        ldx #RECIPE_CAP
         jsr copy_cstr_n
 
         lda cur_rule_idx & $ffff
@@ -1311,12 +1340,16 @@ build_target:
 
         lda build_depth & $ffff
         cmp #MAX_DEPTH
-        bcs bt_fail
+        bcc tr1315
+        jmp bt_fail
+tr1315:
         inc build_depth & $ffff
 
         lda target_req_ptr & $ffff
         jsr find_rule_for_target
-        bcs bt_no_rule
+        bcc tr1320
+        jmp bt_no_rule
+tr1320:
 
         sta active_rule_idx & $ffff
         stz needs_rebuild & $ffff
@@ -1443,7 +1476,10 @@ get_file_mtime:
         ; Input: A = path string pointer
         ; Output: A = mtime_lo, Y = mtime_hi ($FFFF/$FFFF if missing or unreadable)
         sta gfm_path & $ffff
-        ldx gfm_path & $ffff
+        lda gfm_path & $ffff
+        clc
+        adc dpbase & $ffff
+        tax
         lda #O_RDONLY
         cop #IO_OPEN
         bcs gfm_missing
@@ -1546,12 +1582,16 @@ erl_loop:
         ldx erl_spos & $ffff
         ldy erl_raw & $ffff
         lda $0000,y
-        beq erl_done_8
+        bne tr1550
+        jmp erl_done_8
+tr1550:
         cmp #'$'
         beq erl_dollar_8
         rep #$30
         jsr erl_emit_char
-        bcs erl_err
+        bcc tr1555
+        jmp erl_err
+tr1555:
         inc erl_spos & $ffff
         bra erl_loop
 
@@ -1562,7 +1602,9 @@ erl_dollar_8:
         ldx erl_spos & $ffff
         ldy erl_raw & $ffff
         lda $0000,y
-        beq erl_done_8
+        bne tr1566
+        jmp erl_done_8
+tr1566:
         cmp #'@'
         beq erl_at_8
         cmp #'<'
@@ -1582,7 +1624,9 @@ erl_at_8:
         inc erl_spos & $ffff
         lda target_req_ptr & $ffff
         jsr erl_emit_cstr
-        bcs erl_err
+        bcc tr1586
+        jmp erl_err
+tr1586:
         bra erl_loop
 
 erl_lt_8:
@@ -1591,17 +1635,21 @@ erl_lt_8:
         lda first_prereq_ptr & $ffff
         beq erl_loop
         jsr erl_emit_cstr
-        bcs erl_err
+        bcc tr1595
+        jmp erl_err
+tr1595:
         bra erl_loop
 
 erl_star_8:
         rep #$30
         inc erl_spos & $ffff
         lda cur_stem_ptr & $ffff
-        beq erl_loop
+        bne tr1632
+        jmp erl_loop
+tr1632:
         jsr erl_emit_cstr
         bcs erl_err
-        bra erl_loop
+        jmp erl_loop
 
 erl_d2_8:
         rep #$30
@@ -1609,7 +1657,7 @@ erl_d2_8:
         lda #'$'
         jsr erl_emit_char
         bcs erl_err
-        bra erl_loop
+        jmp erl_loop
 
 erl_paren_8:
         rep #$30
@@ -1646,10 +1694,12 @@ erl_p_end_8:
         stz erl_vlen & $ffff
         lda #(vname_buf & $ffff)
         jsr lookup_var_val
-        bcs erl_loop
+        bcc tr1650
+        jmp erl_loop
+tr1650:
         jsr erl_emit_cstr
         bcs erl_err
-        bra erl_loop
+        jmp erl_loop
 
 erl_done_8:
         rep #$30
@@ -1879,9 +1929,14 @@ materialize_prereq_name:
         ldy #0
         stz mpn_spos & $ffff
 mpn_loop:
+        rep #$30
+        tya
+        clc
+        adc mpn_raw & $ffff
+        tax
         sep #$20
+        lda $0000,x
         ldx mpn_spos & $ffff
-        lda (mpn_raw),y
         beq mpn_done_8
         cmp #'%'
         beq mpn_pct_8
@@ -1953,6 +2008,7 @@ set_rule_recipe_1:
 
 get_recipe_slot_ptr:
         ; Input: A = rule index, X = recipe index (0..MAX_RECIPE-1)
+        ; rule stride = MAX_RECIPE*RECIPE_CAP = 512, slot = RECIPE_CAP = 64
         phx
         asl a
         asl a
@@ -1967,7 +2023,6 @@ get_recipe_slot_ptr:
         adc #(rule_recipes & $ffff)
         sta grs_base & $ffff
         pla
-        asl a
         asl a
         asl a
         asl a
@@ -2163,17 +2218,23 @@ tw_done:
         rts
 
 write_out:
-        phx
+        ; entry: A = msg ptr, X = msg len; IO_WRITE wants A=fd, X=buf, Y=len
+        pha
+        txa
+        tay
+        pla
         tax
-        ply
         lda #1
         cop #IO_WRITE
         rts
 
 write_err:
-        phx
+        ; entry: A = msg ptr, X = msg len; IO_WRITE wants A=fd, X=buf, Y=len
+        pha
+        txa
+        tay
+        pla
         tax
-        ply
         lda #2
         cop #IO_WRITE
         rts
@@ -2286,7 +2347,7 @@ rule_prereq_cnt:       .res MAX_RULES * 2
 rule_recipe_cnt:       .res MAX_RULES * 2
 rule_targets:          .res MAX_RULES * NAME_CAP
 rule_prereqs:          .res MAX_RULES * MAX_PREREQ * NAME_CAP
-rule_recipes:          .res MAX_RULES * MAX_RECIPE * VAL_CAP
+rule_recipes:          .res MAX_RULES * MAX_RECIPE * RECIPE_CAP
 
 var_names:             .res MAX_VARS * NAME_CAP
 var_vals:              .res MAX_VARS * VAL_CAP

@@ -41,7 +41,7 @@ SRCS=""
 # WIP Phase 3 applets that do not assemble yet (committed ahead of their PR;
 # ledger D29): excluded from the image until complete, loudly, so a broken
 # WIP file can never silently ship or silently vanish.
-SKIP_WIP=" grep make "
+SKIP_WIP=" grep "
 for a in src/applets/*.asm src/shell/*.asm; do
   n="$(basename "$a" .asm)"
   case "$SKIP_WIP" in *" $n "*) echo "build: skipping WIP applet $n (does not assemble yet)"; continue;; esac
@@ -188,7 +188,7 @@ for a in src/libc/*.asm; do
   [ -f "$a" ] || continue
   LIBC="$LIBC src/libc_$(basename "$a")=$a"
 done
-python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
   "tmp/t05rng.asm=tests/input/t05rng.asm" \
