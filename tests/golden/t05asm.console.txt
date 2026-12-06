@@ -13,5 +13,5 @@ RC LINE 4
 RC LINE 5
 /> asm816 < /tmp/t05.asm > /out.x65
 /> crc32 /out.x65
-1E5C9A80
+51D6D741
 /> 
