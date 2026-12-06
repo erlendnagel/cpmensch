@@ -1,12 +1,6 @@
 ; pas618.asm — Modular Native 65816 Pascal Compiler
-; Features: program, var : integer / array[...] of integer,
-;           recursive procedure/function (stack-relative params, locals,
-;           and per-frame return slots), begin/end., compound begin...end,
-;           :=, +, -, *, div, mod, unary -/+, ( expr ),
-;           =, <>, <, <=, >, >= (signed 16-bit),
-;           if <cond> then <stmt> [else <stmt>],
-;           while <cond> do <stmt>, for <var> := <start> to <end> do <stmt>,
-;           readln(<var>), writeln(<expr>).
+; Emits calls to external runtime module pasrt (_mul_u16, _div_i16,
+; _mod_i16, _rd_u16, _prt_u16) instead of embedding runtime routines/buffers.
 ; Target: CP/Mensch / Native 65816 (fd 0 = stdin, fd 1 = stdout)
 
         .setcpu "65816"
@@ -225,54 +219,8 @@ brf_187:
         jmp pp_err
 brf_194:
 
-        lda has_writeln & $ffff
-        beq pp_check_readln_rt
-        lda #(asm_print_rt & $ffff)
-        ldx #asm_print_rt_len
-        jsr write_out
-        bcc brf_203
-        jmp pp_err
-brf_203:
-
-pp_check_readln_rt:
-        lda has_readln & $ffff
-        beq pp_check_mul_rt
-        lda #(asm_readln_rt & $ffff)
-        ldx #asm_readln_rt_len
-        jsr write_out
-        bcc brf_213
-        jmp pp_err
-brf_213:
-
-pp_check_mul_rt:
-        lda has_mul & $ffff
-        beq pp_check_div_rt
-        lda #(asm_mul_rt & $ffff)
-        ldx #asm_mul_rt_len
-        jsr write_out
-        bcc brf_223
-        jmp pp_err
-brf_223:
-
-pp_check_div_rt:
-        lda has_div & $ffff
-        beq pp_check_mod_rt
-        lda #(asm_div_rt & $ffff)
-        ldx #asm_div_rt_len
-        jsr write_out
-        bcc brf_233
-        jmp pp_err
-brf_233:
-
-pp_check_mod_rt:
-        lda has_mod & $ffff
-        beq pp_emit_data
-        lda #(asm_mod_rt & $ffff)
-        ldx #asm_mod_rt_len
-        jsr write_out
-        bcc brf_243
-        jmp pp_err
-brf_243:
+        ; Runtime helpers (_mul_u16, _div_i16, _mod_i16, _rd_u16, _prt_u16)
+        ; and their DATA buffers live in standalone module pasrt.asm.
 
 pp_emit_data:
         lda #(asm_data_hdr & $ffff)
@@ -292,41 +240,6 @@ brf_256:
         jmp pp_err
 brf_261:
 
-        lda has_writeln & $ffff
-        beq pp_data_rl_chk
-        lda #(asm_data_wr & $ffff)
-        ldx #asm_data_wr_len
-        jsr write_out
-        bcc brf_270
-        jmp pp_err
-brf_270:
-
-pp_data_rl_chk:
-        lda has_readln & $ffff
-        beq pp_data_math_chk
-        lda #(asm_data_rl & $ffff)
-        ldx #asm_data_rl_len
-        jsr write_out
-        bcc brf_280
-        jmp pp_err
-brf_280:
-
-pp_data_math_chk:
-        lda has_mul & $ffff
-        bne pp_emit_math_data
-        lda has_div & $ffff
-        bne pp_emit_math_data
-        lda has_mod & $ffff
-        beq pp_done
-pp_emit_math_data:
-        lda #(asm_data_math & $ffff)
-        ldx #asm_data_math_len
-        jsr write_out
-        bcc brf_295
-        jmp pp_err
-brf_295:
-
-pp_done:
         clc
         rts
 
@@ -1229,8 +1142,6 @@ pfor_err:
         sec
         rts
 
-; Emits signed branch-if-true to <ok_prefix><id>, followed by jmp <false_prefix><id>,
-; followed by <ok_prefix><id>:.
 emit_signed_branch_pair:
         lda relop_tok & $ffff
         cmp #TOK_EQ
@@ -1295,7 +1206,6 @@ brf_1269:
         jmp esbp_emit_false_and_ok
 
 esbp_lt:
-        ; Signed lhs < rhs: (N eor V) == 1
         lda #(asm_signed_lt_rt_pre & $ffff)
         ldx #asm_signed_lt_rt_pre_len
         jsr write_out
@@ -1322,7 +1232,6 @@ brf_1288:
         jmp esbp_emit_false_and_ok
 
 esbp_le:
-        ; Signed lhs <= rhs: Z == 1 or (N eor V) == 1
         lda #(asm_beq_ok_pre & $ffff)
         ldx #asm_beq_ok_pre_len
         jsr write_out
@@ -1367,7 +1276,6 @@ brf_1319:
         jmp esbp_emit_false_and_ok
 
 esbp_gt:
-        ; Signed lhs > rhs: Z == 0 and (N eor V) == 0
         lda #(asm_beq_skip_pre & $ffff)
         ldx #asm_beq_skip_pre_len
         jsr write_out
@@ -1432,7 +1340,6 @@ brf_1350:
         bra esbp_emit_false_and_ok
 
 esbp_ge:
-        ; Signed lhs >= rhs: (N eor V) == 0
         lda #(asm_signed_lt_rt_pre & $ffff)
         ldx #asm_signed_lt_rt_pre_len
         jsr write_out
@@ -3027,8 +2934,6 @@ ejr_err:
         sec
         rts
 
-; Computes effective address of array element cur_var_idx with index in A
-; into _tmp_elem_addr.
 emit_calc_arr_elem_addr:
         sta tmp_rhs & $ffff
         ldx cur_var_idx & $ffff
@@ -3889,8 +3794,6 @@ cct_no:
         sec
         rts
 
-; init_cmdline_input: if argc >= 2, open argv[1] and dup it onto fd 0 so
-; read_all reads the source file instead of the console
 init_cmdline_input:
         lda $0010               ; DP+$10 = argc (u16)
         cmp #2
@@ -4228,19 +4131,17 @@ asm_sub_rhs:
 asm_sub_rhs_len = * - asm_sub_rhs
 
 asm_mul_call:
-        .byte "        jsr _mul_u16", 13, 10
+        .byte "        jsr _mul_u16 & $ffff", 13, 10
 asm_mul_call_len = * - asm_mul_call
 
 asm_div_call:
-        .byte "        jsr _div_i16", 13, 10
+        .byte "        jsr _div_i16 & $ffff", 13, 10
 asm_div_call_len = * - asm_div_call
 
 asm_mod_call:
-        .byte "        jsr _mod_i16", 13, 10
+        .byte "        jsr _mod_i16 & $ffff", 13, 10
 asm_mod_call_len = * - asm_mod_call
 
-; Sets A = 1 if signed (_lhs_tmp) < signed (_tmp_rhs), else A = 0;
-; leaves Z set from _tmp_rhs comparison so EQ/NE still work directly.
 asm_cmp_setup:
         .byte "        sta _tmp_rhs & $ffff", 13, 10
         .byte "        pla", 13, 10
@@ -4325,305 +4226,17 @@ asm_inc_a:           .byte "        inc a", 13, 10
 asm_inc_a_len = * - asm_inc_a
 
 asm_readln_call:
-        .byte "        jsr _read_u16_line", 13, 10
+        .byte "        jsr _rd_u16 & $ffff", 13, 10
 asm_readln_call_len = * - asm_readln_call
 
 asm_print_call:
-        .byte "        jsr _print_u16_crlf", 13, 10
+        .byte "        jsr _prt_u16 & $ffff", 13, 10
 asm_print_call_len = * - asm_print_call
 
 asm_epilog:
         .byte "        lda #$0000", 13, 10
         .byte "        cop #PROC_EXIT", 13, 10
 asm_epilog_len = * - asm_epilog
-
-asm_mul_rt:
-        .byte 13, 10, "_mul_u16:", 13, 10
-        .byte "        sta _m_b & $ffff", 13, 10
-        .byte "        pla", 13, 10
-        .byte "        sta _m_a & $ffff", 13, 10
-        .byte "        stz _m_acc & $ffff", 13, 10
-        .byte "_m_loop:", 13, 10
-        .byte "        lda _m_b & $ffff", 13, 10
-        .byte "        beq _m_done", 13, 10
-        .byte "        lsr a", 13, 10
-        .byte "        sta _m_b & $ffff", 13, 10
-        .byte "        bcc _m_no_add", 13, 10
-        .byte "        lda _m_acc & $ffff", 13, 10
-        .byte "        clc", 13, 10
-        .byte "        adc _m_a & $ffff", 13, 10
-        .byte "        sta _m_acc & $ffff", 13, 10
-        .byte "_m_no_add:", 13, 10
-        .byte "        asl _m_a & $ffff", 13, 10
-        .byte "        bra _m_loop", 13, 10
-        .byte "_m_done:", 13, 10
-        .byte "        lda _m_acc & $ffff", 13, 10
-        .byte "        rts", 13, 10
-asm_mul_rt_len = * - asm_mul_rt
-
-asm_div_rt:
-        .byte 13, 10, "_div_i16:", 13, 10
-        .byte "        jsr _idivmod_i16", 13, 10
-        .byte "        lda _d_q & $ffff", 13, 10
-        .byte "        rts", 13, 10
-asm_div_rt_len = * - asm_div_rt
-
-asm_mod_rt:
-        .byte 13, 10, "_mod_i16:", 13, 10
-        .byte "        jsr _idivmod_i16", 13, 10
-        .byte "        lda _d_r & $ffff", 13, 10
-        .byte "        rts", 13, 10, 13, 10
-        .byte "_idivmod_i16:", 13, 10
-        .byte "        sta _d_d & $ffff", 13, 10
-        .byte "        pla", 13, 10
-        .byte "        sta _d_ret & $ffff", 13, 10
-        .byte "        pla", 13, 10
-        .byte "        sta _d_n & $ffff", 13, 10
-        .byte "        lda _d_ret & $ffff", 13, 10
-        .byte "        pha", 13, 10
-        .byte "        stz _d_q_neg & $ffff", 13, 10
-        .byte "        stz _d_r_neg & $ffff", 13, 10
-        .byte "        lda _d_n & $ffff", 13, 10
-        .byte "        bpl _id_n_pos", 13, 10
-        .byte "        lda #1", 13, 10
-        .byte "        sta _d_r_neg & $ffff", 13, 10
-        .byte "        sta _d_q_neg & $ffff", 13, 10
-        .byte "        lda _d_n & $ffff", 13, 10
-        .byte "        eor #$FFFF", 13, 10
-        .byte "        inc a", 13, 10
-        .byte "        sta _d_n & $ffff", 13, 10
-        .byte "_id_n_pos:", 13, 10
-        .byte "        lda _d_d & $ffff", 13, 10
-        .byte "        bpl _id_d_pos", 13, 10
-        .byte "        lda _d_q_neg & $ffff", 13, 10
-        .byte "        eor #1", 13, 10
-        .byte "        sta _d_q_neg & $ffff", 13, 10
-        .byte "        lda _d_d & $ffff", 13, 10
-        .byte "        eor #$FFFF", 13, 10
-        .byte "        inc a", 13, 10
-        .byte "        sta _d_d & $ffff", 13, 10
-        .byte "_id_d_pos:", 13, 10
-        .byte "        lda _d_d & $ffff", 13, 10
-        .byte "        jsr _udivmod_u16_body", 13, 10
-        .byte "        lda _d_q_neg & $ffff", 13, 10
-        .byte "        beq _id_q_ok", 13, 10
-        .byte "        lda _d_q & $ffff", 13, 10
-        .byte "        eor #$FFFF", 13, 10
-        .byte "        inc a", 13, 10
-        .byte "        sta _d_q & $ffff", 13, 10
-        .byte "_id_q_ok:", 13, 10
-        .byte "        lda _d_r_neg & $ffff", 13, 10
-        .byte "        beq _id_r_ok", 13, 10
-        .byte "        lda _d_r & $ffff", 13, 10
-        .byte "        eor #$FFFF", 13, 10
-        .byte "        inc a", 13, 10
-        .byte "        sta _d_r & $ffff", 13, 10
-        .byte "_id_r_ok:", 13, 10
-        .byte "        rts", 13, 10, 13, 10
-        .byte "_udivmod_u16_body:", 13, 10
-        .byte "        stz _d_q & $ffff", 13, 10
-        .byte "        stz _d_r & $ffff", 13, 10
-        .byte "        lda _d_d & $ffff", 13, 10
-        .byte "        beq _d_done", 13, 10
-        .byte "        ldx #16", 13, 10
-        .byte "_d_loop:", 13, 10
-        .byte "        asl _d_n & $ffff", 13, 10
-        .byte "        rol _d_r & $ffff", 13, 10
-        .byte "        lda _d_r & $ffff", 13, 10
-        .byte "        cmp _d_d & $ffff", 13, 10
-        .byte "        bcc _d_next", 13, 10
-        .byte "        sec", 13, 10
-        .byte "        sbc _d_d & $ffff", 13, 10
-        .byte "        sta _d_r & $ffff", 13, 10
-        .byte "        inc _d_q & $ffff", 13, 10
-        .byte "_d_next:", 13, 10
-        .byte "        dex", 13, 10
-        .byte "        bne _d_loop", 13, 10
-        .byte "_d_done:", 13, 10
-        .byte "        rts", 13, 10
-asm_mod_rt_len = * - asm_mod_rt
-
-asm_readln_rt:
-        .byte 13, 10, "_read_u16_line:", 13, 10
-        .byte "        stz _in_val & $ffff", 13, 10
-        .byte "        stz _in_neg & $ffff", 13, 10
-        .byte "        lda #0", 13, 10
-        .byte "        ldx #(_in_buf & $ffff)", 13, 10
-        .byte "        ldy #16", 13, 10
-        .byte "        cop #IO_READ", 13, 10
-        .byte "        tay", 13, 10
-        .byte "        ldx #0", 13, 10
-        .byte "_rl_ws_loop:", 13, 10
-        .byte "        cpy #0", 13, 10
-        .byte "        beq _rl_done", 13, 10
-        .byte "        sep #$20", 13, 10
-        .byte "        lda _in_buf & $ffff,x", 13, 10
-        .byte "        rep #$30", 13, 10
-        .byte "        and #$00FF", 13, 10
-        .byte "        cmp #$002D", 13, 10
-        .byte "        beq _rl_minus", 13, 10
-        .byte "        cmp #$002B", 13, 10
-        .byte "        beq _rl_plus", 13, 10
-        .byte "        cmp #$0030", 13, 10
-        .byte "        bcs _rl_dig_loop", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        dey", 13, 10
-        .byte "        bra _rl_ws_loop", 13, 10
-        .byte "_rl_minus:", 13, 10
-        .byte "        lda #1", 13, 10
-        .byte "        sta _in_neg & $ffff", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        dey", 13, 10
-        .byte "        bra _rl_dig_loop", 13, 10
-        .byte "_rl_plus:", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        dey", 13, 10
-        .byte "        bra _rl_dig_loop", 13, 10
-        .byte "_rl_dig_loop:", 13, 10
-        .byte "        cpy #0", 13, 10
-        .byte "        beq _rl_apply_sign", 13, 10
-        .byte "        sep #$20", 13, 10
-        .byte "        lda _in_buf & $ffff,x", 13, 10
-        .byte "        rep #$30", 13, 10
-        .byte "        and #$00FF", 13, 10
-        .byte "        cmp #$0030", 13, 10
-        .byte "        bcc _rl_apply_sign", 13, 10
-        .byte "        cmp #$003A", 13, 10
-        .byte "        bcs _rl_apply_sign", 13, 10
-        .byte "        sec", 13, 10
-        .byte "        sbc #$0030", 13, 10
-        .byte "        pha", 13, 10
-        .byte "        lda _in_val & $ffff", 13, 10
-        .byte "        asl a", 13, 10
-        .byte "        sta _tmp_rhs & $ffff", 13, 10
-        .byte "        asl a", 13, 10
-        .byte "        asl a", 13, 10
-        .byte "        clc", 13, 10
-        .byte "        adc _tmp_rhs & $ffff", 13, 10
-        .byte "        sta _in_val & $ffff", 13, 10
-        .byte "        pla", 13, 10
-        .byte "        clc", 13, 10
-        .byte "        adc _in_val & $ffff", 13, 10
-        .byte "        sta _in_val & $ffff", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        dey", 13, 10
-        .byte "        bra _rl_dig_loop", 13, 10
-        .byte "_rl_apply_sign:", 13, 10
-        .byte "        lda _in_neg & $ffff", 13, 10
-        .byte "        beq _rl_done", 13, 10
-        .byte "        lda _in_val & $ffff", 13, 10
-        .byte "        eor #$FFFF", 13, 10
-        .byte "        inc a", 13, 10
-        .byte "        sta _in_val & $ffff", 13, 10
-        .byte "_rl_done:", 13, 10
-        .byte "        lda _in_val & $ffff", 13, 10
-        .byte "        rts", 13, 10
-asm_readln_rt_len = * - asm_readln_rt
-
-asm_print_rt:
-        .byte 13, 10, "_print_u16_crlf:", 13, 10
-        .byte "        stz _dig_cnt & $ffff", 13, 10
-        .byte "        ldx #0", 13, 10
-        .byte "        bit #$8000", 13, 10
-        .byte "        beq _p_nonneg", 13, 10
-        .byte "        eor #$FFFF", 13, 10
-        .byte "        inc a", 13, 10
-        .byte "        sta _rem_val & $ffff", 13, 10
-        .byte "        sep #$20", 13, 10
-        .byte "        lda #'-'", 13, 10
-        .byte "        sta _num_buf & $ffff,x", 13, 10
-        .byte "        rep #$30", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        bra _p_digits", 13, 10
-        .byte "_p_nonneg:", 13, 10
-        .byte "        sta _rem_val & $ffff", 13, 10
-        .byte "_p_digits:", 13, 10
-        .byte "        ldy #$0000", 13, 10
-        .byte "_p_10k:", 13, 10
-        .byte "        lda _rem_val & $ffff", 13, 10
-        .byte "        cmp #10000", 13, 10
-        .byte "        bcc _p_10k_done", 13, 10
-        .byte "        sec", 13, 10
-        .byte "        sbc #10000", 13, 10
-        .byte "        sta _rem_val & $ffff", 13, 10
-        .byte "        iny", 13, 10
-        .byte "        bra _p_10k", 13, 10
-        .byte "_p_10k_done:", 13, 10
-        .byte "        tya", 13, 10
-        .byte "        jsr _edd", 13, 10
-        .byte "        ldy #$0000", 13, 10
-        .byte "_p_1k:", 13, 10
-        .byte "        lda _rem_val & $ffff", 13, 10
-        .byte "        cmp #1000", 13, 10
-        .byte "        bcc _p_1k_done", 13, 10
-        .byte "        sec", 13, 10
-        .byte "        sbc #1000", 13, 10
-        .byte "        sta _rem_val & $ffff", 13, 10
-        .byte "        iny", 13, 10
-        .byte "        bra _p_1k", 13, 10
-        .byte "_p_1k_done:", 13, 10
-        .byte "        tya", 13, 10
-        .byte "        jsr _edd", 13, 10
-        .byte "        ldy #$0000", 13, 10
-        .byte "_p_100:", 13, 10
-        .byte "        lda _rem_val & $ffff", 13, 10
-        .byte "        cmp #100", 13, 10
-        .byte "        bcc _p_100_done", 13, 10
-        .byte "        sec", 13, 10
-        .byte "        sbc #100", 13, 10
-        .byte "        sta _rem_val & $ffff", 13, 10
-        .byte "        iny", 13, 10
-        .byte "        bra _p_100", 13, 10
-        .byte "_p_100_done:", 13, 10
-        .byte "        tya", 13, 10
-        .byte "        jsr _edd", 13, 10
-        .byte "        ldy #$0000", 13, 10
-        .byte "_p_10:", 13, 10
-        .byte "        lda _rem_val & $ffff", 13, 10
-        .byte "        cmp #10", 13, 10
-        .byte "        bcc _p_10_done", 13, 10
-        .byte "        sec", 13, 10
-        .byte "        sbc #10", 13, 10
-        .byte "        sta _rem_val & $ffff", 13, 10
-        .byte "        iny", 13, 10
-        .byte "        bra _p_10", 13, 10
-        .byte "_p_10_done:", 13, 10
-        .byte "        tya", 13, 10
-        .byte "        jsr _edd", 13, 10
-        .byte "        lda _rem_val & $ffff", 13, 10
-        .byte "        clc", 13, 10
-        .byte "        adc #$0030", 13, 10
-        .byte "        sep #$20", 13, 10
-        .byte "        sta _num_buf & $ffff,x", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        lda #13", 13, 10
-        .byte "        sta _num_buf & $ffff,x", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        lda #10", 13, 10
-        .byte "        sta _num_buf & $ffff,x", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        rep #$30", 13, 10
-        .byte "        txy", 13, 10
-        .byte "        lda #1", 13, 10
-        .byte "        ldx #(_num_buf & $ffff)", 13, 10
-        .byte "        cop #IO_WRITE", 13, 10
-        .byte "        rts", 13, 10, 13, 10
-        .byte "_edd:", 13, 10
-        .byte "        cmp #$0000", 13, 10
-        .byte "        bne _edd_show", 13, 10
-        .byte "        ldy _dig_cnt & $ffff", 13, 10
-        .byte "        bne _edd_show", 13, 10
-        .byte "        rts", 13, 10
-        .byte "_edd_show:", 13, 10
-        .byte "        inc _dig_cnt & $ffff", 13, 10
-        .byte "        clc", 13, 10
-        .byte "        adc #$0030", 13, 10
-        .byte "        sep #$20", 13, 10
-        .byte "        sta _num_buf & $ffff,x", 13, 10
-        .byte "        rep #$30", 13, 10
-        .byte "        inx", 13, 10
-        .byte "        rts", 13, 10
-asm_print_rt_len = * - asm_print_rt
 
 asm_data_hdr:
         .byte 13, 10, "        .segment ", 34, "DATA", 34, 13, 10
@@ -4645,31 +4258,6 @@ asm_arr_prefix:     .byte "arr_"
 asm_arr_prefix_len = * - asm_arr_prefix
 asm_arr_res_mid:    .byte ":  .res "
 asm_arr_res_mid_len = * - asm_arr_res_mid
-
-asm_data_wr:
-        .byte "_rem_val: .word 0", 13, 10
-        .byte "_dig_cnt: .word 0", 13, 10
-        .byte "_num_buf: .res 8", 13, 10
-asm_data_wr_len = * - asm_data_wr
-
-asm_data_rl:
-        .byte "_in_val:  .word 0", 13, 10
-        .byte "_in_neg:  .word 0", 13, 10
-        .byte "_in_buf:  .res 16", 13, 10
-asm_data_rl_len = * - asm_data_rl
-
-asm_data_math:
-        .byte "_m_a:     .word 0", 13, 10
-        .byte "_m_b:     .word 0", 13, 10
-        .byte "_m_acc:   .word 0", 13, 10
-        .byte "_d_n:     .word 0", 13, 10
-        .byte "_d_d:     .word 0", 13, 10
-        .byte "_d_q:     .word 0", 13, 10
-        .byte "_d_r:     .word 0", 13, 10
-        .byte "_d_q_neg: .word 0", 13, 10
-        .byte "_d_r_neg: .word 0", 13, 10
-        .byte "_d_ret:   .word 0", 13, 10
-asm_data_math_len = * - asm_data_math
 
 err_io:             .byte "pas618: i/o error", 13, 10
 err_io_len = * - err_io
