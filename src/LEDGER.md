@@ -1767,3 +1767,18 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   before fs_split_path to before the MEM section and is now sized $C6E so it
   covers image offsets $1F00-$1F1F again (code grew); build.sh window check
   green.
+
+## D97 — kernel: sbrk-grow cop never resumed the task (root cause found) (2026-12-06)
+
+- Root cause of the D92 OPEN BLOCKER: k_sbrk's grow path did `pha` after
+  `adc #1023` and never `pla`'d it, so the handler's `rts` pulled the pushed
+  value as the return address instead of cop_ret — the cop "completed"
+  (P_RLEN updated) but the task was never resumed and the kernel idled.
+  Query (A=0) skipped that path, which is why only grow hung. Fix: drop the
+  stray pha (k_shrink never had one).
+- Verified on-target with a tsbrk applet (sbrk(0) query, sbrk(1024) grow,
+  IO_WRITE, exit): prints "SBRK OK" and the shell continues ("DONE").
+  rebuild.sh all 23 tests green.
+- Repro-app bug found while tracing: IO_WRITE convention is A=fd, X=buf,
+  Y=len (k_write reads fd from A); the first tsbrk draft passed them rotated
+  and failed with EBADF at kw_badf — unrelated to the hang.

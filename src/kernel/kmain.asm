@@ -2835,7 +2835,6 @@ k_sbrk:                         ; sig 40: A = bytes (0 = query); Y = old top
         beq ks_query
         clc
         adc #1023
-        pha
         lsr a
         lsr a
         lsr a
@@ -2846,7 +2845,9 @@ k_sbrk:                         ; sig 40: A = bytes (0 = query); Y = old top
         lsr a
         lsr a
         lsr a
-        sta K_P0                ; need blocks
+        sta K_P0                ; need blocks (the old pha here was never pla'd:
+                                ; the handler's rts pulled it as the return
+                                ; address and the cop never resumed the task)
         ldx K_CUR
         lda a:PCB_POOL+P_RBASE,x
         clc
