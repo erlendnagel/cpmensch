@@ -1664,3 +1664,32 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   round-trip CRCs match, ld816 relink of extracted modules exits 52,
   /tmp/as.o65 = 43 B and /tmp/sc.x65 = crc32.x65 minus 4 B, byte-exact).
 
+## D92 — Phase 3 step 5 (WIP): asm816 CODE/DATA segments + libc skeleton (2026-12-06)
+
+- asm816.asm: `.segment "CODE"/"DATA"` now separates emission — CODE bytes at
+  [0..code_len), DATA at [code_base..code_base+data_len) with code_base = final
+  pass-1 CODE length; DATA labels are stored segment-relative in pass 1 and
+  fixed up by +code_len between passes (sym_seg[] per symbol; equates are
+  constants). emit_o65 tlen = code_len+data_len. On-target output for the
+  libc test is byte-identical to the host ca65/ld65 artifact (704 B, ndiff 0);
+  t05asm/t05rng still byte-exact. (Bugs fixed along the way: emit_byte_val
+  clobbered A with seg_mode before storing tmp_byte; the pass-1 fixup loop
+  lost the symbol index in X after `asl`; ds_dot_segment compared the name
+  table in 16-bit mode.)
+- libc/: io.asm (open/close/read/write wrappers), mem.asm (sbrk/malloc/free),
+  stdio.asm (puts/puthex). Fixes: applets enter native 16-bit, so byte loops
+  mask with `and #$00FF` instead of sep #$20 (an M flip across a tick broke
+  the 8-bit loop); open() copies the path via `sta [$2c],y` (24-bit bank-0
+  pointer) because IO_OPEN reads paths as bank-0 absolute while abs,Y is
+  DBR-relative; ph_n writes through a DATA cell (IO_WRITE buffers are
+  DBR-offs). Verified on-target: tl's open/write/close produce
+  /tmp/t05lib.txt = "CP/MENSCH libc ok\r\n" byte-exact.
+- OPEN BLOCKER: the sbrk GROW cop (sig 40, A>0) never resumes the task —
+  k_sbrk grow completes (P_RLEN 64->65) but the task is left blocked and the
+  kernel idles forever; sbrk query (A=0) and IO cops return fine. Needs
+  kernel-side debugging of the cop-resume path after a P_RLEN-changing
+  handler. tests/t05lib.js + golden therefore not yet committed.
+- strings.asm on main: fixed -n option parsing (get_argv_ptr returned a
+  bank-0 absolute but readers used dp,X, double-adding D; now returns the DP
+  offset and st_file_arg adds dpbase for the kernel open) and raised the -n
+  cap to 256 (runbuf .res 256); `strings -n 6` now suppresses a 5-char string.
