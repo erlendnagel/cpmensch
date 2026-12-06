@@ -62,7 +62,9 @@ st_stdin_dash_8:
 st_opt_n_8:
         rep #$30
         jsr parse_min_run_opt
-        bcs st_usage_err
+        bcc ps_not_usg_err
+        brl st_usage_err
+ps_not_usg_err:
         inc arg_idx & $ffff
         bra st_arg_loop
 
@@ -149,9 +151,13 @@ ps_read_loop:
         ldx #(inbuf & $ffff)
         ldy #512
         cop #IO_READ
-        bcs ps_err
+        bcc ps_not_rd_err
+        brl ps_err
+ps_not_rd_err:
         cmp #0
-        beq ps_eof
+        bne PS_not_eof
+        brl ps_eof
+ps_not_eof:
         sta rlen & $ffff
         lda #0
         sta ridx & $ffff
