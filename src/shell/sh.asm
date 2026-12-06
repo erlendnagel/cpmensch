@@ -2991,6 +2991,13 @@ ex_pipe:
         rep #$30                ; entered via jmp from 16-bit code; pin the mode
         lda #0
         sta pix & $ffff
+        ldx #0                   ; clear parent's open-pipe flags (D88)
+ep_zo:  stz pr_open & $ffff,x
+        stz pw_open & $ffff,x
+        inx
+        inx
+        cpx #6
+        bcc ep_zo
 ep_mk:  lda pix & $ffff
         clc
         adc #1
@@ -3006,6 +3013,9 @@ ep_mk:  lda pix & $ffff
         sta pr & $ffff,x
         tya
         sta pw & $ffff,x
+        lda #1
+        sta pr_open & $ffff,x   ; parent holds both ends right after IO_PIPE
+        sta pw_open & $ffff,x
         inc pix & $ffff
         bra ep_mk
 brp_err: jmp ep_err
@@ -3056,6 +3066,7 @@ ep_wo_d: ; close the parent's read end right away: children inherit only
         tax
         lda pr & $ffff,x
         cop #IO_CLOSE
+        stz pr_open & $ffff,x   ; parent's read end is gone (D88)
         ; wire stdout to next pipe unless the stage has '>'/'>>'
 ep_wo:  lda pmore & $ffff
         beq ep_red
@@ -3076,6 +3087,7 @@ ep_wo_c: ; close the parent's write end (dup'd to fd 1 above, or unused
         tax
         lda pw & $ffff,x
         cop #IO_CLOSE
+        stz pw_open & $ffff,x   ; parent's write end is gone (D88)
 ep_red: jsr apply_redirs
         bcs ep_fail
         jsr run_word
@@ -3107,14 +3119,20 @@ ep_cl:  lda pix2 & $ffff
         lda pix2 & $ffff
         asl a
         tax
-        lda pr & $ffff,x
+        lda pr_open & $ffff,x   ; close only ends the parent still holds:
+        beq ep_clp               ; fd numbers get reused, so an unconditional
+        lda pr & $ffff,x         ; close could hit a live pipe fd (D88)
         cop #IO_CLOSE
-        lda pix2 & $ffff
+        stz pr_open & $ffff,x
+ep_clp: lda pix2 & $ffff
         asl a
         tax
+        lda pw_open & $ffff,x
+        beq ep_cln
         lda pw & $ffff,x
         cop #IO_CLOSE
-        inc pix2 & $ffff
+        stz pw_open & $ffff,x
+ep_cln: inc pix2 & $ffff
         bra ep_cl
 ep_cld: lda #1
         ldx #(errsyn & $ffff)
@@ -3349,6 +3367,7 @@ restore_redirs:
         beq rs_1
         ldx #0
         cop #IO_DUP
+        bcs rs_1                ; dup-back failed: keep rsv0 open (D88)
         lda rsv0 & $ffff
         cop #IO_CLOSE
         lda #$FFFF
@@ -3358,6 +3377,7 @@ rs_1:   lda rsv1 & $ffff
         beq rs_d
         ldx #1
         cop #IO_DUP
+        bcs rs_d                ; dup-back failed: keep rsv1 open (D88)
         lda rsv1 & $ffff
         cop #IO_CLOSE
         lda #$FFFF
@@ -3886,6 +3906,8 @@ rop:     .res 4
 rpath:   .res 8
 pr:      .res 6                ; pipe read fds, up to 3
 pw:      .res 6                ; pipe write fds
+pr_open: .res 6                ; 1 per pipe while the PARENT still holds pr[i]
+pw_open: .res 6                ; 1 per pipe while the PARENT still holds pw[i]
 pid:     .res 8                ; stage pids, up to 4
 keybuf:  .byte 0
 varval:  .res 192
