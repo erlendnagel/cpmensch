@@ -1335,3 +1335,26 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Now: ca65 0 errors, ld65 links 18862 B; removed from SKIP_WIP, packed as
   /bin/cpp.x65 + doc/cpp.MD. Smoke test: `cpp -x asm -o - /t.asm` runs to
   completion on-target without crashing. rebuild.sh 17/17 green, fsck clean.
+
+## D78 — Phase 3 step 1: asm618 locked with on-target acceptance test t05asm (2026-12-06)
+- New tests/t05asm.js golden: boots the emulated machine, runs
+  `asm618 < /t05.asm > /out.x65` in the shell, then verifies byte-exact
+  console output (tests/golden/t05asm.console.txt) AND reads /out.x65 back
+  out of the emulated SD image (hd6fs v3 reader inline; write-through cache
+  makes m.ch.sd authoritative) and byte-compares it against the host
+  ca65/ld65 reference build/t05ref.x65. Result: 62/62 bytes identical
+  (crc32 32CDA0D7 on target == zlib crc32 of the reference on host).
+- Sample tests/input/t05asm.asm is packed as /tmp/t05.asm by build.sh (mksd
+  specs split on the FIRST '/' only, so a leading '/' lands the file at
+  root under a literal "tmp/t05.asm" name — "tmp/t05.asm=..." is the right
+  form; /tmp keeps `ls /` goldens untouched) and kept in the asm618/ca65
+  common subset (labels alone on a line, 16-bit immediates, abs addressing,
+  label branches, .BYTE/.WORD). Host reference built via a generated
+  wrapper (.setcpu 65816/.p816/.a16/.i16 + .include; .smart on does NOT
+  widen #$1234 to 16-bit, .a16/.i16 is required) linked with applet.cfg,
+  then wrapped in asm618's exact o65 emitter layout (zero dbase/stack
+  fields, no trailing reloc bytes) so the full file compares byte-for-byte.
+- Test bugs found and fixed while wiring: dirent ino must be read from the
+  dir buffer, not the image (u16(off+2) hit the wrong array); m.ch.sd is a
+  Uint8Array, so block copies use subarray/set, not Buffer.copy.
+- No asm618 source changes were needed. rebuild.sh 18/18 green.

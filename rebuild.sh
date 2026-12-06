@@ -34,6 +34,10 @@ for f in \
   tests/t02pipe.js \
   tests/t03pipe.js \
   tests/t04applets.js \
+  tests/t05asm.js \
+  tests/input/t05asm.asm \
+  tests/input/t05asm.txt \
+  tests/golden/t05asm.console.txt \
   tests/t02utils.js \
   tests/t02cp.js \
   tests/t02sys.js \
