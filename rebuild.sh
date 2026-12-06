@@ -42,6 +42,10 @@ for f in \
   tests/t05ar.js \
   tests/input/t05ar.txt \
   tests/golden/t05ar.console.txt \
+  tests/t05lib.js \
+  tests/input/t05lib.txt \
+  tests/golden/t05lib.console.txt \
+  tests/input/t05lib.asm \
   tests/input/t05ld.txt \
   tests/input/t05ld1.asm \
   tests/input/t05ld2.asm \
