@@ -1712,3 +1712,11 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   _main_start (`lda #$0006 / sta v_x / lda v_x / jsr _prt_u16 & $ffff` /
   `cop #PROC_EXIT`) + DATA segment with v_x.
 - Error strings renamed pas618 -> pas816.
+## D93 — emulator: plain (dp) indirect opcode family (2026-12-06)
+
+- emu/mensch.js: added the unindexed (dp) addressing-mode opcodes that were
+  missing entirely — LDA $B2, STA $92, AND $32, ORA $12, EOR $52, ADC $72,
+  SBC $F2, CMP $D2 — all via the existing ea("dpInd") effective-address
+  helper. pas816 (which emits `lda (dp)`-style accesses) previously crashed
+  on-target with "unimplemented opcode $92"; with these cases it runs and
+  emits its prologue. Existing tests unaffected (rebuild.sh green).
