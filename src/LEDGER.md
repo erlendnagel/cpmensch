@@ -1484,3 +1484,25 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   MVN/MVP/JML/JMPL/JML are not in the byte-compare sample because ca65's
   syntax for them differs ($xx0000 bank operands / jml=$5C naming).
 - rebuild.sh 20/20 green.
+
+## D85 — k_note scratch fix; kw_sd0 zero-pad; rf_stk re-verified (2026-12-06)
+
+- k_note (sig 22): the note-value store recomputed its address in 8-bit mode
+  after a stray `lda K_P2 / sta K_TMP`, so K_TMP's high byte was stale and
+  `lda a:PCB_POOL+P_DP,x` read only P_DP's low byte — the value could land at
+  a garbage address. Fixed: drop the stray store, recompute DP+$14 in 16-bit
+  (rep #$30) before the sep #$20 value store.
+- Frame patches re-verified against the emulator (pull-increment S semantics):
+  saved frame from P_SP is [DBR 1, X 2-3, Y 4-5, A 6-7, P 8, PC 9-10, PBR 11],
+  which is exactly what switch_out's plb/plx/ply/pla/rti pulls and what
+  patch_frame (A +6, Y +4, P +8) and k_block_at (PC +9-10) patch — no
+  misalignment there. rf_stk likewise already produces the byte-for-byte
+  switch_out layout (D75 final: copy S+3 -> child_sp+2, DBR at child_sp+1,
+  Y at child_sp+4, A at child_sp+6, P_SP = child_sp); re-derived and
+  confirmed, no change needed.
+- kw_sd0 (raw /dev/sd0 block write): SDSCRATCH is now zeroed (256 x 16-bit
+  stores) before copying min(len,512) bytes, so a partial block write pads
+  with zeros instead of stale scratch data. O_POS remains a raw LBA (both
+  kr_sd0/kw_sd0 use it as K_LBA and inc by 1 per 512 B block) — block-aligned
+  raw semantics unchanged. Also removed two no-op `lda K_P0 / sta K_P0` and a
+  duplicate get_dbr in the copy setup.
