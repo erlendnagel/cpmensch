@@ -1445,3 +1445,22 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - On-target triggering is limited by the 64 B console RX ring (~62 B input),
   so the caps are verified by inspection + no golden regressions.
   rebuild.sh 20/20 green.
+
+## D82 — sh: df_wl LINE_DP/linebuf offset fix, # comments, re-entrant .rc scripts (2026-12-06)
+- df_wl read the word list from linebuf with LINE_DP-based offsets
+  (liststart/closep), but exec_line strips leading spaces only in the
+  LINE_DP copy, so leading whitespace shifted the read (2 spaces -> first
+  loop word read as "n"). do_for now copies LINE_DP[0..64) into linebuf
+  before the loop (df_al), so linebuf matches the LINE_DP offsets;
+  df_runbody still rewrites LINE_DP per iteration, linebuf stays stable.
+  Verified: `for ( i in a b ) { echo $i }` prints a/b with 0, 1 and 2
+  leading spaces (2 spaces printed "n a b" before).
+- exec_line now truncates the staged line at the first '#' (full-line and
+  end-of-line comments) — helps /etc/rc.cmd and .rc scripts. Note: '#'
+  inside quotes is also cut (documented limitation).
+- run_script/run_rc are now re-entrant: they save flen/fcur/rfd plus the
+  whole filebuf into filebufsv before loading the script, and restore all
+  four after run_file_lines, so a .rc line invoking another .rc no longer
+  corrupts the outer script's buffer/cursor. Verified on-target:
+  `echo t > /bin/u.rc` then `u` prints T.RC (u.rc -> t.rc nesting).
+- rebuild.sh 20/20 green.

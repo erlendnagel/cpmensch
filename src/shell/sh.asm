@@ -335,6 +335,8 @@ ex_skip: lda linebuf & $ffff,y
 ex_c0:  ldx #0
 ex_c:   lda linebuf & $ffff,y
         beq ex_cd
+        cmp #'#'                ; full-line / end-of-line comment
+        beq ex_cd
         sta LINE_DP,x           ; dp,X
         inx
         iny
@@ -1782,6 +1784,15 @@ df_bcd: lda #0
         ; run: for each word in [liststart, closep): set varval, run body
         lda #1
         sta foract & $ffff
+        ; align linebuf with LINE_DP (exec_line stripped leading spaces into
+        ; LINE_DP): liststart/closep are LINE_DP offsets, so df_wl must index
+        ; a linebuf with identical content (df_runbody rewrites LINE_DP)
+        ldx #0
+df_al:  lda LINE_DP,x
+        sta linebuf & $ffff,x
+        inx
+        cpx #64
+        bne df_al
         ldx liststart & $ffff
 df_wl:  lda linebuf & $ffff,x   ; word list scanned from linebuf: df_runbody rewrites LINE_DP
         beq df_wdone
@@ -3613,6 +3624,19 @@ rfl_d:  rts
 ; ARGV_TBL/argc, saves+restores cwd and the param table, runs the lines ----
 run_script:
         rep #$30                ; rfd already stored by the caller (rw_run)
+        ; save outer script file state (re-entrancy: this load clobbers filebuf)
+        lda flen & $ffff
+        sta flensv & $ffff
+        lda fcur & $ffff
+        sta fcursv & $ffff
+        lda rfd & $ffff
+        sta rfdsav & $ffff
+        ldx #0
+rs_fsv: lda filebuf & $ffff,x
+        sta filebufsv & $ffff,x
+        inx
+        cpx #4096
+        bne rs_fsv
         ; save cwd (DP $60, 128 B) and params
         ldx #0
 rs_csv: lda $60,x
@@ -3706,6 +3730,19 @@ rs_ad:  lda #0
 rs_prun:
         ; run the script lines
         jsr run_file_lines
+        ; restore outer script file state
+        ldx #0
+rs_frs: lda filebufsv & $ffff,x
+        sta filebuf & $ffff,x
+        inx
+        cpx #4096
+        bne rs_frs
+        lda flensv & $ffff
+        sta flen & $ffff
+        lda fcursv & $ffff
+        sta fcur & $ffff
+        lda rfdsav & $ffff
+        sta rfd & $ffff
         ; restore cwd + params
         ldx #0
 rs_crs: lda cwdsv & $ffff,x
@@ -3740,6 +3777,19 @@ rr_p:   txa
         rep #$30
         bra rr_p
 rr_pd:  rep #$30
+        ; save outer script file state (re-entrancy via run_rc's lines)
+        lda flen & $ffff
+        sta flensv & $ffff
+        lda fcur & $ffff
+        sta fcursv & $ffff
+        lda rfd & $ffff
+        sta rfdsav & $ffff
+        ldx #0
+rr_fsv: lda filebuf & $ffff,x
+        sta filebufsv & $ffff,x
+        inx
+        cpx #4096
+        bne rr_fsv
         lda dpbase & $ffff
         clc
         adc #LINE_DP
@@ -3773,6 +3823,19 @@ rr_p0d: lda #0
         rep #$30
         stz pcount & $ffff
         jsr run_file_lines
+        ; restore outer script file state
+        ldx #0
+rr_frs: lda filebufsv & $ffff,x
+        sta filebuf & $ffff,x
+        inx
+        cpx #4096
+        bne rr_frs
+        lda flensv & $ffff
+        sta flen & $ffff
+        lda fcursv & $ffff
+        sta fcur & $ffff
+        lda rfdsav & $ffff
+        sta rfd & $ffff
 rr_done: rts
         .segment "DATA"
 dpbase:  .word 0
@@ -3891,6 +3954,12 @@ bodyend: .word 0
 linebuf: .res 256
 pathbuf: .res 128
 filebuf: .res 4096
+; run_script/run_rc re-entrancy: a script line may invoke another .rc, so the
+; outer script's file state is saved/restored around the nested run
+flensv:  .word 0
+fcursv:  .word 0
+rfdsav:  .word 0
+filebufsv: .res 4096
 rcpath:  .byte "/etc/rc.cmd",0
 errmsg:  .byte "sh: not found",13,10
 errmsglen = *-errmsg
