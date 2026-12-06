@@ -39,6 +39,9 @@ for f in \
   tests/t05rng.js \
   tests/t05cpp.js \
   tests/t05ld.js \
+  tests/t05ar.js \
+  tests/input/t05ar.txt \
+  tests/golden/t05ar.console.txt \
   tests/input/t05ld.txt \
   tests/input/t05ld1.asm \
   tests/input/t05ld2.asm \

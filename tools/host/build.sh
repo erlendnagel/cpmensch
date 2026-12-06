@@ -119,6 +119,24 @@ struct.pack_into("<H", hdr, 10, len(text))   # tlen; tbase and all other fields 
 tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
 open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
 PYEOF
+# Phase 3 step 4 script (tests/t05ar.js): ar c/t/x round-trip of the two
+# ld816 fixture modules, relink+run the extracted copies, strip an object
+# and a live applet. Run via `/tmp/t.cmd` (console input ring is ~62 B).
+cat > build/t05ar.cmd <<'CMDEOF'
+ar c /tmp/l.a65 /tmp/a.o65 /tmp/b.o65
+ar t /tmp/l.a65
+ar x /tmp/l.a65 /tmp
+crc32 /tmp/a.o65
+crc32 /tmp/b.o65
+ld816 /tmp/a.o65 /tmp/b.o65 > /o
+cp /o /bin/o.x65
+o
+echo $?
+strip /tmp/a.o65 /tmp/as.o65
+strip /bin/crc32.x65 /tmp/sc.x65
+cp /tmp/sc.x65 /bin/sc.x65
+sc /tmp/l.a65
+CMDEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
 # Phase 2 step 6 acceptance)
 printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
@@ -137,5 +155,6 @@ python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/a.o65=tests/input/t05ld1.o65" \
   "tmp/b.o65=tests/input/t05ld2.o65" \
   "tmp/ld1.asm=tests/input/t05ld1.asm" \
-  "tmp/ld2.asm=tests/input/t05ld2.asm" $DOCS
+  "tmp/ld2.asm=tests/input/t05ld2.asm" \
+  "tmp/t.cmd=build/t05ar.cmd" $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img
