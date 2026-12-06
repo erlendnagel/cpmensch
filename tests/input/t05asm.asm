@@ -22,6 +22,13 @@ SUB:
         LDA $10,S
         STA ($20,S),Y
         ORA ($30,S),Y
+        LDA ($40)
+        STA ($50)
+        AND ($20)
+        LDA [$60]
+        STA [$70]
+        LDA [$80],Y
+        STA [$90],Y
         RTL
         TXY
         TYX
