@@ -1693,3 +1693,22 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   bank-0 absolute but readers used dp,X, double-adding D; now returns the DP
   offset and st_file_arg adds dpbase for the kernel open) and raised the -n
   cap to 256 (runbuf .res 256); `strings -n 6` now suppresses a 5-char string.
+
+## D94 — pas816: DP cells clobbered the kernel fd table; var-block branch inverted (2026-12-06)
+
+- pas816.asm hardcoded its two DP scratch cells at $40/$42 — but the kernel
+  owns task-DP $40+ (FDTBL $40, cwd $60; kmain.asm:195). Every keyword match
+  (`sta kw_ptr`) overwrote fd 1's OFT index, so after the first token every
+  IO_WRITE to fd 1 returned EINVAL (silently — fd 2 is /dev/nul) and the
+  compile appeared to hang/fail with no message. Moved tmp_addr=$02,
+  kw_ptr=$04 (same convention as cpp.asm: DP scratch below $40, $10/$12 are
+  argc/argv). Symptom chain confirmed by emulator single-step tracing:
+  k_write -> fd_to_oft read OFT index $7c (124, out of the 64-entry pool).
+- parse_var_decl_block: after a group's `;` the IDENT test was inverted —
+  `var x: integer; begin ... end.` jumped back into pv_group on `begin` and
+  failed. Now: IDENT -> another group, otherwise the var block ends.
+- Verified on-target: `program t; begin end.`, var decl, `x := 6`,
+  `writeln(x)` all compile (exit 0); full program emits prologue +
+  _main_start (`lda #$0006 / sta v_x / lda v_x / jsr _prt_u16 & $ffff` /
+  `cop #PROC_EXIT`) + DATA segment with v_x.
+- Error strings renamed pas618 -> pas816.
