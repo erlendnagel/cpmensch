@@ -100,7 +100,7 @@ st_process_fd:
 
 st_next_arg:
         inc arg_idx & $ffff
-        bra st_arg_loop
+        brl st_arg_loop
 
 st_check_stdin:
         lda saw_file & $ffff
