@@ -1562,3 +1562,22 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   (fd_set $00FF).
 - rebuild.sh 21/21 green; wrap-path smoke: long input lines with ring wrap
   keep the shell consistent (halted=0).
+
+## D88 — sh: explicit pipe-end cleanup in ex_pipe; restore_redirs dup carry checks (2026-12-06)
+
+- IO_DUP ABI confirmed from k_dup: A = src fd, X = dst fd ($FF = lowest
+  free); returns the new/target fd in A (sts 7), C=0 ok / C=1+errno.
+  save01, do_redir (dr_dup) and ex_pipe's wiring dups already check carry;
+  restore_redirs did not — on a failed dup-back it would still close the
+  saved fd and lose the original fd 0/1. Now `bcs` skips the close and
+  leaves rsv0/rsv1 set so a later restore retries.
+- ex_pipe ep_err closed pr[0..pix-1]/pw[0..pix-1] unconditionally, but the
+  parent already closed pr[stg-1]/pw[stg] during wiring; fd numbers are
+  reused by fd_alloc, so a stale cell could close a LIVE pipe fd (premature
+  EOF for a running stage). The parent now tracks open ends in pr_open[]/
+  pw_open[] (set at IO_PIPE, cleared when the parent closes its end), and
+  ep_err closes only flagged cells.
+- Verified: 2-stage error path `nosuchcmd | cat` prints "sh: not found" and
+  the shell stays alive; rebuild.sh 21/21 green. Note: 3-stage pipes
+  (`echo hello | cat | wc`) hang — pre-existing on main (pipe reader
+  wakeup/EBADF issue, tracked in D86 notes), unchanged by this commit.
