@@ -13,6 +13,7 @@ IO_READ   = 64
 IO_WRITE  = 66
 O_RDONLY  = $0001
 MIN_RUN   = 4
+MAX_MIN_RUN = 256             ; -n cap: runbuf must hold min_run bytes
 
         .segment "CODE"
 start:
@@ -34,7 +35,9 @@ start:
 st_arg_loop:
         lda arg_idx & $ffff
         cmp argc_save & $ffff
-        bcs st_check_stdin
+        bcc st_arg_have
+        brl st_check_stdin
+st_arg_have:
 
         jsr get_argv_ptr
         sta cur_arg & $ffff
@@ -74,6 +77,10 @@ st_file_arg:
         lda #1
         sta saw_file & $ffff
         ldx cur_arg & $ffff
+        txa
+        clc
+        adc dpbase & $ffff
+        tax                     ; X = bank-0 absolute of path (kernel reads bank 0)
         lda #O_RDONLY
         cop #IO_OPEN
         bcc st_file_ok
@@ -247,10 +254,8 @@ get_argv_ptr:
         clc
         adc argv_dp & $ffff
         tax
-        lda $00,x
-        clc
-        adc dpbase & $ffff
-        rts
+        lda $00,x               ; argv[i] DP offset (callers read via dp,X;
+        rts                     ; st_file_arg adds dpbase for the kernel open)
 
 parse_min_run_opt:
         lda cur_arg & $ffff
@@ -308,7 +313,7 @@ pmo_end:
         beq pmo_err
         lda acc_val & $ffff
         beq pmo_err
-        cmp #MIN_RUN+1
+        cmp #MAX_MIN_RUN+1
         bcs pmo_err
         sta min_run & $ffff
         clc
@@ -464,7 +469,7 @@ runlen:    .word 0
 outpos:    .word 0
 had_err:   .word 0
 ch:        .word 0
-runbuf:    .res MIN_RUN
+runbuf:    .res MAX_MIN_RUN
 inbuf:     .res 512
 outbuf:    .res 512
 
