@@ -1817,3 +1817,41 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tl exercises malloc_init/open/write/close/puts via sbrk, crc32 checks
   /tmp/t05lib.txt). Golden tests/golden/t05lib.console.txt: "LIB OK",
   crc32 989F0A83, DONE. rebuild.sh 24 tests green.
+
+## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
+
+- eoo_trel (obj trailer emission) ran with M=8-bit: eoo_unl's sym_flags probe
+  does sep #$20 and the beq-taken path never rep #$30 before bcs eoo_trel, so
+  the first lda #imm at eoo_trel executed as 8-bit and the CPU jumped into an
+  operand byte (emulator "unimplemented opcode $47"). Fix: rep #$30 at eoo_trel.
+- .global exports never appeared in obj-mode output: directives dispatch in
+  pass 2 (labels are only defined in pass 1), and pass 2 re-ran .global which
+  re-set DECL (bit2) after the define had cleared it, so the export scan
+  (flags&7==2) missed every defined global and ld816 reported "undefined
+  symbol" for crt0's _main import. Fix: export scan now tests EXPORT set and
+  EXTERNAL clear (flags&3==2), ignoring DECL. Verified on-target: minimal
+  `.global foo / foo: rts` now exports FOO (seg 2, val 0).
+- Both reproduced only in obj mode, which no golden exercised before (the t05ld
+  fixtures are host-built) — exactly the latent-bug class step 1 anticipated.
+
+## D101 — Phase 3 step 6a closed: cc816 stage 1a + libc crt0 + tests/t05cc.js (2026-12-06)
+
+- src/applets/cc816.asm: native C compiler, stage 1a. Accepts a single
+  `int <name>(void) { return <const-expr>; }` (decimal/0x literals, unary -,
+  binary + - * / %, parens, // comments), fully constant-folded (brief 6),
+  emits .s text on fd 1 (stdin on fd 0), diagnostics to fd 2 + exit 1.
+  Bugs fixed during bring-up: pe_l/pt_l must test cur_tok via cpx (lda clobbers
+  the accumulator), pf_int/pf_par must preserve A across lexer_next_token
+  (lexer clobbers A), udivmod must rol the quotient bit per iteration (inc was
+  a subtraction counter), emit_hex16 first nibble is bits 15-12 (xba+lsr).
+- src/libc/crt0.asm: C startup per canvas 19 (argc/argv from DP $10/$12,
+  jsr _main, cop #4 PROC_EXIT). malloc_init/stdio_init deferred to step 6b,
+  when the libc modules gain .global exports for cross-module linking (adding
+  .global to the single-TU-included libc sources would flip t05lib's output to
+  obj mode).
+- tests/t05cc.js golden: on-target cc816 -> asm816 -> ld816(crt0.o65+t.o65) ->
+  /bin/tc.x65 -> tc -> echo $? prints 48 for `6*9 - 8/4 - (2+2)`; crc32 of the
+  emitted .s (A198D2BB) pins the assembly artifact. rebuild.sh 25 tests green.
+- Harness note: the console input ring holds ~62 B per injected batch — drive
+  multi-command sessions via a packed /tmp/*.cmd script (as t05ar/t05lib do),
+  not by injecting many console lines.

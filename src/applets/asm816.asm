@@ -2003,7 +2003,8 @@ add_symbol:
         bcc LBR108
         jmp as_full
 as_dup:
-        ; a .global/.import-declared symbol (flag bit2) may be defined later
+        ; a .global/.import-declared symbol (flag bit2) may be defined later;
+        ; bit3 (DEFINED) means pass 2 re-defines it -- same value, no error
         lda sym_idx & $ffff
         tax
         sep #$20
@@ -3000,16 +3001,20 @@ dssl:   sta ds_flag & $ffff
 dssl_loop:
         jsr skip_ws_inline
         jsr peek_byte
-        bcs dssl_done
+        bcc dssl_lc
+        jmp dssl_done
+dssl_lc:
         cmp #$000A
-        beq dssl_done
+        beq dssl_lx
         cmp #$000D
-        beq dssl_done
+        beq dssl_lx
         cmp #$003B
-        beq dssl_done
+        beq dssl_lx
         jsr parse_token
         bne dssl_have
         jmp ds_fail
+dssl_lx:
+        jmp dssl_done
 dssl_have:
         jsr lookup_symbol
         bcs dssl_add
@@ -3253,6 +3258,7 @@ eoo_unn:
 
 ; text reloc table, then data reloc table
 eoo_trel:
+        rep #$30                ; eoo_unl's sym_flags probe left M=8-bit
         lda trel_cnt & $ffff
         sta eoo_cnt & $ffff
         lda #(trel_off & $ffff)
@@ -3284,8 +3290,8 @@ eoo_exc:
         tax
         sep #$20
         lda sym_flags & $ffff,x
-        and #$07
-        cmp #$02
+        and #$03                ; EXPORT set, EXTERNAL clear (DECL may remain set
+        cmp #$02                ; by pass 2 re-reading .global -- D101)
         beq eoo_exy
         rep #$30
         bra eoo_exn
@@ -3307,7 +3313,7 @@ eoo_exl:
         tax
         sep #$20
         lda sym_flags & $ffff,x
-        and #$07
+        and #$03
         cmp #$02
         beq eoo_exw2
         rep #$30
