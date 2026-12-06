@@ -1632,3 +1632,35 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   true-global cells (K_CUR, K_RQ_*, K_SDQ_*, K_CONH/TAIL, ...) to a:KDP+...
   absolute form inside handlers. The save/restore pool gives the same
   semantics today at a fraction of the diff.
+## D91 — Phase 3 step 4: ar + strip applets (2026-12-06)
+
+- New applets src/applets/ar.asm and src/applets/strip.asm, acceptance test
+  tests/t05ar.js (+ tests/input/t05ar.txt, tests/golden/t05ar.console.txt,
+  wired into rebuild.sh and tools/host/build.sh as /tmp/t.cmd).
+  ar: dialect "a65" ver 1, count u16 @4, per member u8 namelen + basename +
+  u32 size + verbatim bytes; `ar c`/`ar t`/`ar x [dir]`. strip: copies o65
+  hdr(26)+TLV+text+data, drops trailing aux (objects: symbol tables; execs:
+  reloc terminator); stripped exec still runs (verified: sc /tmp/l.a65).
+- Bugs fixed while bringing them up:
+  - ar.asm: ar_list/ar_extract started the cursor at 6 instead of 4, so the
+    member count was read from the first member's namelen; ar x composed the
+    output path into a DATA (applet-bank) buffer but IO_OPEN reads paths as
+    bank-0 absolute — now composed at DP page $48 (PATH_DP, cap $70-$48)
+    and opened via open_dp_path.
+  - strip.asm: the text+data copy ran under sep #$20, truncating bodies
+    >255 B to their low byte (crc32.x65 972 B -> 199 B); now a 16-bit
+    countdown. Body copy also started on the TLV terminator byte (off by
+    one) — iny past it at st_body.
+  - cp.asm: wrbuf re-zeroed woff with `stz`, which is 8-bit in the emulator,
+    so the high byte survived (woff=512) and the second chunk wrote
+    len = 460-512 = 65484, making fs_write loop and zero the file's first
+    block. Now `lda #0 / sta woff` (16-bit).
+  - kmain.asm li_avc (PROC_NEW argv copy): 16-bit (dp),y access with BOTH
+    the pointer and y incremented per iteration made string termination
+    depend on stale bytes past the NUL — child argv could be silently
+    corrupted (observed: strip's 2nd invocation opened
+    "/bin/crc32.x6/tmp/sc.x65"). Now a byte-wise copy with a single index.
+- Verified: rebuild.sh all green incl. t05ar (console byte-exact, ar
+  round-trip CRCs match, ld816 relink of extracted modules exits 52,
+  /tmp/as.o65 = 43 B and /tmp/sc.x65 = crc32.x65 minus 4 B, byte-exact).
+

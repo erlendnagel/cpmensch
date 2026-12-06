@@ -108,7 +108,8 @@ cp_err3: lda #(em_io & $ffff)
 cp_ex:  cop #PROC_EXIT
 
 ; wrbuf: write wlen bytes from DP offset wptr to fd wfd (partial/EAGAIN-safe)
-wrbuf:  stz woff & $ffff
+wrbuf:  lda #0                  ; stz is 8-bit in the emulator: a 16-bit cell
+        sta woff & $ffff        ; re-zeroed here needs a real 16-bit store
 wr_l:   lda wlen & $ffff
         sec
         sbc woff & $ffff

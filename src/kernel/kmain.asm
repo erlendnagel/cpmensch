@@ -2543,21 +2543,28 @@ li_av:  cpy K_L9
         lda K_P1
         sta K_TMP               ; dest cursor (absolute bank-0)
         ldy #0
-li_avc: lda (K_TMP2),y
-        sta (K_TMP),y
+li_avc: sep #$20                ; byte-wise copy, single index: a 16-bit access
+        lda (K_TMP2),y          ; with ptr+y both advancing misses an odd-offset
+        sta (K_TMP),y           ; NUL (stale bytes past it decide termination)
+        rep #$30
         beq li_avn
-        inc K_TMP2
-        inc K_TMP
-        lda K_TMP
+        iny
+        tya
+        clc
+        adc K_P1
         sec
         sbc K_L6
         cmp #$00E0              ; strings must not overrun the argv table at DP $E0
         bcs li_avt              ; (or the next task's DP page past $FF) (ledger D72)
-        iny
-        bne li_avc
-li_avt: lda #0
+        bra li_avc
+li_avt: sep #$20
+        lda #0
         sta (K_TMP),y           ; terminate truncated string
-li_avn: lda K_TMP
+        rep #$30
+li_avn: tya                     ; y = NUL index; next word starts after it
+        clc
+        adc K_P1
+        inc a
         sta K_P1
         ldy K_P4
         iny
