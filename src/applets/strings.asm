@@ -1,4 +1,4 @@
-; strings.x65 - Base utility: strings [file]
+; strings.x65 - Base utility: strings [file] ...
 ; Emits sequences of >= 4 printable chars (or tab) followed by CRLF.
 ; Reads argv[1] if given, else stdin (fd 0).
 ; Entry (canvas 19): A=0, X=argv table DP off, Y=argc, fd 0/1/2 = con.
@@ -8,6 +8,7 @@
 
 PROC_EXIT = 4
 IO_OPEN   = 60
+IO_CLOSE  = 62
 IO_READ   = 64
 IO_WRITE  = 66
 O_RDONLY  = $0001
@@ -18,50 +19,147 @@ start:
         rep #$30
         tdc
         sta dpbase & $ffff
+        stx argv_dp & $ffff
+        sty argc_save & $ffff
 
-        stz fd & $ffff          ; default fd = 0 (stdin)
-        stz runlen & $ffff      ; current run length
-        stz outpos & $ffff      ; staged output bytes in outbuf
+        lda #MIN_RUN
+        sta min_run & $ffff
+        stz runlen & $ffff
+        stz outpos & $ffff
         stz had_err & $ffff
+        lda #1
+        sta arg_idx & $ffff
+        stz saw_file & $ffff
 
-        cpy #2                  ; argc >= 2 -> open argv[1]
-        bcc st_read_loop
+st_arg_loop:
+        lda arg_idx & $ffff
+        cmp argc_save & $ffff
+        bcs st_check_stdin
 
-        txa
-        clc
-        adc #2                  ; &argv[1] in caller DP
-        tax
-        lda $00,x               ; dp,X: argv[1] DP offset
-        clc
-        adc dpbase & $ffff      ; bank-0 address of path string
-        tax
+        jsr get_argv_ptr
+        sta cur_arg & $ffff
+
+        sep #$20
+        ldx cur_arg & $ffff
+        lda $0000,x
+        cmp #'-'
+        bne st_file_arg_8
+        inx
+        lda $0000,x
+        beq st_stdin_dash_8
+        cmp #'n'
+        beq st_opt_n_8
+        rep #$30
+        bra st_file_arg
+
+st_stdin_dash_8:
+        rep #$30
+        lda #1
+        sta saw_file & $ffff
+        stz fd & $ffff
+        bra st_process_fd
+
+st_opt_n_8:
+        rep #$30
+        jsr parse_min_run_opt
+        bcs st_usage_err
+        inc arg_idx & $ffff
+        bra st_arg_loop
+
+st_file_arg_8:
+        rep #$30
+st_file_arg:
+        lda #1
+        sta saw_file & $ffff
+        ldx cur_arg & $ffff
         lda #O_RDONLY
         cop #IO_OPEN
-        bcc st_ok1
-        jmp st_open_err
-st_ok1:
+        bcc st_file_ok
+        inc had_err & $ffff
+        lda #(err_open & $ffff)
+        ldx #err_open_len
+        jsr write_stderr
+        inc arg_idx & $ffff
+        bra st_arg_loop
+
+st_file_ok:
         sta fd & $ffff
 
-st_read_loop:
+st_process_fd:
+        stz runlen & $ffff
+        stz rlen & $ffff
+        stz ridx & $ffff
+        jsr process_stream
+        bcs st_stream_io_err
+
+        lda fd & $ffff
+        beq st_next_arg
+        cop #IO_CLOSE
+
+st_next_arg:
+        inc arg_idx & $ffff
+        bra st_arg_loop
+
+st_check_stdin:
+        lda saw_file & $ffff
+        bne st_finish
+        stz fd & $ffff
+        stz runlen & $ffff
+        stz rlen & $ffff
+        stz ridx & $ffff
+        jsr process_stream
+        bcs st_stream_io_err
+
+st_finish:
+        jsr flush_outbuf
+        bcs st_finish_io_err
+        lda had_err & $ffff
+        bne st_exit_err
+        lda #0
+        cop #PROC_EXIT
+
+st_stream_io_err:
+        inc had_err & $ffff
+        lda #(err_io & $ffff)
+        ldx #err_io_len
+        jsr write_stderr
+        lda fd & $ffff
+        beq st_next_arg
+        cop #IO_CLOSE
+        bra st_next_arg
+
+st_finish_io_err:
+        lda #(err_io & $ffff)
+        ldx #err_io_len
+        jsr write_stderr
+st_exit_err:
+        lda #1
+        cop #PROC_EXIT
+
+st_usage_err:
+        lda #(err_usage & $ffff)
+        ldx #err_usage_len
+        jsr write_stderr
+        lda #1
+        cop #PROC_EXIT
+
+process_stream:
+ps_read_loop:
         lda fd & $ffff
         ldx #(inbuf & $ffff)
         ldy #512
         cop #IO_READ
-        bcc st_ok2
-        jmp st_io_err
-st_ok2:
+        bcs ps_err
         cmp #0
-        bne st_ok8
-        jmp st_eof
-st_ok8:
+        beq ps_eof
         sta rlen & $ffff
-        lda #0                  ; 16-bit clear: emulator STZ stores one byte only
+        lda #0
         sta ridx & $ffff
 
-st_byte_loop:
+ps_byte_loop:
         lda ridx & $ffff
         cmp rlen & $ffff
-        bcs st_read_loop
+        bcs ps_read_loop
 
         sep #$20
         ldx ridx & $ffff
@@ -70,33 +168,28 @@ st_byte_loop:
         rep #$30
 
         inc ridx & $ffff
-        jsr check_printable     ; C=1 if printable/TAB, C=0 otherwise
-        bcs st_is_print
+        jsr check_printable
+        bcs ps_is_print
 
-        ; Non-printable character: end current run
         lda runlen & $ffff
-        beq st_byte_loop        ; nothing buffered in active run
-        cmp #MIN_RUN
-        bcc st_discard_run      ; run < MIN_RUN: drop buffered chars
+        beq ps_byte_loop
+        cmp min_run & $ffff
+        bcc ps_discard_run
 
-        ; Qualifying run ended: emit CRLF and reset run
         jsr emit_crlf
-        bcc st_ok3
-        jmp st_io_err
-st_ok3:
+        bcs ps_err
         stz runlen & $ffff
-        bra st_byte_loop
+        bra ps_byte_loop
 
-st_discard_run:
+ps_discard_run:
         stz runlen & $ffff
-        bra st_byte_loop
+        bra ps_byte_loop
 
-st_is_print:
+ps_is_print:
         lda runlen & $ffff
-        cmp #MIN_RUN
-        bcs st_emit_char_direct ; already >= MIN_RUN: stream directly
+        cmp min_run & $ffff
+        bcs ps_emit_char_direct
 
-        ; Still accumulating in runbuf[0 .. MIN_RUN-1]
         ldx runlen & $ffff
         sep #$20
         lda ch & $ffff
@@ -105,12 +198,11 @@ st_is_print:
         inc runlen & $ffff
 
         lda runlen & $ffff
-        cmp #MIN_RUN
-        bne st_byte_loop
+        cmp min_run & $ffff
+        bne ps_byte_loop
 
-        ; Just reached MIN_RUN: flush runbuf[0 .. MIN_RUN-1] to outbuf
         ldx #0
-st_flush_min:
+ps_flush_min:
         phx
         sep #$20
         lda runbuf & $ffff,x
@@ -118,30 +210,109 @@ st_flush_min:
         rep #$30
         jsr stage_byte
         plx
-        bcc st_ok4
-        jmp st_io_err
-st_ok4:
+        bcs ps_err
         inx
-        cpx #MIN_RUN
-        bne st_flush_min
-        jmp st_byte_loop
+        cpx min_run & $ffff
+        bne ps_flush_min
+        jmp ps_byte_loop
 
-st_emit_char_direct:
+ps_emit_char_direct:
         jsr stage_byte
-        bcc st_ok5
-        jmp st_io_err
-st_ok5:
+        bcs ps_err
         inc runlen & $ffff
-        jmp st_byte_loop
+        jmp ps_byte_loop
 
-st_eof:
-        ; Flush any active run that reached MIN_RUN before EOF
+ps_eof:
         lda runlen & $ffff
-        cmp #MIN_RUN
-        bcc st_flush_out
+        cmp min_run & $ffff
+        bcc ps_ok
         jsr emit_crlf
-        bcc st_ok6
-        jmp st_io_err
+        bcs ps_err
+ps_ok:
+        clc
+        rts
+ps_err:
+        sec
+        rts
+
+get_argv_ptr:
+        lda arg_idx & $ffff
+        asl a
+        clc
+        adc argv_dp & $ffff
+        tax
+        lda $00,x
+        clc
+        adc dpbase & $ffff
+        rts
+
+parse_min_run_opt:
+        lda cur_arg & $ffff
+        inc a
+        inc a
+        sta opt_p & $ffff
+        sep #$20
+        ldx opt_p & $ffff
+        lda $0000,x
+        bne pmo_have_str
+        rep #$30
+        inc arg_idx & $ffff
+        lda arg_idx & $ffff
+        cmp argc_save & $ffff
+        bcs pmo_err
+        jsr get_argv_ptr
+        sta opt_p & $ffff
+pmo_have_str:
+        rep #$30
+        stz acc_val & $ffff
+        stz has_dig & $ffff
+pmo_dig_loop:
+        sep #$20
+        ldx opt_p & $ffff
+        lda $0000,x
+        beq pmo_end
+        cmp #'0'
+        bcc pmo_err_8
+        cmp #'9'+1
+        bcs pmo_err_8
+        sec
+        sbc #'0'
+        and #$00ff
+        rep #$30
+        pha
+        lda acc_val & $ffff
+        asl a
+        sta tmp_mul & $ffff
+        asl a
+        asl a
+        clc
+        adc tmp_mul & $ffff
+        sta acc_val & $ffff
+        pla
+        clc
+        adc acc_val & $ffff
+        sta acc_val & $ffff
+        lda #1
+        sta has_dig & $ffff
+        inc opt_p & $ffff
+        bra pmo_dig_loop
+pmo_end:
+        rep #$30
+        lda has_dig & $ffff
+        beq pmo_err
+        lda acc_val & $ffff
+        beq pmo_err
+        cmp #MIN_RUN+1
+        bcs pmo_err
+        sta min_run & $ffff
+        clc
+        rts
+pmo_err_8:
+        rep #$30
+pmo_err:
+        sec
+        rts
+
 st_ok6:
 
 st_flush_out:
@@ -268,18 +439,32 @@ write_stderr:
         cop #IO_WRITE
         rts
 
-        .segment "DATA"
-dpbase:  .word 0
-fd:      .word 0
-rlen:    .word 0
-ridx:    .word 0
-runlen:  .word 0
-outpos:  .word 0
-had_err: .word 0
-ch:      .word 0
-runbuf:  .res MIN_RUN
-inbuf:   .res 512
-outbuf:  .res 512
+.segment "DATA"
+dpbase:    .word 0
+argv_dp:   .word 0
+argc_save: .word 0
+arg_idx:   .word 0
+cur_arg:   .word 0
+opt_p:     .word 0
+acc_val:   .word 0
+tmp_mul:   .word 0
+has_dig:   .word 0
+saw_file:  .word 0
+min_run:   .word 0
+fd:        .word 0
+rlen:      .word 0
+ridx:      .word 0
+runlen:    .word 0
+outpos:    .word 0
+had_err:   .word 0
+ch:        .word 0
+runbuf:    .res MIN_RUN
+inbuf:     .res 512
+outbuf:    .res 512
+
+err_usage:
+        .byte "strings: usage: strings [-n len] [file ...]",13,10
+err_usage_len = * - err_usage
 
 err_open:
         .byte "strings: open failed",13,10
