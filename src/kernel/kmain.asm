@@ -47,6 +47,7 @@ SDSCRATCH = $7000               ; 512 B scratch for raw /dev/sd0 xfers (must not
 CACHE_HDR = $8000               ; 8 x 8 B cache headers (lba u32, valid, dirty, lru)
 CACHE_DAT = $9000               ; 8 x 512 B cache data
 PIPERINGS = $A000               ; 4 x 256 B pipe rings
+KSCRATCH_POOL = $A400           ; 32 x $80 B per-task kernel scratch pages
 LOGMAX    = 200
 
 ; PCB offsets (canvas 10)
@@ -603,6 +604,7 @@ kb_go:  jsr rq_pick
         jmp switch_out
 k_block_at:
         pla
+        jsr k_scratch_save
         phb
         lda a:KDP+K_CDP         ; COP handlers run with D=KDP: restore the caller
         tcd                     ; DP so save_ctx stores the task's real P_DP
@@ -784,6 +786,25 @@ k_cop:
         rep #$30
         lda f:KDP+K_ATMP        ; arg A (long abs)
         pha                     ; frame push A
+        ; per-task syscall frame snapshot: arg A/X/Y into the task's scratch
+        ; page $57/$59/$5B (DBR=0 here; D still caller DP, so K_CUR/K_PTR are
+        ; read with the a: abs form to hit bank 0; X/Y preserved via K_PTR temps)
+        lda a:KDP+K_CUR
+        cmp #$FFFF
+        beq kcop_fs_done        ; idle (boot) has no scratch page
+        stx a:KDP+K_PTR
+        sty a:KDP+K_PTR2
+        jsr slot_page
+        tax
+        lda a:KDP+K_PTR
+        sta a:$59,x             ; frame X
+        lda a:KDP+K_PTR2
+        sta a:$5B,x             ; frame Y
+        lda f:KDP+K_ATMP
+        sta a:$57,x             ; frame A
+        ldx a:KDP+K_PTR
+        ldy a:KDP+K_PTR2
+kcop_fs_done:
         tdc                     ; D = caller DP still
         sta a:KDP+K_CDP         ; save caller DP page (abs, DBR=0 -> bank 0)
         clc
@@ -878,6 +899,7 @@ cop_resume:
         sec
         sbc #10                 ; drop phb/pha + saved frame: leave s at the COP
         tcs                     ; handler-entry frame base so sts/rts hit the cells
+        jsr k_scratch_restore
         ldx K_CUR
         lda a:PCB_POOL+P_RESUME+5,x ; restore this task's caller DP into K_CDP so
         sta a:KDP+K_CDP         ; kop_exit's tcd returns to the right DP page
@@ -2971,6 +2993,78 @@ cs_l2:  cmp #48
         inx
         bra cs_l2
 cs_d2:  txa
+        rts
+
+; slot_page: A = K_CUR slot OFFSET (slot*48) -> A = that task's kernel
+; scratch page (KSCRATCH_POOL + slot*$80). Clobbers A and X.
+slot_page:
+        ldx #0
+sp_l:   cmp #48
+        bcc sp_d
+        sec
+        sbc #48
+        inx
+        bra sp_l
+sp_d:   txa
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; slot * $80
+        clc
+        adc #KSCRATCH_POOL
+        rts
+
+k_scratch_save:
+        lda K_CUR
+        jsr slot_page
+        sta K_SAVEDP
+        lda K_SAVEDP
+        tay                     ; dst = page+$00
+        ldx #KDP+$0A
+        lda #1                  ; 2 B: K_TMP
+        mvn 0,0
+        lda K_SAVEDP
+        clc
+        adc #$02
+        tay                     ; dst = page+$02
+        ldx #KDP+$17
+        lda #8                  ; 9 B: K_TMP2..K_ATMP ($17-$1F)
+        mvn 0,0
+        lda K_SAVEDP
+        clc
+        adc #$0B
+        tay                     ; dst = page+$0B
+        ldx #KDP+$A8
+        lda #$49                ; $4A B: K_LBA..K_PTR2 ($A8-$F1)
+        mvn 0,0
+        rts
+
+k_scratch_restore:
+        lda K_CUR
+        jsr slot_page
+        sta K_SAVEDP
+        lda K_SAVEDP
+        tax                     ; src = page+$00
+        ldy #KDP+$0A
+        lda #1
+        mvn 0,0
+        lda K_SAVEDP
+        clc
+        adc #$02
+        tax                     ; src = page+$02
+        ldy #KDP+$17
+        lda #8
+        mvn 0,0
+        lda K_SAVEDP
+        clc
+        adc #$0B
+        tax                     ; src = page+$0B
+        ldy #KDP+$A8
+        lda #$49
+        mvn 0,0
         rts
 
 ; sd_request: K_LBA (u32) / K_DST (u16 bank 0) / K_OP (0 rd, 1 wr).
