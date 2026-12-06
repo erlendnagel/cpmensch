@@ -1693,3 +1693,25 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   bank-0 absolute but readers used dp,X, double-adding D; now returns the DP
   offset and st_file_arg adds dpbase for the kernel open) and raised the -n
   cap to 256 (runbuf .res 256); `strings -n 6` now suppresses a 5-char string.
+
+## D95 — asm816 obj-mode (.global/.import, externals, reloc tables) WIP (2026-12-06)
+
+- asm816.asm: new obj-mode o65 output (mode 0x9A00, separate text/data,
+  undef table, delta-encoded $80/$82/$83 WORD reloc tables, exports table)
+  triggered by any undefined symbol in pass 2 (auto-external) or by
+  .global/.import directives. Flat mode (no externals) is byte-identical to
+  before — rebuild.sh all green. Trailer is buffered in o65_tail and written
+  with one IO_WRITE (per-byte cop writes hung the task — cop-resume issue,
+  same class as the D92 sbrk hang).
+- Verified on-target: `jsr ext_fn` input assembles to a valid obj (undef
+  _EXT_FN, one $80 treloc); pas816 output (jsr _prt_u16 & $ffff) assembles
+  to a well-formed prog.o65 (checked byte-level via emulator console dump).
+- Bugs fixed along the way: eoo_dat clobbered fd reg before cop; eoo_wname
+  wrote len after name; eoo_reltab indexed the pointer var instead of the
+  table (`lda a:$0000,x` after base+off math); sym_flags/sym_und not zeroed
+  in add_symbol/add_sym_val (garbage flags -> runaway undef scan);
+  .global-before-label was a duplicate-symbol error (now DECL bit2 allows
+  later definition); .global now sets obj_mode.
+- OPEN: pasrt.asm (many internal label relocs + 5 .global exports) still
+  hangs/garbles in the obj emit path on-target — needs another debug pass.
+  pasrt.asm: added `.global _mul_u16, _div_i16, _mod_i16, _rd_u16, _prt_u16`.

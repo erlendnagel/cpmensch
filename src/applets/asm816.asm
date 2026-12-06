@@ -14,6 +14,7 @@ PTR       = $10                 ; scratch dp cell for match_name
 MAX_SRC   = 16384
 MAX_SYM   = 256
 MAX_CODE  = 16384
+MAX_REL   = 256
 SYM_LEN   = 32
 
         .segment "CODE"
@@ -29,6 +30,11 @@ start:
         stz code_len & $ffff
         stz sym_cnt & $ffff
         stz pass_num & $ffff
+        stz obj_mode & $ffff
+        stz last_sym & $ffff
+        stz undef_cnt & $ffff
+        stz trel_cnt & $ffff
+        stz drel_cnt & $ffff
 
         jsr read_source
         bcc LBR1
@@ -445,6 +451,8 @@ dst_none:
 ds_dot_word:
         jsr skip_ws_inline
         jsr eval_expr
+        bcs dsw_fail
+        jsr record_rel
         bcs dsw_fail
         lda op_val & $ffff
         jsr emit_byte_val
@@ -1495,6 +1503,8 @@ emx_calc:
 LBR811:
         lda use_dp & $ffff
         bne emx_dpbyte
+        jsr record_rel
+        bcs emx_err
         lda op_val & $ffff
         jsr emit_byte_val
         bcc LBR812
@@ -1688,6 +1698,8 @@ emit_op_addr16:
         bcc LBR90
         jmp eoa_err
 LBR90:
+        jsr record_rel
+        bcs eoa_err
         lda op_val & $ffff
         jsr emit_byte_val
         bcc LBR91
@@ -1991,6 +2003,37 @@ add_symbol:
         bcc LBR108
         jmp as_full
 as_dup:
+        ; a .global/.import-declared symbol (flag bit2) may be defined later
+        lda sym_idx & $ffff
+        tax
+        sep #$20
+        lda sym_flags & $ffff,x
+        and #$04
+        rep #$30
+        beq as_dup_err
+        lda sym_idx & $ffff
+        asl a
+        tax
+        lda seg_mode & $ffff
+        bne as_dup_d
+        lda code_len & $ffff
+        bra as_dup_v
+as_dup_d:
+        lda data_len & $ffff
+as_dup_v:
+        sta sym_vals & $ffff,x
+        lda sym_idx & $ffff
+        tax
+        sep #$20
+        lda seg_mode & $ffff
+        sta sym_seg & $ffff,x
+        lda sym_flags & $ffff,x
+        and #$FA               ; clear EXTERNAL(bit0) + DECL(bit2), keep EXPORT
+        sta sym_flags & $ffff,x
+        rep #$30
+        clc
+        rts
+as_dup_err:
         sec                       ; C=1 signals symbol error
         rts
 LBR108:
@@ -2060,7 +2103,13 @@ as_store:
         sep #$20
         lda seg_mode & $ffff
         sta sym_seg & $ffff,x
+        lda #0
+        sta sym_flags & $ffff,x
         rep #$30
+        lda sym_cnt & $ffff
+        asl a
+        tax
+        stz sym_und & $ffff,x
         inc sym_cnt & $ffff
         clc
         rts
@@ -2133,7 +2182,12 @@ LBR632:
         ldx sym_cnt & $ffff
         sep #$20
         stz sym_seg & $ffff,x   ; equates are constants, not segment-relative
+        stz sym_flags & $ffff,x
         rep #$30
+        lda sym_cnt & $ffff
+        asl a
+        tax
+        stz sym_und & $ffff,x
         inc sym_cnt & $ffff
         clc
         rts
@@ -2307,6 +2361,7 @@ pt_end:
 ; -------------------------------------------------------------------
 eval_expr:
         stz plain_num & $ffff
+        stz last_sym & $ffff
         jsr eval_term
         bcc LBR815
         jmp ee_err
@@ -2549,13 +2604,19 @@ LBR833:
         jsr lookup_symbol
         bcs ef_fwd
         sta num_acc & $ffff
+        lda sym_idx & $ffff
+        inc a
+        sta last_sym & $ffff
         stz plain_num & $ffff
         clc
         rts
 ef_fwd: lda pass_num & $ffff
         cmp #1
         beq LBR834
-        jmp ef_err
+        jsr mark_external       ; pass 2: undefined symbol = external ref
+        bcs ef_err
+        clc
+        rts
 LBR834:
         lda #1
         sta fwd_ref & $ffff      ; unresolved forward label in pass 1
@@ -2757,9 +2818,255 @@ mnm_no: rep #$30
         lda #1
         rts
 
+
+; -------------------------------------------------------------------
+; mark_external: pass-2 undefined symbol -> external ref (undef table).
+; Appends the symbol, flags it EXTERNAL, assigns its undef index.
+; -------------------------------------------------------------------
+mark_external:
+        jsr add_symbol
+        bcs me_err
+        lda sym_cnt & $ffff
+        dec a                   ; index of the new symbol
+        pha
+        tax
+        sep #$20
+        lda #$01
+        sta sym_flags & $ffff,x
+        rep #$30
+        pla
+        asl a
+        tax
+        lda undef_cnt & $ffff
+        inc a                   ; 1-based undef index (0 = none)
+        sta sym_und & $ffff,x
+        inc undef_cnt & $ffff
+        lda #1
+        sta obj_mode & $ffff
+        lda sym_cnt & $ffff
+        sta last_sym & $ffff
+        lda #0
+        sta num_acc & $ffff
+        stz plain_num & $ffff
+        clc
+        rts
+me_err: sec
+        rts
+
+; -------------------------------------------------------------------
+; record_rel: pass 2 only; if the last operand was a symbol reference
+; (last_sym != 0), append a WORD reloc (type $80 external / $82 text /
+; $83 data) at the current emission offset to the text/data reloc table.
+; -------------------------------------------------------------------
+record_rel:
+        lda pass_num & $ffff
+        cmp #2
+        beq NX1
+        jmp rr_done
+NX1:
+        lda last_sym & $ffff
+        bne NX2
+        jmp rr_done
+NX2:
+        dec a
+        sta rr_idx & $ffff
+        lda seg_mode & $ffff
+        bne rr_data
+        lda trel_cnt & $ffff
+        cmp #MAX_REL
+        bcc NX3
+        jmp rr_err
+NX3:
+        sta rr_cnt & $ffff
+        lda code_len & $ffff
+        bra rr_store
+rr_data:
+        lda drel_cnt & $ffff
+        cmp #MAX_REL
+        bcc NX4
+        jmp rr_err
+NX4:
+        sta rr_cnt & $ffff
+        lda code_base & $ffff
+        clc
+        adc data_len & $ffff
+rr_store:
+        sta rr_off & $ffff
+        lda rr_idx & $ffff
+        tax
+        sep #$20
+        lda sym_flags & $ffff,x
+        and #$01
+        bne rr_ext
+        rep #$30
+        lda rr_idx & $ffff
+        tax
+        lda sym_seg & $ffff,x
+        and #$00FF
+        bne rr_dat
+        lda #$82                ; WORD text-local
+        bra rr_type
+rr_dat: lda #$83                ; WORD data-local
+        bra rr_type
+rr_ext: rep #$30
+        lda #$80                ; WORD external
+rr_type: sta rr_typ & $ffff
+        lda rr_idx & $ffff
+        tax
+        sep #$20
+        lda sym_flags & $ffff,x
+        rep #$30
+        and #$0001
+        bne rr_extref
+        lda rr_idx & $ffff
+        asl a
+        tax
+        lda sym_vals & $ffff,x
+        lda rr_idx & $ffff
+        tax
+        sep #$20
+        lda sym_seg & $ffff,x
+        rep #$30
+        and #$00FF
+        bne rr_datsym
+        lda sym_vals & $ffff,x
+        bra rr_symref
+rr_datsym:
+        lda sym_vals & $ffff,x
+        sec
+        sbc code_base & $ffff
+        bra rr_symref
+rr_extref:
+        lda rr_idx & $ffff
+        asl a
+        tax
+        lda sym_und & $ffff,x
+        dec a                   ; back to 0-based undef index
+rr_symref:
+        sta rr_ref & $ffff
+        ; store off/type/ref into trel or drel at rr_cnt
+        lda seg_mode & $ffff
+        bne rr_stored
+        lda rr_cnt & $ffff
+        asl a
+        tax
+        lda rr_off & $ffff
+        sta trel_off & $ffff,x
+        lda rr_cnt & $ffff
+        asl a
+        tax
+        lda rr_ref & $ffff
+        sta trel_sym & $ffff,x
+        lda rr_cnt & $ffff
+        tax
+        sep #$20
+        lda rr_typ & $ffff
+        sta trel_type & $ffff,x
+        rep #$30
+        inc trel_cnt & $ffff
+        bra rr_done
+rr_stored:
+        lda rr_cnt & $ffff
+        asl a
+        tax
+        lda rr_off & $ffff
+        sta drel_off & $ffff,x
+        lda rr_cnt & $ffff
+        asl a
+        tax
+        lda rr_ref & $ffff
+        sta drel_sym & $ffff,x
+        lda rr_cnt & $ffff
+        tax
+        sep #$20
+        lda rr_typ & $ffff
+        sta drel_type & $ffff,x
+        rep #$30
+        inc drel_cnt & $ffff
+rr_done: clc
+        rts
+rr_err: sec
+        rts
+
+; -------------------------------------------------------------------
+; .global / .import directive handlers (comma-separated symbol list)
+; -------------------------------------------------------------------
+ds_dot_global:
+        lda #2                  ; EXPORT flag
+        bra dssl
+ds_dot_import:
+        lda #1                  ; EXTERNAL flag
+dssl:   sta ds_flag & $ffff
+dssl_loop:
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcs dssl_done
+        cmp #$000A
+        beq dssl_done
+        cmp #$000D
+        beq dssl_done
+        cmp #$003B
+        beq dssl_done
+        jsr parse_token
+        bne dssl_have
+        jmp ds_fail
+dssl_have:
+        jsr lookup_symbol
+        bcs dssl_add
+        lda sym_idx & $ffff
+        bra dssl_set
+dssl_add:
+        jsr add_symbol
+        bcc NX5
+        jmp ds_fail
+NX5:
+        lda sym_cnt & $ffff
+        dec a
+dssl_set:
+        sta dssl_ix & $ffff
+        tax
+        sep #$20
+        lda ds_flag & $ffff
+        and #$00FF
+        ora #$04                ; DECL: declared here, defined later (maybe)
+        ora sym_flags & $ffff,x
+        sta sym_flags & $ffff,x
+        rep #$30
+        lda ds_flag & $ffff
+        and #1
+        beq dssl_nound
+        lda dssl_ix & $ffff
+        asl a
+        tax
+        lda sym_und & $ffff,x
+        bne dssl_nound
+        lda undef_cnt & $ffff
+        inc a
+        sta sym_und & $ffff,x
+        inc undef_cnt & $ffff
+        lda #1
+        sta obj_mode & $ffff
+dssl_nound:
+        lda #1
+        sta obj_mode & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcs dssl_done
+        cmp #$002C
+        bne dssl_done
+        inc src_pos & $ffff
+        jmp dssl_loop
+dssl_done:
+        clc
+        rts
+
 ; emit_o65: writes 26-byte header + 7-byte TLV OS header + text bytes.
 ; -------------------------------------------------------------------
 emit_o65:
+        lda obj_mode & $ffff
+        beq eo_flat
+        jmp emit_o65_obj
+eo_flat:
         ldx #0
 eo_zero_hdr:
         stz o65_hdr & $ffff,x
@@ -2847,6 +3154,343 @@ eo_err:
         rts
 
 ; -------------------------------------------------------------------
+; -------------------------------------------------------------------
+; emit_o65_obj: obj-mode (0x9A00) variant — separate text/data segments,
+; undef table, delta-encoded text/data reloc tables, exports table.
+; The trailer (undef+relocs+exports) is built in o65_tail and written
+; with a single IO_WRITE.
+; -------------------------------------------------------------------
+emit_o65_obj:
+        ldx #0
+eoo_zhdr:
+        stz o65_hdr & $ffff,x
+        inx
+        inx
+        cpx #32
+        bcs eoo_h
+        jmp eoo_zhdr
+eoo_h:
+        sep #$20
+        lda #$01
+        sta o65_hdr+0 & $ffff
+        lda #'o'
+        sta o65_hdr+2 & $ffff
+        lda #'6'
+        sta o65_hdr+3 & $ffff
+        lda #'5'
+        sta o65_hdr+4 & $ffff
+        lda #$9A
+        sta o65_hdr+7 & $ffff
+        rep #$30
+        lda code_len & $ffff
+        sta o65_hdr+$0A & $ffff
+        lda data_len & $ffff
+        sta o65_hdr+$0E & $ffff
+        lda #$0400
+        sta o65_hdr+$18 & $ffff
+        lda #1
+        ldx #(o65_hdr & $ffff)
+        ldy #26
+        cop #IO_WRITE
+        bcc eoo_tlv
+        jmp eo_err
+eoo_tlv:
+        sep #$20
+        stz o65_tlv & $ffff
+        rep #$30
+        lda #1
+        ldx #(o65_tlv & $ffff)
+        ldy #1
+        cop #IO_WRITE
+        bcc eoo_txt
+        jmp eo_err
+eoo_txt:
+        lda code_len & $ffff
+        beq eoo_dat
+        tay
+        lda #1
+        ldx #(out_code & $ffff)
+        cop #IO_WRITE
+        bcc eoo_dat
+        jmp eo_err
+eoo_dat:
+        lda data_len & $ffff
+        beq eoo_tail
+        tay
+        lda code_base & $ffff
+        clc
+        adc #(out_code & $ffff)
+        tax
+        lda #1
+        cop #IO_WRITE
+        bcc eoo_tail
+        jmp eo_err
+
+; build trailer into o65_tail, then write it in one cop
+eoo_tail:
+        stz eoo_tp & $ffff
+        lda undef_cnt & $ffff
+        jsr eoo_tw16
+        stz eoo_i & $ffff
+eoo_unl:
+        lda eoo_i & $ffff
+        cmp sym_cnt & $ffff
+        bcs eoo_trel
+        lda eoo_i & $ffff
+        tax
+        sep #$20
+        lda sym_flags & $ffff,x
+        and #$01
+        beq eoo_unn
+        rep #$30
+        lda eoo_i & $ffff
+        jsr eoo_tname
+        bra eoo_unn
+        rep #$30
+eoo_unn:
+        inc eoo_i & $ffff
+        jmp eoo_unl
+
+; text reloc table, then data reloc table
+eoo_trel:
+        lda trel_cnt & $ffff
+        sta eoo_cnt & $ffff
+        lda #(trel_off & $ffff)
+        sta eoo_off & $ffff
+        lda #(trel_type & $ffff)
+        sta eoo_typ & $ffff
+        lda #(trel_sym & $ffff)
+        sta eoo_sym & $ffff
+        jsr eoo_trelx
+        stz eoo_prev & $ffff
+        stz eoo_i & $ffff
+        lda drel_cnt & $ffff
+        sta eoo_cnt & $ffff
+        lda #(drel_off & $ffff)
+        sta eoo_off & $ffff
+        lda #(drel_type & $ffff)
+        sta eoo_typ & $ffff
+        lda #(drel_sym & $ffff)
+        sta eoo_sym & $ffff
+        jsr eoo_trelx
+        ; exports
+        stz eoo_i & $ffff
+        stz eoo_ne & $ffff
+eoo_exc:
+        lda eoo_i & $ffff
+        cmp sym_cnt & $ffff
+        bcs eoo_exw
+        lda eoo_i & $ffff
+        tax
+        sep #$20
+        lda sym_flags & $ffff,x
+        and #$07
+        cmp #$02
+        beq eoo_exy
+        rep #$30
+        bra eoo_exn
+eoo_exy:
+        rep #$30
+        inc eoo_ne & $ffff
+eoo_exn:
+        inc eoo_i & $ffff
+        jmp eoo_exc
+eoo_exw:
+        lda eoo_ne & $ffff
+        jsr eoo_tw16
+        stz eoo_i & $ffff
+eoo_exl:
+        lda eoo_i & $ffff
+        cmp sym_cnt & $ffff
+        bcs eoo_flush
+        lda eoo_i & $ffff
+        tax
+        sep #$20
+        lda sym_flags & $ffff,x
+        and #$07
+        cmp #$02
+        beq eoo_exw2
+        rep #$30
+        bra eoo_exn2
+eoo_exw2:
+        rep #$30
+        lda eoo_i & $ffff
+        jsr eoo_tname
+        lda eoo_i & $ffff
+        tax
+        sep #$20
+        lda sym_seg & $ffff,x
+        rep #$30
+        and #$00FF
+        bne eoo_exd
+        lda #2
+        bra eoo_exsg
+eoo_exd:
+        lda #3
+eoo_exsg:
+        jsr eoo_tw8
+        lda eoo_i & $ffff
+        asl a
+        tax
+        lda sym_vals & $ffff,x
+        lda eoo_i & $ffff
+        tax
+        sep #$20
+        lda sym_seg & $ffff,x
+        rep #$30
+        and #$00FF
+        bne eoo_exod
+        lda sym_vals & $ffff,x
+        bra eoo_exov
+eoo_exod:
+        lda sym_vals & $ffff,x
+        sec
+        sbc code_base & $ffff
+eoo_exov:
+        jsr eoo_tw16
+eoo_exn2:
+        inc eoo_i & $ffff
+        jmp eoo_exl
+eoo_flush:
+        lda eoo_tp & $ffff
+        bne NY1
+        jmp eo_ok
+NY1:
+        tay
+        lda #1
+        ldx #(o65_tail & $ffff)
+        cop #IO_WRITE
+        bcs NY2
+        jmp eo_ok
+NY2:
+        jmp eo_err
+
+; eoo_trel: emit delta-encoded entries eoo_i..eoo_cnt of the current
+; reloc table (eoo_off/eoo_typ/eoo_sym base addrs, eoo_prev = prev off)
+; into o65_tail at eoo_tp, then a 0 terminator.
+eoo_trelx:
+        stz eoo_prev & $ffff
+        stz eoo_i & $ffff
+eoo_trel_l:
+        lda eoo_i & $ffff
+        cmp eoo_cnt & $ffff
+        bcs eoo_trel_end
+        lda eoo_i & $ffff
+        asl a
+        clc
+        adc eoo_off & $ffff
+        tax
+        lda a:$0000,x
+        sta eoo_cur & $ffff
+        sec
+        sbc eoo_prev & $ffff
+        bne NY3
+        jmp eo_err
+NY3:              ; delta 0 illegal inside a table
+        cmp #255
+        bcc NY4
+        jmp eo_err
+NY4:              ; dialect: single-byte delta, no escape
+        sta eoo_delta & $ffff
+        lda eoo_cur & $ffff
+        sta eoo_prev & $ffff
+        lda eoo_delta & $ffff
+        jsr eoo_tw8
+        lda eoo_i & $ffff
+        clc
+        adc eoo_typ & $ffff
+        tax
+        sep #$20
+        lda a:$0000,x
+        jsr eoo_tw8
+        rep #$30
+        lda eoo_i & $ffff
+        asl a
+        clc
+        adc eoo_sym & $ffff
+        tax
+        lda a:$0000,x
+        jsr eoo_tw16
+        inc eoo_i & $ffff
+        jmp eoo_trel_l
+eoo_trel_end:
+        lda #0
+        jsr eoo_tw8
+        rts
+
+; eoo_tw8/eoo_tw16/eoo_tname: append to o65_tail at eoo_tp
+eoo_tw8:
+        ldx eoo_tp & $ffff
+        sep #$20
+        sta o65_tail & $ffff,x
+        rep #$30
+        inc eoo_tp & $ffff
+        rts
+eoo_tw16:
+        pha
+        and #$00FF
+        jsr eoo_tw8
+        pla
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        and #$00FF
+        jsr eoo_tw8
+        rts
+eoo_tname:
+        sta eoo_i2 & $ffff       ; symbol index
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta eoo_base & $ffff    ; * SYM_LEN
+        stz eoo_len & $ffff
+eoo_tnc:
+        lda eoo_base & $ffff
+        clc
+        adc eoo_len & $ffff
+        tax
+        sep #$20
+        lda sym_names & $ffff,x
+        rep #$30
+        and #$00FF
+        bne eoo_tnci
+        bra eoo_tnl
+eoo_tnci:
+        inc eoo_len & $ffff
+        bra eoo_tnc
+eoo_tnl:
+        lda eoo_len & $ffff
+        jsr eoo_tw8
+        stz eoo_len & $ffff
+eoo_tnl2:
+        lda eoo_base & $ffff
+        clc
+        adc eoo_len & $ffff
+        tax
+        sep #$20
+        lda sym_names & $ffff,x
+        rep #$30
+        and #$00FF
+        beq eoo_tnd
+        lda eoo_base & $ffff
+        clc
+        adc eoo_len & $ffff
+        tax
+        sep #$20
+        lda sym_names & $ffff,x
+        rep #$30
+        and #$00FF
+        jsr eoo_tw8
+eoo_tni:
+        inc eoo_len & $ffff
+        bra eoo_tnl2
+eoo_tnd:
+        rts
+
+; -------------------------------------------------------------------
 ; Helpers: skip_ws_inline, peek_byte, write_err
 ; -------------------------------------------------------------------
 skip_ws_inline:
@@ -2921,6 +3565,8 @@ nm_dot_setcpu:  .byte ".SETCPU",0
 nm_dot_p816:    .byte ".P816",0
 nm_dot_smart:   .byte ".SMART",0
 nm_dot_segment: .byte ".SEGMENT",0
+nm_dot_global:  .byte ".GLOBAL",0
+nm_dot_import:  .byte ".IMPORT",0
 dseg_code:      .byte "CODE",0
 dseg_data:      .byte "DATA",0
 
@@ -3298,6 +3944,8 @@ mnem_tab:
         .word nm_dot_p816 & $ffff, ds_noop & $ffff
         .word nm_dot_smart & $ffff, ds_noop & $ffff
         .word nm_dot_segment & $ffff, ds_dot_segment & $ffff
+        .word nm_dot_global & $ffff, ds_dot_global & $ffff
+        .word nm_dot_import & $ffff, ds_dot_import & $ffff
         .word nm_dot_byte & $ffff, ds_dot_byte & $ffff
         .word nm_dot_word & $ffff, ds_dot_word & $ffff
         .word nm_dot_res & $ffff, ds_dot_res & $ffff
@@ -3401,6 +4049,39 @@ name_sav_len: .word 0
 sym_names:   .res MAX_SYM * SYM_LEN
 sym_vals:    .res MAX_SYM * 2
 sym_seg:     .res MAX_SYM
+sym_flags:   .res MAX_SYM
+sym_und:     .res MAX_SYM * 2
+obj_mode:    .word 0
+last_sym:    .word 0
+undef_cnt:   .word 0
+trel_cnt:    .word 0
+drel_cnt:    .word 0
+trel_off:    .res MAX_REL * 2
+trel_type:   .res MAX_REL
+trel_sym:    .res MAX_REL * 2
+drel_off:    .res MAX_REL * 2
+drel_type:   .res MAX_REL
+drel_sym:    .res MAX_REL * 2
+rr_idx:      .word 0
+rr_cnt:      .word 0
+rr_off:      .word 0
+rr_typ:      .word 0
+rr_ref:      .word 0
+ds_flag:     .word 0
+dssl_ix:     .word 0
+eoo_i:       .word 0
+eoo_i2:      .word 0
+eoo_cnt:     .word 0
+eoo_prev:    .word 0
+eoo_cur:     .word 0
+eoo_delta:   .word 0
+eoo_off:     .word 0
+eoo_typ:     .word 0
+eoo_sym:     .word 0
+eoo_base:    .word 0
+eoo_len:     .word 0
+eoo_ne:      .word 0
+eoo_b:       .word 0
 seg_mode:    .word 0
 data_len:    .word 0
 code_base:   .word 0
@@ -3408,3 +4089,5 @@ src_buf:     .res MAX_SRC
 out_code:    .res MAX_CODE
 o65_hdr:     .res 32
 o65_tlv:     .res 8
+o65_tail:    .res 1024
+eoo_tp:      .word 0
