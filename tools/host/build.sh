@@ -175,6 +175,20 @@ strip /bin/crc32.x65 /tmp/sc.x65
 cp /tmp/sc.x65 /bin/sc.x65
 sc /tmp/l.a65
 CMDEOF
+# Phase 3 step 6a script (tests/t05cc.js): on-target C compile of
+# tests/input/t05cc.c through cc816 -> asm816 -> ld816 (with libc crt0),
+# run the linked image, echo $? (console input ring is ~62 B per line).
+cat > build/t05cc.cmd <<'CMDEOF'
+cc816 < /tmp/t05cc.c > /tmp/t.s
+crc32 /tmp/t.s
+asm816 < /tmp/t.s > /tmp/t.o65
+asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
+ld816 /tmp/crt0.o65 /tmp/t.o65 > /o
+cp /o /bin/tc.x65
+tc
+echo $?
+echo DONE
+CMDEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
 # Phase 2 step 6 acceptance)
 printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
@@ -201,5 +215,7 @@ python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/ld2.asm=tests/input/t05ld2.asm" \
   "tmp/t.cmd=build/t05ar.cmd" \
   "tmp/tl.cmd=build/t05lib.cmd" \
-  "tmp/t05lib.i=build/t05lib.i" $LIBC $DOCS
+  "tmp/tcc.cmd=build/t05cc.cmd" \
+  "tmp/t05lib.i=build/t05lib.i" \
+  "tmp/t05cc.c=tests/input/t05cc.c" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

@@ -46,6 +46,12 @@ for f in \
   tests/input/t05lib.txt \
   tests/golden/t05lib.console.txt \
   tests/input/t05lib.asm \
+  tests/t05cc.js \
+  tests/input/t05cc.txt \
+  tests/input/t05cc.c \
+  tests/golden/t05cc.console.txt \
+  src/libc/crt0.asm \
+  src/applets/cc816.asm \
   tests/input/t05ld.txt \
   tests/input/t05ld1.asm \
   tests/input/t05ld2.asm \
