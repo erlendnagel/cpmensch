@@ -1715,3 +1715,29 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - OPEN: pasrt.asm (many internal label relocs + 5 .global exports) still
   hangs/garbles in the obj emit path on-target — needs another debug pass.
   pasrt.asm: added `.global _mul_u16, _div_i16, _mod_i16, _rd_u16, _prt_u16`.
+## D94 — pas816: DP cells clobbered the kernel fd table; var-block branch inverted (2026-12-06)
+
+- pas816.asm hardcoded its two DP scratch cells at $40/$42 — but the kernel
+  owns task-DP $40+ (FDTBL $40, cwd $60; kmain.asm:195). Every keyword match
+  (`sta kw_ptr`) overwrote fd 1's OFT index, so after the first token every
+  IO_WRITE to fd 1 returned EINVAL (silently — fd 2 is /dev/nul) and the
+  compile appeared to hang/fail with no message. Moved tmp_addr=$02,
+  kw_ptr=$04 (same convention as cpp.asm: DP scratch below $40, $10/$12 are
+  argc/argv). Symptom chain confirmed by emulator single-step tracing:
+  k_write -> fd_to_oft read OFT index $7c (124, out of the 64-entry pool).
+- parse_var_decl_block: after a group's `;` the IDENT test was inverted —
+  `var x: integer; begin ... end.` jumped back into pv_group on `begin` and
+  failed. Now: IDENT -> another group, otherwise the var block ends.
+- Verified on-target: `program t; begin end.`, var decl, `x := 6`,
+  `writeln(x)` all compile (exit 0); full program emits prologue +
+  _main_start (`lda #$0006 / sta v_x / lda v_x / jsr _prt_u16 & $ffff` /
+  `cop #PROC_EXIT`) + DATA segment with v_x.
+- Error strings renamed pas618 -> pas816.
+## D93 — emulator: plain (dp) indirect opcode family (2026-12-06)
+
+- emu/mensch.js: added the unindexed (dp) addressing-mode opcodes that were
+  missing entirely — LDA $B2, STA $92, AND $32, ORA $12, EOR $52, ADC $72,
+  SBC $F2, CMP $D2 — all via the existing ea("dpInd") effective-address
+  helper. pas816 (which emits `lda (dp)`-style accesses) previously crashed
+  on-target with "unimplemented opcode $92"; with these cases it runs and
+  emits its prologue. Existing tests unaffected (rebuild.sh green).
