@@ -1115,8 +1115,12 @@ LBR801:
         jmp emx_done
 
 emx_notimm:
-        cmp #$0028              ; '(' -> (dp),Y
+        cmp #$0028              ; '(' -> (dp) / (dp),Y / (dp,S),Y
         beq LBR904
+        cmp #$005B              ; '[' -> [dp] / [dp],Y
+        bne emx_nlb
+        jmp emx_lbrk
+emx_nlb:
         jmp emx_addr
 LBR904:
         inc src_pos & $ffff
@@ -1185,12 +1189,13 @@ LBR804:
         inc src_pos & $ffff
         jsr skip_ws_inline
         jsr peek_byte
-        bcc LBR805
-        jmp emx_err
+        bcs emx_dpi0           ; line ends after ')' -> plain (dp)
 LBR805:
         cmp #$002C              ; ','
         beq LBR806
-        jmp emx_err
+        bra emx_dpind           ; no ',' after ')' -> plain (dp)
+emx_dpi0:
+        bra emx_dpind
 LBR806:
         inc src_pos & $ffff
         jsr skip_ws_inline
@@ -1214,6 +1219,102 @@ emx_indy:
 LBR808:
         lda op_val & $ffff
         jmp emit_byte_val       ; 8-bit dp operand
+
+; plain (dp): ALU group only, (dp) = imm opcode + 9, 8-bit dp operand
+emx_dpind:
+        lda op_grp & $ffff
+        beq emx_dpi1
+        jmp emx_err             ; only the ALU group has a (dp) form
+emx_dpi1:
+        lda op_val & $ffff
+        cmp #$0100
+        bcc emx_dpi2
+        jmp emx_err             ; dp indirect operand must be < $100
+emx_dpi2:
+        lda imm_op & $ffff
+        clc
+        adc #9
+        jsr emit_byte_val
+        bcc emx_dpi3
+        jmp emx_err
+emx_dpi3:
+        lda op_val & $ffff
+        jmp emit_byte_val
+
+; long indirect [dp] = imm opcode - 2, [dp],Y = imm opcode + $0E
+emx_lbrk:
+        inc src_pos & $ffff
+        jsr eval_expr
+        bcc emx_lb1
+        jmp emx_err
+emx_lb1:
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc emx_lb2
+        jmp emx_err
+emx_lb2:
+        cmp #$005D              ; ']'
+        beq emx_lb2y
+        jmp emx_err
+emx_lb2y:
+        inc src_pos & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcs emx_lbd             ; line ends after ']' -> [dp]
+        cmp #$002C              ; ','
+        beq emx_lb3i
+        bra emx_lbd             ; no ',' after ']' -> [dp]
+emx_lb3i:
+        inc src_pos & $ffff
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcc emx_lb3
+        jmp emx_err
+emx_lb3:
+        cmp #$0059              ; 'Y'
+        beq emx_lbdy
+        cmp #$0079              ; 'y'
+        beq emx_lbdy
+        jmp emx_err
+emx_lbd:
+        lda op_grp & $ffff
+        beq emx_lbdg
+        jmp emx_err             ; only the ALU group has [dp] forms
+emx_lbdg:
+        lda op_val & $ffff
+        cmp #$0100
+        bcc emx_lbd2
+        jmp emx_err
+emx_lbd2:
+        lda imm_op & $ffff
+        sec
+        sbc #2
+        jsr emit_byte_val
+        bcc emx_lbd3
+        jmp emx_err
+emx_lbd3:
+        lda op_val & $ffff
+        jmp emit_byte_val
+emx_lbdy:
+        inc src_pos & $ffff
+        lda op_grp & $ffff
+        beq emx_lbdyg
+        jmp emx_err
+emx_lbdyg:
+        lda op_val & $ffff
+        cmp #$0100
+        bcc emx_lbdy2
+        jmp emx_err
+emx_lbdy2:
+        lda imm_op & $ffff
+        clc
+        adc #$000E
+        jsr emit_byte_val
+        bcc emx_lbdy3
+        jmp emx_err
+emx_lbdy3:
+        lda op_val & $ffff
+        jmp emit_byte_val
 
 emx_addr:
         jsr eval_expr
