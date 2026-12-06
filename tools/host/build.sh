@@ -119,6 +119,44 @@ struct.pack_into("<H", hdr, 10, len(text))   # tlen; tbase and all other fields 
 tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
 open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
 PYEOF
+# Phase 3 step 5: libc sources packed for on-target cpp #include; test
+# program and driver script for tests/t05lib.js. Host reference: ca65/ld65
+# build of tests/input/t05lib.asm (includes libc/*.asm via -I src).
+{ printf '.setcpu "65816"\n.p816\n.a16\n.i16\n'; sed -e 's/^#include/.include/' -e 's|/src/libc_\([a-z]*\)\.asm|libc/\1.asm|' -e 's|/src/||' tests/input/t05lib.asm; } > build/t05libref.asm
+# preprocessed (includes resolved) copy packed for the on-target asm816 run
+sed -e 's|^#include "/src/libc_\([a-z]*\)\.asm"|; === libc/\1.asm ===|' -e '/^; ===/!s|^|; |' tests/input/t05lib.asm > /dev/null
+python3 - <<'PYINNER2'
+import re
+src = open("tests/input/t05lib.asm").read()
+out = []
+for line in src.splitlines(True):
+    m = re.match(r'#include "/src/libc_(\w+)\.asm"', line)
+    if m:
+        out.append(open("src/libc/%s.asm" % m.group(1)).read())
+    else:
+        out.append(line)
+open("build/t05lib.i", "w").write("".join(out))
+PYINNER2
+"$CA65" -t none -I src/include -I tests/input -I src -o build/t05libref.o build/t05libref.asm
+"$LD65" -C src/applets/applet.cfg -o build/t05libref.bin build/t05libref.o
+python3 - build/t05libref.bin build/t05libref.x65 <<'PYINNER'
+import struct, sys
+text = open(sys.argv[1], "rb").read()
+hdr = bytearray(26)
+hdr[0] = 1
+hdr[2:5] = b"o65"
+hdr[7] = 0x8A
+struct.pack_into("<H", hdr, 10, len(text))
+tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
+open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
+PYINNER
+cat > build/t05lib.cmd <<'CMDEOF'
+asm816 < /tmp/t05lib.i > /o
+cp /o /bin/tl.x65
+tl
+crc32 /tmp/t05lib.txt
+echo DONE
+CMDEOF
 # Phase 3 step 4 script (tests/t05ar.js): ar c/t/x round-trip of the two
 # ld816 fixture modules, relink+run the extracted copies, strip an object
 # and a live applet. Run via `/tmp/t.cmd` (console input ring is ~62 B).
@@ -145,6 +183,11 @@ printf 'echo T.RC $1\n' > build/t.rc
 # pack every doc page: one /doc/<tool>.MD per /bin entry (canvas 13 sizing note)
 DOCS=""
 for d in doc/*.MD; do DOCS="$DOCS doc/$(basename "$d")=$d"; done
+LIBC=""
+for a in src/libc/*.asm; do
+  [ -f "$a" ] || continue
+  LIBC="$LIBC src/libc_$(basename "$a")=$a"
+done
 python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
@@ -156,5 +199,7 @@ python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/b.o65=tests/input/t05ld2.o65" \
   "tmp/ld1.asm=tests/input/t05ld1.asm" \
   "tmp/ld2.asm=tests/input/t05ld2.asm" \
-  "tmp/t.cmd=build/t05ar.cmd" $DOCS
+  "tmp/t.cmd=build/t05ar.cmd" \
+  "tmp/tl.cmd=build/t05lib.cmd" \
+  "tmp/t05lib.i=build/t05lib.i" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

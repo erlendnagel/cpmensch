@@ -41,10 +41,39 @@ LBR1:
         lda #0                  ; 16-bit clear: emulator STZ stores one byte only
         sta src_pos & $ffff
         sta code_len & $ffff
+        sta data_len & $ffff
+        sta seg_mode & $ffff
+        sta code_base & $ffff
         jsr run_pass
         bcc LBR2
         jmp fail_err
 LBR2:
+
+        ; DATA bytes are stored at [code_base..] in pass 2; DATA-segment
+        ; labels were stored relative to the DATA start, so add the final
+        ; CODE length to make all symbols text-relative
+        lda code_len & $ffff
+        sta code_base & $ffff
+        ldx #0
+LBR952: cpx sym_cnt & $ffff
+        bcs LBR955
+        stx tmp_off & $ffff     ; keep symbol index; X is clobbered below
+        sep #$20
+        lda sym_seg & $ffff,x
+        rep #$30
+        beq LBR954
+        ldx tmp_off & $ffff
+        txa
+        asl a
+        tax
+        lda sym_vals & $ffff,x
+        clc
+        adc code_len & $ffff
+        sta sym_vals & $ffff,x
+LBR954: ldx tmp_off & $ffff
+        inx
+        jmp LBR952
+LBR955:
 
         ; Pass 2: emit machine code bytes into out_code
         lda #2
@@ -52,6 +81,8 @@ LBR2:
         lda #0                  ; 16-bit clear: emulator STZ stores one byte only
         sta src_pos & $ffff
         sta code_len & $ffff
+        sta data_len & $ffff
+        sta seg_mode & $ffff
         jsr run_pass
         bcc LBR3
         jmp fail_err
@@ -474,6 +505,71 @@ dsa_done:
 
 ds_noop:
         clc                     ; accepted-and-ignored directive (args skipped by caller)
+        rts
+
+; ds_dot_segment: .segment "CODE"/"DATA" selects the emission segment;
+; CODE bytes land at [0..code_len), DATA bytes at [code_len..code_len+data_len)
+ds_dot_segment:
+        jsr skip_ws_inline
+        jsr peek_byte
+        bcs dseg_fail
+        cmp #$0022              ; '"'
+        bne dseg_fail
+        inc src_pos & $ffff
+        stz tok_len & $ffff
+dseg_l: jsr peek_byte
+        bcs dseg_chk
+        cmp #$0022
+        beq dseg_chk
+        cmp #$0061              ; uppercase a-z
+        bcc dseg_st
+        cmp #$007B
+        bcs dseg_st
+        sec
+        sbc #$0020
+dseg_st:
+        ldx tok_len & $ffff
+        cpx #8
+        bcs dseg_fail
+        sep #$20
+        sta tok_buf & $ffff,x
+        rep #$30
+        inc tok_len & $ffff
+        inc src_pos & $ffff
+        jmp dseg_l
+dseg_chk:
+        lda tok_len & $ffff
+        cmp #4
+        bne dseg_fail
+        ldx #0
+        sep #$20
+dseg_c: lda tok_buf & $ffff,x
+        cmp dseg_code & $ffff,x
+        bne dseg_try_data
+        inx
+        cpx #4
+        bcc dseg_c
+        rep #$30
+        lda #0
+        sta seg_mode & $ffff
+        clc
+        rts
+dseg_try_data:
+        ldx #0
+        sep #$20
+dseg_c2: lda tok_buf & $ffff,x
+        cmp dseg_data & $ffff,x
+        bne dseg_fail
+        inx
+        cpx #4
+        bcc dseg_c2
+        rep #$30
+        lda #1
+        sta seg_mode & $ffff
+        clc
+        rts
+dseg_fail:
+        sec
         rts
 
 ds_nop:
@@ -1579,6 +1675,7 @@ piv_err:
 ; In pass 1, forward labels resolve to 0 so code sizes match pass 2.
 ; -------------------------------------------------------------------
 parse_operand_addr:
+        stz fwd_ref & $ffff
         jsr skip_ws_inline
         jsr eval_expr
         rts
@@ -1620,7 +1717,16 @@ LBR92:
         sbc #2
         sta op_val & $ffff
 
-        ; signed 8-bit displacement range check [-128..+127]
+        ; signed 8-bit displacement range check [-128..+127]; in pass 1 it
+        ; is skipped for unresolved forward labels (they resolve to 0, so a
+        ; far forward branch would false-positive; pass-1 sizes are fixed
+        ; 2 B, and pass 2 re-checks with real values)
+        lda pass_num & $ffff
+        cmp #1
+        bne er_chk
+        lda fwd_ref & $ffff
+        bne er_ok
+er_chk: lda op_val & $ffff
         bit #$0080
         bne er_neg                ; Z=0 -> bit 7 set -> negative displacement
 er_pos: lda op_val & $ffff
@@ -1647,13 +1753,26 @@ er_err:
 ; advances code_len in both passes.
 ; -------------------------------------------------------------------
 emit_byte_val:
+        sta tmp_byte & $ffff
+        lda seg_mode & $ffff
+        bne ebv_data
         ldx code_len & $ffff
         cpx #MAX_CODE
         bcc LBR94
         jmp ebv_full
 LBR94:
+        jmp ebv_go
+ebv_data:
+        lda code_base & $ffff
+        clc
+        adc data_len & $ffff
+        cmp #MAX_CODE
+        bcc LBR956
+        jmp ebv_full
+LBR956:
+        tax
 
-        sta tmp_byte & $ffff
+ebv_go:
         lda pass_num & $ffff
         cmp #2
         beq LBR95
@@ -1662,12 +1781,16 @@ LBR95:
 
         sep #$20
         lda tmp_byte & $ffff
-        ldx code_len & $ffff
         sta out_code & $ffff,x
         rep #$30
 
 ebv_inc:
+        lda seg_mode & $ffff
+        bne LBR957
         inc code_len & $ffff
+        bra ebv_done
+LBR957: inc data_len & $ffff
+ebv_done:
         clc
         rts
 ebv_full:
@@ -1925,8 +2048,19 @@ LBR111:
         txa
         asl a
         tax
+        lda seg_mode & $ffff
+        bne as_data
         lda code_len & $ffff
+        bra as_store
+as_data:
+        lda data_len & $ffff
+as_store:
         sta sym_vals & $ffff,x
+        ldx sym_cnt & $ffff
+        sep #$20
+        lda seg_mode & $ffff
+        sta sym_seg & $ffff,x
+        rep #$30
         inc sym_cnt & $ffff
         clc
         rts
@@ -1996,6 +2130,10 @@ LBR632:
         tax
         lda op_val & $ffff
         sta sym_vals & $ffff,x
+        ldx sym_cnt & $ffff
+        sep #$20
+        stz sym_seg & $ffff,x   ; equates are constants, not segment-relative
+        rep #$30
         inc sym_cnt & $ffff
         clc
         rts
@@ -2419,6 +2557,8 @@ ef_fwd: lda pass_num & $ffff
         beq LBR834
         jmp ef_err
 LBR834:
+        lda #1
+        sta fwd_ref & $ffff      ; unresolved forward label in pass 1
         stz num_acc & $ffff
         stz plain_num & $ffff
         clc
@@ -2650,6 +2790,8 @@ LBR256:
         rep #$30
 
         lda code_len & $ffff
+        clc
+        adc data_len & $ffff
         sta o65_hdr+$0A & $ffff
 
         sep #$20
@@ -2684,6 +2826,8 @@ LBR257:
 LBR258:
 
         lda code_len & $ffff
+        clc
+        adc data_len & $ffff
         bne LBR259
         jmp eo_ok
 LBR259:
@@ -2777,6 +2921,8 @@ nm_dot_setcpu:  .byte ".SETCPU",0
 nm_dot_p816:    .byte ".P816",0
 nm_dot_smart:   .byte ".SMART",0
 nm_dot_segment: .byte ".SEGMENT",0
+dseg_code:      .byte "CODE",0
+dseg_data:      .byte "DATA",0
 
 ; ---- implied one-byte additions (65816) ----
 ds_rtl: lda #$006B              ; RTL
@@ -3013,6 +3159,7 @@ scan_pos:    .word 0
 code_len:    .word 0
 sym_cnt:     .word 0
 pass_num:    .word 0
+fwd_ref:     .word 0
 tok_len:     .word 0
 num_acc:     .word 0
 num_digits:  .word 0
@@ -3150,7 +3297,7 @@ mnem_tab:
         .word nm_dot_setcpu & $ffff, ds_noop & $ffff
         .word nm_dot_p816 & $ffff, ds_noop & $ffff
         .word nm_dot_smart & $ffff, ds_noop & $ffff
-        .word nm_dot_segment & $ffff, ds_noop & $ffff
+        .word nm_dot_segment & $ffff, ds_dot_segment & $ffff
         .word nm_dot_byte & $ffff, ds_dot_byte & $ffff
         .word nm_dot_word & $ffff, ds_dot_word & $ffff
         .word nm_dot_res & $ffff, ds_dot_res & $ffff
@@ -3253,6 +3400,10 @@ name_sav:    .res SYM_LEN
 name_sav_len: .word 0
 sym_names:   .res MAX_SYM * SYM_LEN
 sym_vals:    .res MAX_SYM * 2
+sym_seg:     .res MAX_SYM
+seg_mode:    .word 0
+data_len:    .word 0
+code_base:   .word 0
 src_buf:     .res MAX_SRC
 out_code:    .res MAX_CODE
 o65_hdr:     .res 32
