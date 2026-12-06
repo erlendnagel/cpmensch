@@ -1422,3 +1422,26 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   per-new-opcode cost is now 4 B of table + the name string.
 - rebuild.sh 20/20 green: t05asm byte-compare 62/62 vs host ca65/ld65,
   t05err/t05rng goldens unchanged (behavior identical).
+
+## D81 — sh: cap forbuf/varval/globuf writes at their real bounds (2026-12-06)
+- df_bc (for-body -> forbuf) and di_ec (else-block -> forbuf) now stop at
+  FORBUF_MAX=191 so the NUL terminator always lands inside the 192 B forbuf;
+  previously a 192+ byte body/else overwrote foract (loop-state corruption).
+- bir_l (read builtin) drops chars beyond VARVAL_MAX=191 instead of letting
+  Y walk past the 192 B varval into varlen.
+- globuf writes unified into gput (16-bit outlen index, cap GLOBUF_MAX=4095
+  via gmax cell); emit_word/emit_str/emit_raw and the glob_word match loop
+  now call gput. Previously the 8-bit Y index wrapped at 256 and outlen
+  grew unchecked.
+- Bugs hit while wiring: ca65 will not widen cmp/cpx #4095 immediates (used
+  a gmax .word cell); 16-bit `sta gchr` into a .byte clobbered matchbuf[0]
+  (gchr is .word now); 16-bit `lda (PTR),y` needs `and #$00FF` before the
+  NUL test; and gput stores 8-bit (one byte per outlen step).
+- Root-cause fix found by tracing: glob_word's `sty gslash` was an 8-bit
+  store into the $FFFF-initialized .word, leaving gslash=$FF04; harmless
+  under the old 8-bit compare loops but the new 16-bit gw_pfx loop then
+  copied patlen=258 bytes of stale wbuf (t02exp showed "/tmp/f*fH").
+  gslash is now stored 16-bit.
+- On-target triggering is limited by the 64 B console RX ring (~62 B input),
+  so the caps are verified by inspection + no golden regressions.
+  rebuild.sh 20/20 green.
