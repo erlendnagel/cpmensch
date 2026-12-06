@@ -1,0 +1,4 @@
+ld816 /tmp/a.o65 /tmp/b.o65 > /o
+cp /o /bin/o.x65
+o
+echo $?

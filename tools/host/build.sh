@@ -101,6 +101,24 @@ struct.pack_into("<H", hdr, 10, len(text))   # tlen; tbase and all other fields 
 tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
 open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
 PYEOF
+# Phase 3 step 3 reference: host ca65/ld65 link of tests/input/t05ld1.asm +
+# t05ld2.asm (the same two modules packed as /tmp/ld1.o65, /tmp/ld2.o65 o65
+# objects), wrapped like t05ref, for tests/t05ld.js to byte-compare the
+# on-target ld816 output against.
+"$CA65" -t none -I src/include -o build/t05ld1.o tests/input/t05ld1.asm
+"$CA65" -t none -I src/include -o build/t05ld2.o tests/input/t05ld2.asm
+"$LD65" -C src/applets/applet.cfg -o build/t05ld.bin build/t05ld1.o build/t05ld2.o
+python3 - build/t05ld.bin build/t05ld.ref.x65 <<'PYEOF'
+import struct, sys
+text = open(sys.argv[1], "rb").read()
+hdr = bytearray(26)
+hdr[0] = 1
+hdr[2:5] = b"o65"
+hdr[7] = 0x8A                          # CPU65816 | simple | bsszero, obj=0
+struct.pack_into("<H", hdr, 10, len(text))   # tlen; tbase and all other fields 0
+tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
+open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
+PYEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
 # Phase 2 step 6 acceptance)
 printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
@@ -115,5 +133,9 @@ python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/t05rng.asm=tests/input/t05rng.asm" \
   "tmp/t05rng2.asm=tests/input/t05rng2.asm" \
   "tmp/c=tests/input/t05cpp.c" \
-  "tmp/h=tests/input/t05cpp.h" $DOCS
+  "tmp/h=tests/input/t05cpp.h" \
+  "tmp/a.o65=tests/input/t05ld1.o65" \
+  "tmp/b.o65=tests/input/t05ld2.o65" \
+  "tmp/ld1.asm=tests/input/t05ld1.asm" \
+  "tmp/ld2.asm=tests/input/t05ld2.asm" $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

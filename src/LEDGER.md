@@ -1581,3 +1581,25 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   the shell stays alive; rebuild.sh 21/21 green. Note: 3-stage pipes
   (`echo hello | cat | wc`) hang — pre-existing on main (pipe reader
   wakeup/EBADF issue, tracked in D86 notes), unchanged by this commit.
+
+## D89 — Phase 3 step 3: on-target linker ld816 (2026-12-06)
+
+- New applet src/applets/ld816.asm: links two o65-dialect object modules
+  (tools/host/mkldobj.py format, mode $9A00 obj) into a flat .x65 executable
+  (mode $8A00, asm816 wrapper layout: 26B hdr + 7B TLV + text) on fd 1.
+  Cross-module WORD relocs ($80 external via undef table, $82 text-local,
+  $83 data-local) resolve at link time to within-bank 16-bit offsets; the
+  PROC_NEW loader re-bases the whole region, so the output has no relocs.
+- Acceptance test tests/t05ld.js: `ld816 /tmp/a.o65 /tmp/b.o65 > /o`,
+  `cp /o /bin/o.x65`, run `o`, `echo $?` -> 52 ($1234 & $FF from cross-module
+  ext_data); /o byte-compared against host ca65/ld65 build/t05ld.ref.x65.
+  Golden tests/golden/t05ld.console.txt. rebuild.sh 22/22 green.
+- Bugs fixed while bringing ld816 up (all in ld816.asm): rd8 left a stale
+  accumulator high byte after 8-bit loads and let `inc cur` clobber Z, so
+  every `bne` after rd8 misfired (now and #$00FF + pha/inc/pla); parse_header
+  consumed only 4 of 5 magic bytes before the length check; undef skip loop
+  branched to the table-end label after the first name; p_trel/p_drel stored
+  the post-walk cursor instead of the table start; copy_seg ignored dst;
+  symtab value cells live at entry+14 (len+12 name, stride 16); mod2 data
+  base is m1_dlen, not 0; ar_ve clobbered A (the found value) when restoring
+  the reloc cursor — now pha/pla around it.

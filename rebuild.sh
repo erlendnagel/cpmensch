@@ -38,6 +38,13 @@ for f in \
   tests/t05err.js \
   tests/t05rng.js \
   tests/t05cpp.js \
+  tests/t05ld.js \
+  tests/input/t05ld.txt \
+  tests/input/t05ld1.asm \
+  tests/input/t05ld2.asm \
+  tests/input/t05ld1.o65 \
+  tests/input/t05ld2.o65 \
+  tests/golden/t05ld.console.txt \
   tests/input/t05asm.asm \
   tests/input/t05err.asm \
   tests/input/t05dup.asm \
