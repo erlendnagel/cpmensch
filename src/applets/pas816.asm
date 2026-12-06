@@ -1,4 +1,4 @@
-; pas618.asm — Modular Native 65816 Pascal Compiler
+; pas816.asm — Modular Native 65816 Pascal Compiler
 ; Emits calls to external runtime module pasrt (_mul_u16, _div_i16,
 ; _mod_i16, _rd_u16, _prt_u16) instead of embedding runtime routines/buffers.
 ; Target: CP/Mensch / Native 65816 (fd 0 = stdin, fd 1 = stdout)
@@ -20,8 +20,8 @@ MAX_VARS   = 64
 MAX_RTS    = 16
 VAR_LEN    = 16
 TOK_BUF_SZ = 32
-tmp_addr   = $40        ; DP cell: 16-bit pointer for (tmp_addr) indirection
-kw_ptr     = $42        ; DP cell: 16-bit pointer for (kw_ptr),y
+tmp_addr   = $02        ; DP cell: 16-bit pointer for (tmp_addr) indirection (DP $40-$5F is the kernel fd table)
+kw_ptr     = $04        ; DP cell: 16-bit pointer for (kw_ptr),y (below $40: kernel fd table)
 
 ; -------------------------------------------------------------------
 ; Token Identifiers
@@ -654,7 +654,7 @@ brf_698:
 
         lda cur_tok_type & $ffff
         cmp #TOK_IDENT
-        beq brf_739
+        bne brf_739
         jmp pv_group
 brf_739:
         clc
@@ -4259,9 +4259,9 @@ asm_arr_prefix_len = * - asm_arr_prefix
 asm_arr_res_mid:    .byte ":  .res "
 asm_arr_res_mid_len = * - asm_arr_res_mid
 
-err_io:             .byte "pas618: i/o error", 13, 10
+err_io:             .byte "pas816: i/o error", 13, 10
 err_io_len = * - err_io
-err_syn:            .byte "pas618: syntax or lexer error", 13, 10
+err_syn:            .byte "pas816: syntax or lexer error", 13, 10
 err_syn_len = * - err_syn
 
         .segment "DATA"
