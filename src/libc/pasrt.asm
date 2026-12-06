@@ -14,6 +14,7 @@ IO_READ   = 64
 IO_WRITE  = 66
 
         .segment "CODE"
+        .global _mul_u16, _div_i16, _mod_i16, _rd_u16, _prt_u16
 
 _mul_u16:
         rep #$30
