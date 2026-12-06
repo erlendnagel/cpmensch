@@ -1506,3 +1506,36 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   kr_sd0/kw_sd0 use it as K_LBA and inc by 1 per 512 B block) — block-aligned
   raw semantics unchanged. Also removed two no-op `lda K_P0 / sta K_P0` and a
   duplicate get_dbr in the copy setup.
+
+## D86 — Phase 3 step 2: cpp on-target acceptance (2026-12-06)
+
+- cpp.asm had pervasive addressing bugs (never ran before): argv strings and
+  the argv table live in the bank-0 DP page, but cpp dereferenced them with
+  DBR-relative `a:$0000,x` / `(tmp_ptr),y`. Fixed: get_argv_ptr reads the
+  table via dp,X (`lda $00,x`); all 16 argv-derived derefs now use `$00,x`;
+  the 26 image-bank (DATA-label) derefs got `rep #$10` after `sep #$20`
+  because 8-bit X truncates pointers > $FF.
+- Kernel IO_OPEN wants bank-0 absolute paths (copy_path_in reads bank0:X);
+  cpp now adds dpbase for argv paths and stages image-bank paths
+  (rtc_dev_path, inc_path_buf, default out name) into DP PATH_DP=$14 via
+  stage_path_dp (capped at 43 chars so it cannot reach FDTBL $40).
+- tmp_ptr was $40 — inside the kernel-owned fd table (FDTBL=$40), which made
+  fd_alloc fail with EMFILE. Moved to $02.
+- Emulator stores do not set flags (correct 65816): six copy loops branched
+  on a store result after an intervening `ldx`, reading garbage addresses.
+  Fixed with pha/pla around the second ldx (ada_cp_n, spm_cn, spm_cb, smtn_n,
+  smtn_b, toi_f_l, stage_path_dp).
+- try_expand_ident_at_x popped the saved X before find_macro_index clobbered
+  it, so unexpanded identifiers re-emitted from a garbage linebuf index (NULs
+  in output). The saved X now stays on the stack until tei_no (restores it)
+  / tei_bd / tei_err (discard). emit_byte_a clobbers X, so eal_lit preserves
+  it with phx/plx.
+- New acceptance test tests/t05cpp.js: `cpp -x asm /tmp/c` (exercises
+  #define/#ifdef/#else/#endif/#include and macro expansion), then
+  `asm816 < /tmp/c.i > /o`, `crc32 /o`. Console golden byte-exact; /o
+  byte-identical to host ca65/ld65 build of the hand-preprocessed sample
+  tests/input/t05cpp.pp.asm (build/t05cpp.ref.x65). Fixtures packed at
+  /tmp/c, /tmp/h (root kept clean for t02utils golden). rebuild.sh 21/21.
+- Known remaining: child fd-2 writes never reach console TXD (kernel k_write
+  fd-2 path); `cpp | asm816` pipe stage hits EBADF on the pipe read (pipe
+  wakeup path, separate issue) — the test uses a temp file instead.

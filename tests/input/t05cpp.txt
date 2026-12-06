@@ -1,0 +1,3 @@
+cpp -x asm /tmp/c
+asm816 < /tmp/c.i > /o
+crc32 /o
