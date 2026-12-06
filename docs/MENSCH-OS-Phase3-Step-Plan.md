@@ -32,7 +32,7 @@ the toolchain never crosses back to the host except for emergencies.
 
 ## Current state (verified)
 
-- `asm618` (native assembler) exists, assembles with ca65, is shipped in the
+- `asm816` (native assembler) exists, assembles with ca65, is shipped in the
   image, and assembles all applet sources on-target (PR #34, ledger D49–D53).
   Known gap: no relocation table yet; sources >67072 B can't ship as /src.
 - WIP, not assembling/shipping yet (SKIP_WIP): `cpp`, `grep`, `make`, `pas816`
@@ -42,31 +42,31 @@ the toolchain never crosses back to the host except for emergencies.
 
 ## Steps
 
-### Step 1 — Lock asm618 with an on-target acceptance test
+### Step 1 — Lock asm816 with an on-target acceptance test
 
 - Done when: a new `tests/t05asm.js` golden drives the emulated machine to
-  run `/bin/asm618` on a sample `.asm` (≤62 B console input limit), and the
+  run `/bin/asm816` on a sample `.asm` (≤62 B console input limit), and the
   produced `.x65` is byte-identical to the host ca65/ld65 artifact; plus
   `./rebuild.sh` green.
 - Work: test scaffolding + build.sh packing of a sample source; fix whatever
-  latent asm618 bugs surface (each its own ledger entry).
+  latent asm816 bugs surface (each its own ledger entry).
 
 ### Step 2 — Preprocessor (`cpp`), shared by asm/C/Pascal
 
 - Governing: canvas §13 Phase 3 (`.asm` files pass through it too; §26b
   include files single-sourced once). Done when: `tests/t05cpp.js` golden —
   `#include/#define/#ifdef` over a sample, byte-exact preprocessed output,
-  and asm618 consumes the preprocessed stream.
+  and asm816 consumes the preprocessed stream.
 - Work: finish `src/applets/cpp.asm` until it assembles and passes; remove
   from SKIP_WIP only with its golden green.
 
-### Step 3 — On-target linker (`ld618`): o65 simple + base relocation
+### Step 3 — On-target linker (`ld816`): o65 simple + base relocation
 
 - Done when: `tests/t05ld.js` links two small `.o65` modules on-target into a
   `.x65` that PROC_NEW runs, byte-compared against host ld65 output; relocation
   records exercised (cross-module calls/data refs). This also unblocks the
-  asm618 relocation-table gap (assembler emits relocs, linker applies them).
-- Work: new `src/applets/ld618.asm`; o65 writer per §10b; symbol resolution
+  asm816 relocation-table gap (assembler emits relocs, linker applies them).
+- Work: new `src/applets/ld816.asm`; o65 writer per §10b; symbol resolution
   across modules.
 
 ### Step 4 — Library tools: `ar` + `strip`
@@ -74,7 +74,7 @@ the toolchain never crosses back to the host except for emergencies.
 - Done when: `ar t`/`ar x` round-trip a `.a65` archive on-target (byte-exact
   listing), `strip` drops the o65 symbol aux and the stripped image still runs
   (smaller .x65). Golden `tests/t05ar.js`.
-- Work: `src/applets/ar.asm`, `strip` mode in ld618 or its own applet.
+- Work: `src/applets/ar.asm`, `strip` mode in ld816 or its own applet.
 
 ### Step 5 — libc minimal: syscall wrappers + windowed stdio + malloc
 
@@ -89,7 +89,7 @@ the toolchain never crosses back to the host except for emergencies.
 
 - Governing: C-compiler design brief §2 (C89 subset, honest scope), §3 memory
   model. Done when: the on-target compiler compiles a small C file to `.o65`,
-  links with ld618+crt0, runs, byte-exact output.
+  links with ld816+crt0, runs, byte-exact output.
 - Work: split into sub-steps (parser → codegen → ABI per brief §4/§5); each
   sub-step its own commit. This is the single largest artifact — expect many
   steps; do not attempt it in one commit.
@@ -114,7 +114,7 @@ the toolchain never crosses back to the host except for emergencies.
 
 ### Step 10 — Bootstrap exit: assembler assembles itself on-target
 
-- Done when: `/bin/asm618` assembles `asm618.asm` (or its shipped /src copy)
+- Done when: `/bin/asm816` assembles `asm816.asm` (or its shipped /src copy)
   on the emulated machine and the resulting binary is byte-identical to the
   shipped one (modulo the >67072 B /src cap — may need the reloc table from
   Step 3 and a stripped self-image). `./rebuild.sh` green with the full suite.
@@ -122,7 +122,7 @@ the toolchain never crosses back to the host except for emergencies.
 
 ## Dependency order
 
-asm618 lock-in (1) makes every later step saveable. Preprocessor (2) precedes
+asm816 lock-in (1) makes every later step saveable. Preprocessor (2) precedes
 the C compiler and is shared by asm. Linker (3) precedes ar/make/multi-file C.
 libc (5) precedes C system tools (7). The bootstrap exit (10) is the phase
 gate. Debug/lint/od65 (9) can proceed in parallel once the linker exists.

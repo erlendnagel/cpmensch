@@ -1,0 +1,2 @@
+asm816 < /tmp/t05.asm > /out.x65
+crc32 /out.x65

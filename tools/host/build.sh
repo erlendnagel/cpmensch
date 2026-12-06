@@ -66,6 +66,24 @@ for t in tests/*.t65; do
   "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
 done
+# Phase 3 step 1 reference: host ca65/ld65 build of tests/input/t05asm.asm,
+# wrapped in asm816's exact o65 emitter layout (zero dbase/stack fields, no
+# trailing reloc bytes) so tests/t05asm.js can byte-compare the on-target
+# /out.x65 against it.
+printf '.setcpu "65816"\n.p816\n.a16\n.i16\n.include "t05asm.asm"\n' > build/t05ref.asm
+"$CA65" -t none -I src/include -I tests/input -o build/t05ref.o build/t05ref.asm
+"$LD65" -C src/applets/applet.cfg -o build/t05ref.bin build/t05ref.o
+python3 - build/t05ref.bin build/t05ref.x65 <<'PYEOF'
+import struct, sys
+text = open(sys.argv[1], "rb").read()
+hdr = bytearray(26)
+hdr[0] = 1
+hdr[2:5] = b"o65"
+hdr[7] = 0x8A                          # CPU65816 | simple | bsszero, obj=0
+struct.pack_into("<H", hdr, 10, len(text))   # tlen; tbase and all other fields 0
+tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
+open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
+PYEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
 # Phase 2 step 6 acceptance)
 printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
@@ -74,5 +92,9 @@ printf 'echo T.RC $1\n' > build/t.rc
 # pack every doc page: one /doc/<tool>.MD per /bin entry (canvas 13 sizing note)
 DOCS=""
 for d in doc/*.MD; do DOCS="$DOCS doc/$(basename "$d")=$d"; done
-python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" $DOCS
+python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+  "tmp/t05err.asm=tests/input/t05err.asm" \
+  "tmp/t05dup.asm=tests/input/t05dup.asm" \
+  "tmp/t05rng.asm=tests/input/t05rng.asm" \
+  "tmp/t05rng2.asm=tests/input/t05rng2.asm" $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

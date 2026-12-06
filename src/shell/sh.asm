@@ -53,6 +53,9 @@ LINE_DP  = $00
 ARGV_TBL = $E0
 VAR_MAX  = 8
 VAR_SLOT = 144
+FORBUF_MAX = 191                ; forbuf is 192 B, NUL-terminated (foract follows)
+VARVAL_MAX = 191                ; varval is 192 B, NUL-terminated (varlen follows)
+GLOBUF_MAX = 4095               ; globuf is 4096 B (outlen follows)
 
         .segment "CODE"
 start:
@@ -60,6 +63,9 @@ start:
         tdc
         sta dpbase & $ffff      ; absolute bank-0 address of our DP page
         jsr init_tables         ; DATA .res is not zeroed by the flat loader
+        lda #1
+        ldx #2
+        cop #IO_DUP             ; stderr = stdout = /dev/con (fd 2 arrives closed)
         jsr run_rc              ; /etc/rc.cmd once at boot
 main_loop:
         stz retflag & $ffff     ; a top-level `return` ends only its own line
@@ -328,6 +334,8 @@ ex_skip: lda linebuf & $ffff,y
         bra ex_skip
 ex_c0:  ldx #0
 ex_c:   lda linebuf & $ffff,y
+        beq ex_cd
+        cmp #'#'                ; full-line / end-of-line comment
         beq ex_cd
         sta LINE_DP,x           ; dp,X
         inx
@@ -905,70 +913,72 @@ fw_e:   rep #$30
         sep #$30
         rts
 
-; emit_word: wbuf[0..wlen) -> globuf, leading space if outlen>0. 8-bit in/out.
+; gput: append A to globuf at outlen (full 16-bit index), capped at
+; GLOBUF_MAX so outlen can never walk past the 4096 B buffer. 16-bit in/out,
+; preserves X and Y.
+gput:   sta gchr & $ffff        ; save char (lo byte is what gets stored)
+        phx
+        lda outlen & $ffff
+        cmp gmax & $ffff        ; 16-bit compare: ca65 will not widen cmp #4095
+        bcs gp_d
+        tax
+        sep #$20
+        lda gchr & $ffff
+        sta globuf & $ffff,x    ; 8-bit store: one byte per outlen step
+        rep #$30
+        inc outlen & $ffff
+        plx
+        rts
+gp_d:   rep #$30
+        plx
+        rts
+
+; emit_word: wbuf[0..wlen) -> globuf, leading space if outlen>0. 8-bit out.
 emit_word:
-        sep #$30                ; pin 8-bit A/X/Y (branches must not skip a mode set)
+        rep #$30                ; 16-bit: globuf index must not wrap at 256
         lda outlen & $ffff
         beq ew_ns
         lda #' '
-        ldy outlen & $ffff
-        sta globuf & $ffff,y
-        rep #$30
-        inc outlen & $ffff
-        sep #$30
+        jsr gput
 ew_ns:  ldx #0
 ew_l:   cpx wlen & $ffff
         bcs ew_d
         lda wbuf & $ffff,x
-        ldy outlen & $ffff
-        sta globuf & $ffff,y
-        rep #$30
-        inc outlen & $ffff
-        sep #$30
+        jsr gput
         inx
         bra ew_l
-ew_d:   rts
+ew_d:   sep #$30
+        rts
 
-; emit_str: NUL string at (PTR) -> globuf, leading space if outlen>0. 8-bit in/out.
+; emit_str: NUL string at (PTR) -> globuf, leading space if outlen>0. 8-bit out.
 emit_str:
-        sep #$30
+        rep #$30
         lda outlen & $ffff
         beq es_ns
         lda #' '
-        ldy outlen & $ffff
-        sta globuf & $ffff,y
-        rep #$30
-        inc outlen & $ffff
-        sep #$30
+        jsr gput
 es_ns:  ldy #0
 es_l:   lda (PTR),y
+        and #$00FF              ; 16-bit load reads 2 bytes; compare lo only
         beq es_d
-        pha
-        ldx outlen & $ffff
-        sta globuf & $ffff,x
-        rep #$30
-        inc outlen & $ffff
-        sep #$30
-        pla
+        jsr gput
         iny
         bra es_l
-es_d:   rts
+es_d:   sep #$30
+        rts
 
-; emit_raw: NUL string at (PTR) -> globuf, no separator. 8-bit.
+; emit_raw: NUL string at (PTR) -> globuf, no separator. 8-bit out.
 emit_raw:
+        rep #$30
         ldy #0
 er_l:   lda (PTR),y
+        and #$00FF              ; 16-bit load reads 2 bytes; compare lo only
         beq er_d
-        pha
-        ldx outlen & $ffff
-        sta globuf & $ffff,x
-        rep #$30
-        inc outlen & $ffff
-        sep #$30
-        pla
+        jsr gput
         iny
         bra er_l
-er_d:   rts
+er_d:   sep #$30
+        rts
 
 ; expand_param: LINE_DP,x == '$'. Appends expansion to wbuf. 8-bit in/out.
 ; On return X is on the LAST char of the $ construct (caller's inx moves on).
@@ -1289,7 +1299,9 @@ gw_sl:  cpy wlen & $ffff
         lda wbuf & $ffff,y
         cmp #'/'
         bne gw_sln
-        sty gslash & $ffff
+        rep #$30                ; 16-bit store: gslash is a .word, the 8-bit sty
+        sty gslash & $ffff      ; left the $FF high byte and 16-bit readers saw
+        sep #$30                ; garbage (e.g. patlen) past wlen
 gw_sln: iny
         bra gw_sl
 gw_sld: rep #$30                ; reached from 8-bit loop; pin 16-bit
@@ -1428,39 +1440,25 @@ gw_el:  rep #$30
         bcs gw_ed
         lda outlen & $ffff
         beq gw_ns
-        sep #$30
         lda #' '
-        ldy outlen & $ffff
-        sta globuf & $ffff,y
-        rep #$30
-        inc outlen & $ffff
+        jsr gput                ; separator, capped
 gw_ns:  rep #$30                ; dir prefix wbuf[0..gslash] ("/" if gslash==0)
         lda gslash & $ffff
         cmp #$FFFF
         beq gw_pfxd
         cmp #0
         bne gw_pfxw
-        sep #$30
         lda #'/'
-        ldy outlen & $ffff
-        sta globuf & $ffff,y
-        rep #$30
-        inc outlen & $ffff
+        jsr gput
         bra gw_pfxd
-gw_pfxw:
-        sep #$30
-        lda gslash & $ffff
+gw_pfxw: lda gslash & $ffff
         inc a                   ; include the '/' itself in the prefix
         sta patlen & $ffff
         ldx #0
 gw_pfx: cpx patlen & $ffff
         bcs gw_pfxd
         lda wbuf & $ffff,x
-        ldy outlen & $ffff
-        sta globuf & $ffff,y
-        rep #$30
-        inc outlen & $ffff
-        sep #$30
+        jsr gput
         inx
         bra gw_pfx
 gw_pfxd: rep #$30
@@ -1774,6 +1772,8 @@ df_bend: stx bodyend & $ffff   ; x = index of matching '}'
         ldy #0                  ; forbuf write idx
 df_bc:  cpx bodyend & $ffff
         beq df_bcd
+        cpy #FORBUF_MAX         ; forbuf ceiling: NUL goes at forbuf[y]
+        bcs df_bcd
         lda LINE_DP,x
         sta forbuf & $ffff,y
         inx
@@ -1784,6 +1784,15 @@ df_bcd: lda #0
         ; run: for each word in [liststart, closep): set varval, run body
         lda #1
         sta foract & $ffff
+        ; align linebuf with LINE_DP (exec_line stripped leading spaces into
+        ; LINE_DP): liststart/closep are LINE_DP offsets, so df_wl must index
+        ; a linebuf with identical content (df_runbody rewrites LINE_DP)
+        ldx #0
+df_al:  lda LINE_DP,x
+        sta linebuf & $ffff,x
+        inx
+        cpx #64
+        bne df_al
         ldx liststart & $ffff
 df_wl:  lda linebuf & $ffff,x   ; word list scanned from linebuf: df_runbody rewrites LINE_DP
         beq df_wdone
@@ -2050,11 +2059,15 @@ di_else:
         beq di_nel
         ; copy expbuf (else-block) -> forbuf, then run
         ldx #0
-di_ec: lda expbuf & $ffff,x
+di_ec: cpx #FORBUF_MAX         ; forbuf ceiling: else block must fit + NUL
+        bcs di_ecn
+        lda expbuf & $ffff,x
         sta forbuf & $ffff,x
         beq di_ecd
         inx
         bra di_ec
+di_ecn: lda #0
+        sta forbuf & $ffff,x
 di_ecd: jsr df_runbody
 di_nel: rep #$30
         rts
@@ -2241,6 +2254,8 @@ bir_l:  rep #$30              ; 16-bit for the cop arg loads
         beq bir_bs
         cmp #' '
         bcc bir_l
+        cpy #VARVAL_MAX         ; varval ceiling: keep room, drop extra chars
+        bcs bir_l
         sta varval & $ffff,y
         iny
         bne bir_e
@@ -3609,6 +3624,19 @@ rfl_d:  rts
 ; ARGV_TBL/argc, saves+restores cwd and the param table, runs the lines ----
 run_script:
         rep #$30                ; rfd already stored by the caller (rw_run)
+        ; save outer script file state (re-entrancy: this load clobbers filebuf)
+        lda flen & $ffff
+        sta flensv & $ffff
+        lda fcur & $ffff
+        sta fcursv & $ffff
+        lda rfd & $ffff
+        sta rfdsav & $ffff
+        ldx #0
+rs_fsv: lda filebuf & $ffff,x
+        sta filebufsv & $ffff,x
+        inx
+        cpx #4096
+        bne rs_fsv
         ; save cwd (DP $60, 128 B) and params
         ldx #0
 rs_csv: lda $60,x
@@ -3702,6 +3730,19 @@ rs_ad:  lda #0
 rs_prun:
         ; run the script lines
         jsr run_file_lines
+        ; restore outer script file state
+        ldx #0
+rs_frs: lda filebufsv & $ffff,x
+        sta filebuf & $ffff,x
+        inx
+        cpx #4096
+        bne rs_frs
+        lda flensv & $ffff
+        sta flen & $ffff
+        lda fcursv & $ffff
+        sta fcur & $ffff
+        lda rfdsav & $ffff
+        sta rfd & $ffff
         ; restore cwd + params
         ldx #0
 rs_crs: lda cwdsv & $ffff,x
@@ -3736,6 +3777,19 @@ rr_p:   txa
         rep #$30
         bra rr_p
 rr_pd:  rep #$30
+        ; save outer script file state (re-entrancy via run_rc's lines)
+        lda flen & $ffff
+        sta flensv & $ffff
+        lda fcur & $ffff
+        sta fcursv & $ffff
+        lda rfd & $ffff
+        sta rfdsav & $ffff
+        ldx #0
+rr_fsv: lda filebuf & $ffff,x
+        sta filebufsv & $ffff,x
+        inx
+        cpx #4096
+        bne rr_fsv
         lda dpbase & $ffff
         clc
         adc #LINE_DP
@@ -3769,6 +3823,19 @@ rr_p0d: lda #0
         rep #$30
         stz pcount & $ffff
         jsr run_file_lines
+        ; restore outer script file state
+        ldx #0
+rr_frs: lda filebufsv & $ffff,x
+        sta filebuf & $ffff,x
+        inx
+        cpx #4096
+        bne rr_frs
+        lda flensv & $ffff
+        sta flen & $ffff
+        lda fcursv & $ffff
+        sta fcur & $ffff
+        lda rfdsav & $ffff
+        sta rfd & $ffff
 rr_done: rts
         .segment "DATA"
 dpbase:  .word 0
@@ -3860,6 +3927,8 @@ drem:    .word 0               ; div16 remainder / dec_parse digit scratch
 dtmp:    .word 0               ; dec_parse *2 scratch
 wbuf:    .res 256
 globuf:  .res 4096
+gmax:    .word GLOBUF_MAX        ; 16-bit cap cell for gput's compare
+gchr:    .word 0                 ; gput char scratch (16-bit store at gput entry)
 matchbuf: .res 1024
 patbuf:  .res 64
 namebuf: .res 32
@@ -3885,6 +3954,12 @@ bodyend: .word 0
 linebuf: .res 256
 pathbuf: .res 128
 filebuf: .res 4096
+; run_script/run_rc re-entrancy: a script line may invoke another .rc, so the
+; outer script's file state is saved/restored around the nested run
+flensv:  .word 0
+fcursv:  .word 0
+rfdsav:  .word 0
+filebufsv: .res 4096
 rcpath:  .byte "/etc/rc.cmd",0
 errmsg:  .byte "sh: not found",13,10
 errmsglen = *-errmsg

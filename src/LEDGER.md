@@ -1335,3 +1335,132 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Now: ca65 0 errors, ld65 links 18862 B; removed from SKIP_WIP, packed as
   /bin/cpp.x65 + doc/cpp.MD. Smoke test: `cpp -x asm -o - /t.asm` runs to
   completion on-target without crashing. rebuild.sh 17/17 green, fsck clean.
+
+## D78 — Phase 3 step 1: asm618 locked with on-target acceptance test t05asm (2026-12-06)
+- New tests/t05asm.js golden: boots the emulated machine, runs
+  `asm618 < /t05.asm > /out.x65` in the shell, then verifies byte-exact
+  console output (tests/golden/t05asm.console.txt) AND reads /out.x65 back
+  out of the emulated SD image (hd6fs v3 reader inline; write-through cache
+  makes m.ch.sd authoritative) and byte-compares it against the host
+  ca65/ld65 reference build/t05ref.x65. Result: 62/62 bytes identical
+  (crc32 32CDA0D7 on target == zlib crc32 of the reference on host).
+- Sample tests/input/t05asm.asm is packed as /tmp/t05.asm by build.sh (mksd
+  specs split on the FIRST '/' only, so a leading '/' lands the file at
+  root under a literal "tmp/t05.asm" name — "tmp/t05.asm=..." is the right
+  form; /tmp keeps `ls /` goldens untouched) and kept in the asm618/ca65
+  common subset (labels alone on a line, 16-bit immediates, abs addressing,
+  label branches, .BYTE/.WORD). Host reference built via a generated
+  wrapper (.setcpu 65816/.p816/.a16/.i16 + .include; .smart on does NOT
+  widen #$1234 to 16-bit, .a16/.i16 is required) linked with applet.cfg,
+  then wrapped in asm618's exact o65 emitter layout (zero dbase/stack
+  fields, no trailing reloc bytes) so the full file compares byte-for-byte.
+- Test bugs found and fixed while wiring: dirent ino must be read from the
+  dir buffer, not the image (u16(off+2) hit the wrong array); m.ch.sd is a
+  Uint8Array, so block copies use subarray/set, not Buffer.copy.
+- No asm618 source changes were needed. rebuild.sh 18/18 green.
+
+## D79 — asm618 renamed to asm816 (65816 target); err_show_line line-0, duplicate-symbol, and rel8 range checks (2026-12-06)
+- Rename: src/applets/asm618.asm -> asm816.asm, doc/asm618.MD -> doc/asm816.MD;
+  all references updated (docs, cpp/pas816 pages, Phase 3 plan — linker name
+  ld618 -> ld816 there too, tests, build.sh comment). /bin entry follows the
+  source filename automatically. LEDGER history left untouched.
+- Fix 1 (err_show_line skipped line 0): the line counter was compared to
+  cur_line only AFTER advancing past a \n, so cur_line=0 printed line 1.
+  The tok_len==cur_line check now runs at the top of the scan loop, before
+  scanning; verified on-target: error on line 0 of t05err.asm reports
+  "line 0000" and prints "BRA $1000" (tests/t05err.js golden).
+- Fix 2 (no duplicate symbol check): add_symbol/add_sym_val now call
+  lookup_symbol first and return sec on a hit (C=0 = found), so redefining
+  a label/constant errors instead of wasting MAX_SYM slots with first-def-
+  wins semantics. Verified: t05dup.asm (label A twice) -> "line 0002",
+  exit 1 (t05err.js golden).
+- Fix 3 (emit_rel8 had no displacement range check): after computing
+  op_val = target - (code_len+2), a sign test (bit #$0080 / bne) splits
+  positive (high byte must be $00) from negative (high byte must be $FF),
+  else er_err. Verified both directions: t05rng.asm backward BRA (-205,
+  pass 1, line 0004) and t05rng2.asm forward BRA (+200, pass 2, line 0001)
+  in tests/t05rng.js golden; t05err.asm's BRA $1000 covers positive range
+  in pass 1 at line 0.
+- Related discovery: spawned children inherit the shell's fd table and the
+  shell's fd 2 is not the console, so asm816's old fd-2 error writes were
+  silently dropped (rm already used fd 1, "any valid fd (console)"). All
+  asm816 error-path writes (write_err + the raw hexbuf/source writes in
+  fail_err/err_show_line) now go to fd 1; doc/asm816.MD ERRORS updated.
+- Known pre-existing issue (NOT fixed here, reproduced on origin/main):
+  with more than ~62 B of injected console input (64 B CONRING), bytes past
+  the ring are dropped and the shell stalls mid-echo of a later command
+  after a `<` redirect. t05 inputs are therefore kept to <=2 commands.
+- BRL/emit_rel16 from the attached suggestions NOT added (out of scope;
+  asm816 has no BRL yet).
+- rebuild.sh 20/20 green (t05asm byte-compare 62/62 vs host reference,
+  t05err/t05rng goldens byte-exact).
+
+## D80 — shell stderr wired to console (fd 1 -> fd 2 dup); asm816 dispatch made table-driven (2026-12-06)
+- fd 2 fix (the clean solution from the D79 discussion): sh start: now does
+  `lda #1 / ldx #2 / cop #IO_DUP` after init_tables. Verified in the emulator:
+  the shell's fd table is fd0..3 = 0,0,0,0 (OFT entry 0 = /dev/con, ref 3),
+  so every spawned child inherits a working stderr. CAVEAT found while
+  verifying: child fd-2 IO_WRITE calls still never reach the console TXD
+  (traced: the COP fires, exit code is correct, but no TXD bytes) even
+  though the child's fd 2 cell is OFT 0. Kernel k_write fd-2 path needs a
+  separate look; until then asm816's error output stays on fd 1 (doc
+  asm816.MD says fd 1) so errors remain visible in goldens.
+- Table-driven mnemonic dispatch in asm816: dispatch_stmt is now a single
+  walk over mnem_tab (DATA: .word name_ptr & $ffff, handler_ptr & $ffff
+  pairs, 0-terminated). match_name (string compare vs tok_buf) is the only
+  matcher left; the 30 per-mnemonic match_* cascades were deleted. New
+  nm_* strings added for the old-style mnemonics/directives. Adding a
+  mnemonic is now one table entry + one string.
+- Pitfalls hit: (1) .word of a $02xxxx-linked label needs & $ffff masks
+  (loader re-bases to the task bank; ld65 range error otherwise);
+  (2) PTR=$10 is a DP cell -> sta PTR / ldx PTR without & $ffff (the mask
+  makes it absolute bank:0x0010, wrong cell); (3) the emulator's
+  jmp (abs) indirect (0x6C) reads the pointer from ABSOLUTE bank 0, not
+  D+operand (kernel JTVEC=$07F0 is bank-0 scratch for this reason), so the
+  dispatch tail-calls via pha (16-bit) + rts instead of jmp (PTR).
+- Size: source 3890 -> 2787 lines; linked binary 49223 -> 47317 B. The
+  per-new-opcode cost is now 4 B of table + the name string.
+- rebuild.sh 20/20 green: t05asm byte-compare 62/62 vs host ca65/ld65,
+  t05err/t05rng goldens unchanged (behavior identical).
+
+## D81 — sh: cap forbuf/varval/globuf writes at their real bounds (2026-12-06)
+- df_bc (for-body -> forbuf) and di_ec (else-block -> forbuf) now stop at
+  FORBUF_MAX=191 so the NUL terminator always lands inside the 192 B forbuf;
+  previously a 192+ byte body/else overwrote foract (loop-state corruption).
+- bir_l (read builtin) drops chars beyond VARVAL_MAX=191 instead of letting
+  Y walk past the 192 B varval into varlen.
+- globuf writes unified into gput (16-bit outlen index, cap GLOBUF_MAX=4095
+  via gmax cell); emit_word/emit_str/emit_raw and the glob_word match loop
+  now call gput. Previously the 8-bit Y index wrapped at 256 and outlen
+  grew unchecked.
+- Bugs hit while wiring: ca65 will not widen cmp/cpx #4095 immediates (used
+  a gmax .word cell); 16-bit `sta gchr` into a .byte clobbered matchbuf[0]
+  (gchr is .word now); 16-bit `lda (PTR),y` needs `and #$00FF` before the
+  NUL test; and gput stores 8-bit (one byte per outlen step).
+- Root-cause fix found by tracing: glob_word's `sty gslash` was an 8-bit
+  store into the $FFFF-initialized .word, leaving gslash=$FF04; harmless
+  under the old 8-bit compare loops but the new 16-bit gw_pfx loop then
+  copied patlen=258 bytes of stale wbuf (t02exp showed "/tmp/f*fH").
+  gslash is now stored 16-bit.
+- On-target triggering is limited by the 64 B console RX ring (~62 B input),
+  so the caps are verified by inspection + no golden regressions.
+  rebuild.sh 20/20 green.
+
+## D82 — sh: df_wl LINE_DP/linebuf offset fix, # comments, re-entrant .rc scripts (2026-12-06)
+- df_wl read the word list from linebuf with LINE_DP-based offsets
+  (liststart/closep), but exec_line strips leading spaces only in the
+  LINE_DP copy, so leading whitespace shifted the read (2 spaces -> first
+  loop word read as "n"). do_for now copies LINE_DP[0..64) into linebuf
+  before the loop (df_al), so linebuf matches the LINE_DP offsets;
+  df_runbody still rewrites LINE_DP per iteration, linebuf stays stable.
+  Verified: `for ( i in a b ) { echo $i }` prints a/b with 0, 1 and 2
+  leading spaces (2 spaces printed "n a b" before).
+- exec_line now truncates the staged line at the first '#' (full-line and
+  end-of-line comments) — helps /etc/rc.cmd and .rc scripts. Note: '#'
+  inside quotes is also cut (documented limitation).
+- run_script/run_rc are now re-entrant: they save flen/fcur/rfd plus the
+  whole filebuf into filebufsv before loading the script, and restore all
+  four after run_file_lines, so a .rc line invoking another .rc no longer
+  corrupts the outer script's buffer/cursor. Verified on-target:
+  `echo t > /bin/u.rc` then `u` prints T.RC (u.rc -> t.rc nesting).
+- rebuild.sh 20/20 green.

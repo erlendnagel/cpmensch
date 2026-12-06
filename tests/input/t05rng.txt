@@ -1,0 +1,2 @@
+asm816 < /tmp/t05rng.asm
+asm816 < /tmp/t05rng2.asm

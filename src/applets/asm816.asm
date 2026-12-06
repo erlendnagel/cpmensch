@@ -1,4 +1,4 @@
-; asm618.asm — Native 65816 assembler emitting .o65 format
+; asm816.asm — Native 65816 assembler emitting .o65 format
 ; Reads input from fd 0 (stdin), writes .o65 image to fd 1 (stdout).
 
         .setcpu "65816"
@@ -82,7 +82,7 @@ fail_err:
         stz hex_ix & $ffff
         lda cur_line & $ffff
         jsr hex4
-        lda #2
+        lda #1
         ldx #(hexbuf & $ffff)
         ldy #4
         cop #IO_WRITE
@@ -101,7 +101,7 @@ fail_err:
         sep #$20
         sta hexbuf & $ffff,x
         rep #$30
-        lda #2
+        lda #1
         ldx #(hexbuf & $ffff)
         ldy #1
         cop #IO_WRITE
@@ -122,7 +122,7 @@ LBR950: clc
         bcc LBR951
         lda #40
 LBR951: tay                     ; Y = count
-        lda #2
+        lda #1
         cop #IO_WRITE
         lda #(msg_sl & $ffff)
         ldx #msg_sl_len
@@ -130,7 +130,7 @@ LBR951: tay                     ; Y = count
         stz hex_ix & $ffff
         lda src_len & $ffff
         jsr hex4
-        lda #2
+        lda #1
         ldx #(hexbuf & $ffff)
         ldy #4
         cop #IO_WRITE
@@ -147,7 +147,10 @@ LBR951: tay                     ; Y = count
 err_show_line:
         stz scan_pos & $ffff
         stz tok_len & $ffff       ; reuse as line counter
-esl_l:  lda scan_pos & $ffff
+esl_l:  lda tok_len & $ffff
+        cmp cur_line & $ffff
+        beq esl_print             ; scan_pos is already at start of cur_line
+        lda scan_pos & $ffff
         cmp src_len & $ffff
         bcs esl_print
         ldx scan_pos & $ffff
@@ -161,9 +164,7 @@ esl_l:  lda scan_pos & $ffff
         jmp esl_l
 esl_nl: inc scan_pos & $ffff
         inc tok_len & $ffff
-        lda tok_len & $ffff
-        cmp cur_line & $ffff
-        bcc esl_l
+        jmp esl_l
 esl_print:
         ; copy chars of the line into hexbuf (max 48)
         stz hex_ix & $ffff
@@ -188,7 +189,7 @@ esl_c:  lda scan_pos & $ffff
         inc hex_ix & $ffff
         inc scan_pos & $ffff
         jmp esl_c
-esl_wr: lda #2
+esl_wr: lda #1
         ldx #(hexbuf & $ffff)
         ldy hex_ix & $ffff
         cop #IO_WRITE
@@ -383,399 +384,30 @@ rp_done:
 dispatch_stmt:
         stz op_grp & $ffff      ; default ALU group for the mode emitter
         stz sr_op & $ffff       ; 0 = instruction has no dp,S form
-        ; ca65-dialect no-op directives (flat single-image model)
-        ldx #(nm_dot_setcpu & $ffff)
-        jsr match_name
-        bne LBR600
-        jmp ds_noop
-LBR600:
-        ldx #(nm_dot_p816 & $ffff)
-        jsr match_name
-        bne LBR601
-        jmp ds_noop
-LBR601:
-        ldx #(nm_dot_smart & $ffff)
-        jsr match_name
-        bne LBR602
-        jmp ds_noop
-LBR602:
-        ldx #(nm_dot_segment & $ffff)
-        jsr match_name
-        bne LBR603
-        jmp ds_noop
-LBR603:
-        ; Implied instructions
-        jsr match_nop
-        bne LBR29
-        jmp ds_nop
-LBR29:
-        jsr match_rts
-        bne LBR30
-        jmp ds_rts
-LBR30:
-        jsr match_clc
-        bne LBR31
-        jmp ds_clc
-LBR31:
-        jsr match_sec
-        bne LBR32
-        jmp ds_sec
-LBR32:
-        jsr match_pha
-        bne LBR33
-        jmp ds_pha
-LBR33:
-        jsr match_phx
-        bne LBR34
-        jmp ds_phx
-LBR34:
-        jsr match_phy
-        bne LBR35
-        jmp ds_phy
-LBR35:
-        jsr match_pla
-        bne LBR36
-        jmp ds_pla
-LBR36:
-        jsr match_plx
-        bne LBR37
-        jmp ds_plx
-LBR37:
-        jsr match_ply
-        bne LBR38
-        jmp ds_ply
-LBR38:
-
-        ; INC: implied ("INC" or "INC A") or abs/dp
-        jsr match_inc
-        bne LBR39
-        jmp ds_inc
-LBR39:
-
-        ; Immediate 8-bit instructions: COP, SEP, REP
-        jsr match_cop
-        bne LBR40
-        jmp ds_cop
-LBR40:
-        jsr match_sep
-        bne LBR41
-        jmp ds_sep
-LBR41:
-        jsr match_rep
-        bne LBR42
-        jmp ds_rep
-LBR42:
-
-        ; M-width immediate/abs/dp instructions: LDA, AND, ORA
-        jsr match_lda
-        bne LBR43
-        jmp ds_lda
-LBR43:
-        jsr match_and
-        bne LBR44
-        jmp ds_and
-LBR44:
-        jsr match_ora
-        bne LBR45
-        jmp ds_ora
-LBR45:
-
-        ; X-width immediate/abs/dp instructions: LDX, LDY
-        jsr match_ldx
-        bne LBR46
-        jmp ds_ldx
-LBR46:
-        jsr match_ldy
-        bne LBR47
-        jmp ds_ldy
-LBR47:
-
-        ; Store / jump / branch / directive
-        jsr match_sta
-        bne LBR48
-        jmp ds_sta
-LBR48:
-        jsr match_stz
-        bne LBR49
-        jmp ds_stz
-LBR49:
-        jsr match_jsr
-        bne LBR50
-        jmp ds_jsr
-LBR50:
-        jsr match_bne
-        bne LBR51
-        jmp ds_bne
-LBR51:
-        jsr match_beq
-        bne LBR52
-        jmp ds_beq
-LBR52:
-        jsr match_bcs
-        bne LBR53
-        jmp ds_bcs
-LBR53:
-        jsr match_bcc
-        bne LBR54
-        jmp ds_bcc
-LBR54:
-        jsr match_bra
-        bne LBR55
-        jmp ds_bra
-LBR55:
-        jsr match_dot_byte
-        bne LBR56
-        jmp ds_dot_byte
-; (ds_noop lives with the dot handlers)
-LBR56:
-        jsr match_dot_word
-        bne LBR400
-        jmp ds_dot_word
-LBR400:
-        jsr match_dot_res
-        bne LBR401
-        jmp ds_dot_res
-LBR401:
-        jsr match_dot_ascii
-        bne LBR402
-        jmp ds_dot_ascii
-LBR402:
-        ldx #(nm_adc & $ffff)
-        jsr match_name
-        bne LBR500
-        jmp ds_adc
-LBR500:
-        ldx #(nm_sbc & $ffff)
-        jsr match_name
-        bne LBR501
-        jmp ds_sbc
-LBR501:
-        ldx #(nm_cmp & $ffff)
-        jsr match_name
-        bne LBR502
-        jmp ds_cmp
-LBR502:
-        ldx #(nm_eor & $ffff)
-        jsr match_name
-        bne LBR503
-        jmp ds_eor
-LBR503:
-        ldx #(nm_bit & $ffff)
-        jsr match_name
-        bne LBR504
-        jmp ds_bit
-LBR504:
-        ldx #(nm_cpx & $ffff)
-        jsr match_name
-        bne LBR505
-        jmp ds_cpx
-LBR505:
-        ldx #(nm_cpy & $ffff)
-        jsr match_name
-        bne LBR506
-        jmp ds_cpy
-LBR506:
-        ldx #(nm_stx & $ffff)
-        jsr match_name
-        bne LBR507
-        jmp ds_stx
-LBR507:
-        ldx #(nm_sty & $ffff)
-        jsr match_name
-        bne LBR508
-        jmp ds_sty
-LBR508:
-        ldx #(nm_jmp & $ffff)
-        jsr match_name
-        bne LBR509
-        jmp ds_jmp
-LBR509:
-        ldx #(nm_inx & $ffff)
-        jsr match_name
-        bne LBR510
-        jmp ds_inx
-LBR510:
-        ldx #(nm_iny & $ffff)
-        jsr match_name
-        bne LBR511
-        jmp ds_iny
-LBR511:
-        ldx #(nm_dex & $ffff)
-        jsr match_name
-        bne LBR512
-        jmp ds_dex
-LBR512:
-        ldx #(nm_dey & $ffff)
-        jsr match_name
-        bne LBR513
-        jmp ds_dey
-LBR513:
-        ldx #(nm_tax & $ffff)
-        jsr match_name
-        bne LBR514
-        jmp ds_tax
-LBR514:
-        ldx #(nm_txa & $ffff)
-        jsr match_name
-        bne LBR515
-        jmp ds_txa
-LBR515:
-        ldx #(nm_tay & $ffff)
-        jsr match_name
-        bne LBR516
-        jmp ds_tay
-LBR516:
-        ldx #(nm_tya & $ffff)
-        jsr match_name
-        bne LBR517
-        jmp ds_tya
-LBR517:
-        ldx #(nm_tsx & $ffff)
-        jsr match_name
-        bne LBR518
-        jmp ds_tsx
-LBR518:
-        ldx #(nm_txs & $ffff)
-        jsr match_name
-        bne LBR519
-        jmp ds_txs
-LBR519:
-        ldx #(nm_clv & $ffff)
-        jsr match_name
-        bne LBR520
-        jmp ds_clv
-LBR520:
-        ldx #(nm_cld & $ffff)
-        jsr match_name
-        bne LBR521
-        jmp ds_cld
-LBR521:
-        ldx #(nm_sed & $ffff)
-        jsr match_name
-        bne LBR522
-        jmp ds_sed
-LBR522:
-        ldx #(nm_cli & $ffff)
-        jsr match_name
-        bne LBR523
-        jmp ds_cli
-LBR523:
-        ldx #(nm_sei & $ffff)
-        jsr match_name
-        bne LBR524
-        jmp ds_sei
-LBR524:
-        ldx #(nm_dec & $ffff)
-        jsr match_name
-        bne LBR525
-        jmp ds_dec
-LBR525:
-        ldx #(nm_asl & $ffff)
-        jsr match_name
-        bne LBR526
-        jmp ds_asl
-LBR526:
-        ldx #(nm_lsr & $ffff)
-        jsr match_name
-        bne LBR527
-        jmp ds_lsr
-LBR527:
-        ldx #(nm_rol & $ffff)
-        jsr match_name
-        bne LBR528
-        jmp ds_rol
-LBR528:
-        ldx #(nm_ror & $ffff)
-        jsr match_name
-        bne LBR529
-        jmp ds_ror
-LBR529:
-        ldx #(nm_bmi & $ffff)
-        jsr match_name
-        bne LBR530
-        jmp ds_bmi
-LBR530:
-        ldx #(nm_bpl & $ffff)
-        jsr match_name
-        bne LBR531
-        jmp ds_bpl
-LBR531:
-        ldx #(nm_bvc & $ffff)
-        jsr match_name
-        bne LBR532
-        jmp ds_bvc
-LBR532:
-        ldx #(nm_bvs & $ffff)
-        jsr match_name
-        bne LBR533
-        jmp ds_bvs
-LBR533:
-        ldx #(nm_tdc & $ffff)
-        jsr match_name
-        bne LBR534
-        jmp ds_tdc
-LBR534:
-        ldx #(nm_tcd & $ffff)
-        jsr match_name
-        bne LBR535
-        jmp ds_tcd
-LBR535:
-        ldx #(nm_tsc & $ffff)
-        jsr match_name
-        bne LBR536
-        jmp ds_tsc
-LBR536:
-        ldx #(nm_tcs & $ffff)
-        jsr match_name
-        bne LBR537
-        jmp ds_tcs
-LBR537:
-        ldx #(nm_xce & $ffff)
-        jsr match_name
-        bne LBR538
-        jmp ds_xce
-LBR538:
-        ldx #(nm_xba & $ffff)
-        jsr match_name
-        bne LBR539
-        jmp ds_xba
-LBR539:
-        ldx #(nm_phb & $ffff)
-        jsr match_name
-        bne LBR540
-        jmp ds_phb
-LBR540:
-        ldx #(nm_plb & $ffff)
-        jsr match_name
-        bne LBR541
-        jmp ds_plb
-LBR541:
-        ldx #(nm_phd & $ffff)
-        jsr match_name
-        bne LBR542
-        jmp ds_phd
-LBR542:
-        ldx #(nm_pld & $ffff)
-        jsr match_name
-        bne LBR543
-        jmp ds_pld
-LBR543:
-        ldx #(nm_php & $ffff)
-        jsr match_name
-        bne LBR544
-        jmp ds_php
-LBR544:
-        ldx #(nm_plp & $ffff)
-        jsr match_name
-        bne LBR545
-        jmp ds_plp
-LBR545:
-        ldx #(nm_rti & $ffff)
-        jsr match_name
-        bne LBR546
-        jmp ds_rti
-LBR546:
-
+        stz tab_ix & $ffff
+dst_l:  lda tab_ix & $ffff
+        asl a
+        asl a                   ; mnem_tab entry = 4 B: name ptr, handler ptr
+        tax
+        lda mnem_tab & $ffff,x
+        beq dst_none            ; 0 name = end of table
+        sta PTR
+        ldx PTR
+        jsr match_name          ; A = 0 on match
+        bne dst_next
+        lda tab_ix & $ffff
+        asl a
+        asl a
+        clc
+        adc #2
+        tax
+        lda mnem_tab & $ffff,x  ; handler address
+        pha                     ; 16-bit push (M=0); emulator jmp-indirect is
+        rts                     ; absolute-only, so tail-call via the stack
+dst_next:
+        inc tab_ix & $ffff
+        jmp dst_l
+dst_none:
         sec
         rts
 
@@ -1779,7 +1411,18 @@ LBR92:
         sbc #2
         sta op_val & $ffff
 
-        lda rel_op & $ffff
+        ; signed 8-bit displacement range check [-128..+127]
+        bit #$0080
+        bne er_neg                ; Z=0 -> bit 7 set -> negative displacement
+er_pos: lda op_val & $ffff
+        and #$FF00
+        bne er_err                ; out of range (> +127)
+        bra er_ok
+er_neg: lda op_val & $ffff
+        and #$FF00
+        cmp #$FF00
+        bne er_err                ; out of range (< -128)
+er_ok:  lda rel_op & $ffff
         jsr emit_byte_val
         bcc LBR93
         jmp er_err
@@ -2009,10 +1652,15 @@ tl_err:
         rts
 
 add_symbol:
+        jsr lookup_symbol
+        bcc as_dup                ; C=0 = found: duplicate label
         lda sym_cnt & $ffff
         cmp #MAX_SYM
         bcc LBR108
         jmp as_full
+as_dup:
+        sec                       ; C=1 signals symbol error
+        rts
 LBR108:
 
         asl a
@@ -2079,10 +1727,15 @@ as_full:
 
 ; add_sym_val: like add_symbol but stores op_val (constant) instead of code_len
 add_sym_val:
+        jsr lookup_symbol
+        bcc asv_dup               ; C=0 = found: duplicate constant
         lda sym_cnt & $ffff
         cmp #MAX_SYM
         bcc LBR630
         jmp asv_full
+asv_dup:
+        sec
+        rts
 LBR630:
         asl a
         asl a
@@ -2731,749 +2384,6 @@ pn_fail:
 ; -------------------------------------------------------------------
 ; Mnemonic & directive matchers (Z=1 on match, Z=0 otherwise)
 ; -------------------------------------------------------------------
-match_nop:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR142
-        jmp mn_no
-LBR142:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'N'
-        beq LBR143
-        jmp mn_no8
-LBR143:
-        lda tok_buf+1 & $ffff
-        cmp #'O'
-        beq LBR144
-        jmp mn_no8
-LBR144:
-        lda tok_buf+2 & $ffff
-        cmp #'P'
-        beq LBR145
-        jmp mn_no8
-LBR145:
-        rep #$30
-        lda #0
-        rts
-
-match_rts:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR146
-        jmp mn_no
-LBR146:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'R'
-        beq LBR147
-        jmp mn_no8
-LBR147:
-        lda tok_buf+1 & $ffff
-        cmp #'T'
-        beq LBR148
-        jmp mn_no8
-LBR148:
-        lda tok_buf+2 & $ffff
-        cmp #'S'
-        beq LBR149
-        jmp mn_no8
-LBR149:
-        rep #$30
-        lda #0
-        rts
-
-match_clc:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR150
-        jmp mn_no
-LBR150:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'C'
-        beq LBR151
-        jmp mn_no8
-LBR151:
-        lda tok_buf+1 & $ffff
-        cmp #'L'
-        beq LBR152
-        jmp mn_no8
-LBR152:
-        lda tok_buf+2 & $ffff
-        cmp #'C'
-        beq LBR153
-        jmp mn_no8
-LBR153:
-        rep #$30
-        lda #0
-        rts
-
-match_sec:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR154
-        jmp mn_no
-LBR154:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'S'
-        beq LBR155
-        jmp mn_no8
-LBR155:
-        lda tok_buf+1 & $ffff
-        cmp #'E'
-        beq LBR156
-        jmp mn_no8
-LBR156:
-        lda tok_buf+2 & $ffff
-        cmp #'C'
-        beq LBR157
-        jmp mn_no8
-LBR157:
-        rep #$30
-        lda #0
-        rts
-
-match_pha:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR158
-        jmp mn_no
-LBR158:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'P'
-        beq LBR159
-        jmp mn_no8
-LBR159:
-        lda tok_buf+1 & $ffff
-        cmp #'H'
-        beq LBR160
-        jmp mn_no8
-LBR160:
-        lda tok_buf+2 & $ffff
-        cmp #'A'
-        beq LBR161
-        jmp mn_no8
-LBR161:
-        rep #$30
-        lda #0
-        rts
-
-match_phx:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR162
-        jmp mn_no
-LBR162:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'P'
-        beq LBR163
-        jmp mn_no8
-LBR163:
-        lda tok_buf+1 & $ffff
-        cmp #'H'
-        beq LBR164
-        jmp mn_no8
-LBR164:
-        lda tok_buf+2 & $ffff
-        cmp #'X'
-        beq LBR165
-        jmp mn_no8
-LBR165:
-        rep #$30
-        lda #0
-        rts
-
-match_phy:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR166
-        jmp mn_no
-LBR166:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'P'
-        beq LBR167
-        jmp mn_no8
-LBR167:
-        lda tok_buf+1 & $ffff
-        cmp #'H'
-        beq LBR168
-        jmp mn_no8
-LBR168:
-        lda tok_buf+2 & $ffff
-        cmp #'Y'
-        beq LBR169
-        jmp mn_no8
-LBR169:
-        rep #$30
-        lda #0
-        rts
-
-match_pla:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR170
-        jmp mn_no
-LBR170:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'P'
-        beq LBR171
-        jmp mn_no8
-LBR171:
-        lda tok_buf+1 & $ffff
-        cmp #'L'
-        beq LBR172
-        jmp mn_no8
-LBR172:
-        lda tok_buf+2 & $ffff
-        cmp #'A'
-        beq LBR173
-        jmp mn_no8
-LBR173:
-        rep #$30
-        lda #0
-        rts
-
-match_plx:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR174
-        jmp mn_no
-LBR174:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'P'
-        beq LBR175
-        jmp mn_no8
-LBR175:
-        lda tok_buf+1 & $ffff
-        cmp #'L'
-        beq LBR176
-        jmp mn_no8
-LBR176:
-        lda tok_buf+2 & $ffff
-        cmp #'X'
-        beq LBR177
-        jmp mn_no8
-LBR177:
-        rep #$30
-        lda #0
-        rts
-
-match_ply:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR178
-        jmp mn_no
-LBR178:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'P'
-        beq LBR179
-        jmp mn_no8
-LBR179:
-        lda tok_buf+1 & $ffff
-        cmp #'L'
-        beq LBR180
-        jmp mn_no8
-LBR180:
-        lda tok_buf+2 & $ffff
-        cmp #'Y'
-        beq LBR181
-        jmp mn_no8
-LBR181:
-        rep #$30
-        lda #0
-        rts
-
-match_inc:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR182
-        jmp mn_no
-LBR182:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'I'
-        beq LBR183
-        jmp mn_no8
-LBR183:
-        lda tok_buf+1 & $ffff
-        cmp #'N'
-        beq LBR184
-        jmp mn_no8
-LBR184:
-        lda tok_buf+2 & $ffff
-        cmp #'C'
-        beq LBR185
-        jmp mn_no8
-LBR185:
-        rep #$30
-        lda #0
-        rts
-
-match_cop:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR186
-        jmp mn_no
-LBR186:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'C'
-        beq LBR187
-        jmp mn_no8
-LBR187:
-        lda tok_buf+1 & $ffff
-        cmp #'O'
-        beq LBR188
-        jmp mn_no8
-LBR188:
-        lda tok_buf+2 & $ffff
-        cmp #'P'
-        beq LBR189
-        jmp mn_no8
-LBR189:
-        rep #$30
-        lda #0
-        rts
-
-match_sep:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR190
-        jmp mn_no
-LBR190:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'S'
-        beq LBR191
-        jmp mn_no8
-LBR191:
-        lda tok_buf+1 & $ffff
-        cmp #'E'
-        beq LBR192
-        jmp mn_no8
-LBR192:
-        lda tok_buf+2 & $ffff
-        cmp #'P'
-        beq LBR193
-        jmp mn_no8
-LBR193:
-        rep #$30
-        lda #0
-        rts
-
-match_rep:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR194
-        jmp mn_no
-LBR194:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'R'
-        beq LBR195
-        jmp mn_no8
-LBR195:
-        lda tok_buf+1 & $ffff
-        cmp #'E'
-        beq LBR196
-        jmp mn_no8
-LBR196:
-        lda tok_buf+2 & $ffff
-        cmp #'P'
-        beq LBR197
-        jmp mn_no8
-LBR197:
-        rep #$30
-        lda #0
-        rts
-
-match_lda:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR198
-        jmp mn_no
-LBR198:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'L'
-        beq LBR199
-        jmp mn_no8
-LBR199:
-        lda tok_buf+1 & $ffff
-        cmp #'D'
-        beq LBR200
-        jmp mn_no8
-LBR200:
-        lda tok_buf+2 & $ffff
-        cmp #'A'
-        beq LBR201
-        jmp mn_no8
-LBR201:
-        rep #$30
-        lda #0
-        rts
-
-match_and:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR202
-        jmp mn_no
-LBR202:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'A'
-        beq LBR203
-        jmp mn_no8
-LBR203:
-        lda tok_buf+1 & $ffff
-        cmp #'N'
-        beq LBR204
-        jmp mn_no8
-LBR204:
-        lda tok_buf+2 & $ffff
-        cmp #'D'
-        beq LBR205
-        jmp mn_no8
-LBR205:
-        rep #$30
-        lda #0
-        rts
-
-match_ora:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR206
-        jmp mn_no
-LBR206:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'O'
-        beq LBR207
-        jmp mn_no8
-LBR207:
-        lda tok_buf+1 & $ffff
-        cmp #'R'
-        beq LBR208
-        jmp mn_no8
-LBR208:
-        lda tok_buf+2 & $ffff
-        cmp #'A'
-        beq LBR209
-        jmp mn_no8
-LBR209:
-        rep #$30
-        lda #0
-        rts
-
-match_ldx:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR210
-        jmp mn_no
-LBR210:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'L'
-        beq LBR211
-        jmp mn_no8
-LBR211:
-        lda tok_buf+1 & $ffff
-        cmp #'D'
-        beq LBR212
-        jmp mn_no8
-LBR212:
-        lda tok_buf+2 & $ffff
-        cmp #'X'
-        beq LBR213
-        jmp mn_no8
-LBR213:
-        rep #$30
-        lda #0
-        rts
-
-match_ldy:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR214
-        jmp mn_no
-LBR214:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'L'
-        beq LBR215
-        jmp mn_no8
-LBR215:
-        lda tok_buf+1 & $ffff
-        cmp #'D'
-        beq LBR216
-        jmp mn_no8
-LBR216:
-        lda tok_buf+2 & $ffff
-        cmp #'Y'
-        beq LBR217
-        jmp mn_no8
-LBR217:
-        rep #$30
-        lda #0
-        rts
-
-match_sta:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR218
-        jmp mn_no
-LBR218:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'S'
-        beq LBR219
-        jmp mn_no8
-LBR219:
-        lda tok_buf+1 & $ffff
-        cmp #'T'
-        beq LBR220
-        jmp mn_no8
-LBR220:
-        lda tok_buf+2 & $ffff
-        cmp #'A'
-        beq LBR221
-        jmp mn_no8
-LBR221:
-        rep #$30
-        lda #0
-        rts
-
-match_stz:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR222
-        jmp mn_no
-LBR222:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'S'
-        beq LBR223
-        jmp mn_no8
-LBR223:
-        lda tok_buf+1 & $ffff
-        cmp #'T'
-        beq LBR224
-        jmp mn_no8
-LBR224:
-        lda tok_buf+2 & $ffff
-        cmp #'Z'
-        beq LBR225
-        jmp mn_no8
-LBR225:
-        rep #$30
-        lda #0
-        rts
-
-match_jsr:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR226
-        jmp mn_no
-LBR226:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'J'
-        beq LBR227
-        jmp mn_no8
-LBR227:
-        lda tok_buf+1 & $ffff
-        cmp #'S'
-        beq LBR228
-        jmp mn_no8
-LBR228:
-        lda tok_buf+2 & $ffff
-        cmp #'R'
-        beq LBR229
-        jmp mn_no8
-LBR229:
-        rep #$30
-        lda #0
-        rts
-
-match_bne:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR230
-        jmp mn_no
-LBR230:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'B'
-        beq LBR231
-        jmp mn_no8
-LBR231:
-        lda tok_buf+1 & $ffff
-        cmp #'N'
-        beq LBR232
-        jmp mn_no8
-LBR232:
-        lda tok_buf+2 & $ffff
-        cmp #'E'
-        beq LBR233
-        jmp mn_no8
-LBR233:
-        rep #$30
-        lda #0
-        rts
-
-match_beq:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR234
-        jmp mn_no
-LBR234:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'B'
-        beq LBR235
-        jmp mn_no8
-LBR235:
-        lda tok_buf+1 & $ffff
-        cmp #'E'
-        beq LBR236
-        jmp mn_no8
-LBR236:
-        lda tok_buf+2 & $ffff
-        cmp #'Q'
-        beq LBR237
-        jmp mn_no8
-LBR237:
-        rep #$30
-        lda #0
-        rts
-
-match_bcs:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR238
-        jmp mn_no
-LBR238:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'B'
-        beq LBR239
-        jmp mn_no8
-LBR239:
-        lda tok_buf+1 & $ffff
-        cmp #'C'
-        beq LBR240
-        jmp mn_no8
-LBR240:
-        lda tok_buf+2 & $ffff
-        cmp #'S'
-        beq LBR241
-        jmp mn_no8
-LBR241:
-        rep #$30
-        lda #0
-        rts
-
-match_bcc:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR242
-        jmp mn_no
-LBR242:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'B'
-        beq LBR243
-        jmp mn_no8
-LBR243:
-        lda tok_buf+1 & $ffff
-        cmp #'C'
-        beq LBR244
-        jmp mn_no8
-LBR244:
-        lda tok_buf+2 & $ffff
-        cmp #'C'
-        beq LBR245
-        jmp mn_no8
-LBR245:
-        rep #$30
-        lda #0
-        rts
-
-match_bra:
-        lda tok_len & $ffff
-        cmp #3
-        beq LBR246
-        jmp mn_no
-LBR246:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'B'
-        beq LBR247
-        jmp mn_no8
-LBR247:
-        lda tok_buf+1 & $ffff
-        cmp #'R'
-        beq LBR248
-        jmp mn_no8
-LBR248:
-        lda tok_buf+2 & $ffff
-        cmp #'A'
-        beq LBR249
-        jmp mn_no8
-LBR249:
-        rep #$30
-        lda #0
-        rts
-
-match_dot_byte:
-        lda tok_len & $ffff
-        cmp #5
-        beq LBR250
-        jmp mn_no
-LBR250:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'.'
-        beq LBR251
-        jmp mn_no8
-LBR251:
-        lda tok_buf+1 & $ffff
-        cmp #'B'
-        beq LBR252
-        jmp mn_no8
-LBR252:
-        lda tok_buf+2 & $ffff
-        cmp #'Y'
-        beq LBR253
-        jmp mn_no8
-LBR253:
-        lda tok_buf+3 & $ffff
-        cmp #'T'
-        beq LBR254
-        jmp mn_no8
-LBR254:
-        lda tok_buf+4 & $ffff
-        cmp #'E'
-        beq LBR255
-        jmp mn_no8
-LBR255:
-        rep #$30
-        lda #0
-        rts
-
-mn_no8:
-        rep #$30
-mn_no:
-        lda #1
-        rts
 
 ; match_name: X = name ptr (DATA, null-terminated). A=0 on match, 1 else.
 match_name:
@@ -3498,115 +2408,6 @@ mnm_no: rep #$30
         lda #1
         rts
 
-match_dot_word:
-        lda tok_len & $ffff
-        cmp #5
-        beq LBR300
-        jmp mn_no
-LBR300:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'.'
-        beq LBR301
-        jmp mn_no8
-LBR301:
-        lda tok_buf+1 & $ffff
-        cmp #'W'
-        beq LBR302
-        jmp mn_no8
-LBR302:
-        lda tok_buf+2 & $ffff
-        cmp #'O'
-        beq LBR303
-        jmp mn_no8
-LBR303:
-        lda tok_buf+3 & $ffff
-        cmp #'R'
-        beq LBR304
-        jmp mn_no8
-LBR304:
-        lda tok_buf+4 & $ffff
-        cmp #'D'
-        beq LBR305
-        jmp mn_no8
-LBR305:
-        rep #$30
-        lda #0
-        rts
-
-match_dot_res:
-        lda tok_len & $ffff
-        cmp #4
-        beq LBR306
-        jmp mn_no
-LBR306:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'.'
-        beq LBR307
-        jmp mn_no8
-LBR307:
-        lda tok_buf+1 & $ffff
-        cmp #'R'
-        beq LBR308
-        jmp mn_no8
-LBR308:
-        lda tok_buf+2 & $ffff
-        cmp #'E'
-        beq LBR309
-        jmp mn_no8
-LBR309:
-        lda tok_buf+3 & $ffff
-        cmp #'S'
-        beq LBR310
-        jmp mn_no8
-LBR310:
-        rep #$30
-        lda #0
-        rts
-
-match_dot_ascii:
-        lda tok_len & $ffff
-        cmp #6
-        beq LBR311
-        jmp mn_no
-LBR311:
-        sep #$20
-        lda tok_buf & $ffff
-        cmp #'.'
-        beq LBR312
-        jmp mn_no8
-LBR312:
-        lda tok_buf+1 & $ffff
-        cmp #'A'
-        beq LBR313
-        jmp mn_no8
-LBR313:
-        lda tok_buf+2 & $ffff
-        cmp #'S'
-        beq LBR314
-        jmp mn_no8
-LBR314:
-        lda tok_buf+3 & $ffff
-        cmp #'C'
-        beq LBR315
-        jmp mn_no8
-LBR315:
-        lda tok_buf+4 & $ffff
-        cmp #'I'
-        beq LBR316
-        jmp mn_no8
-LBR316:
-        lda tok_buf+5 & $ffff
-        cmp #'I'
-        beq LBR317
-        jmp mn_no8
-LBR317:
-        rep #$30
-        lda #0
-        rts
-
-; -------------------------------------------------------------------
 ; emit_o65: writes 26-byte header + 7-byte TLV OS header + text bytes.
 ; -------------------------------------------------------------------
 emit_o65:
@@ -3736,16 +2537,16 @@ write_err:
         phx
         tax
         ply
-        lda #2
+        lda #1                  ; fd 1: child fd-2 writes do not reach the console yet (D80)
         cop #IO_WRITE
         rts
 
 msg_io:
-        .byte "asm618: i/o error", 13, 10
+        .byte "asm816: i/o error", 13, 10
 msg_io_len = * - msg_io
 
 msg_asm:
-        .byte "asm618: syntax or table error"
+        .byte "asm816: syntax or table error"
 msg_asm_len = * - msg_asm
 msg_line:
         .byte " line "
@@ -3795,6 +2596,7 @@ op_grp:      .word 0
 mode_idx:    .word 0
 use_dp:      .word 0
 sr_op:       .word 0
+tab_ix:      .word 0
 final_op:    .word 0
 plain_num:   .word 0
 mul_a:       .word 0
@@ -3856,6 +2658,123 @@ nm_bmi:      .byte "BMI",0
 nm_bpl:      .byte "BPL",0
 nm_bvc:      .byte "BVC",0
 nm_bvs:      .byte "BVS",0
+nm_dot_byte:      .byte ".BYTE",0
+nm_dot_word:      .byte ".WORD",0
+nm_dot_res:      .byte ".RES",0
+nm_dot_ascii:      .byte ".ASCII",0
+nm_nop:      .byte "NOP",0
+nm_rts:      .byte "RTS",0
+nm_clc:      .byte "CLC",0
+nm_sec:      .byte "SEC",0
+nm_pha:      .byte "PHA",0
+nm_phx:      .byte "PHX",0
+nm_phy:      .byte "PHY",0
+nm_pla:      .byte "PLA",0
+nm_plx:      .byte "PLX",0
+nm_ply:      .byte "PLY",0
+nm_inc:      .byte "INC",0
+nm_cop:      .byte "COP",0
+nm_sep:      .byte "SEP",0
+nm_rep:      .byte "REP",0
+nm_lda:      .byte "LDA",0
+nm_and:      .byte "AND",0
+nm_ora:      .byte "ORA",0
+nm_ldx:      .byte "LDX",0
+nm_ldy:      .byte "LDY",0
+nm_sta:      .byte "STA",0
+nm_stz:      .byte "STZ",0
+nm_jsr:      .byte "JSR",0
+nm_bne:      .byte "BNE",0
+nm_beq:      .byte "BEQ",0
+nm_bcs:      .byte "BCS",0
+nm_bcc:      .byte "BCC",0
+nm_bra:      .byte "BRA",0
+
+; mnem_tab: name ptr, handler ptr pairs; 0 name = end of table
+mnem_tab:
+        .word nm_dot_setcpu & $ffff, ds_noop & $ffff
+        .word nm_dot_p816 & $ffff, ds_noop & $ffff
+        .word nm_dot_smart & $ffff, ds_noop & $ffff
+        .word nm_dot_segment & $ffff, ds_noop & $ffff
+        .word nm_dot_byte & $ffff, ds_dot_byte & $ffff
+        .word nm_dot_word & $ffff, ds_dot_word & $ffff
+        .word nm_dot_res & $ffff, ds_dot_res & $ffff
+        .word nm_dot_ascii & $ffff, ds_dot_ascii & $ffff
+        .word nm_nop & $ffff, ds_nop & $ffff
+        .word nm_rts & $ffff, ds_rts & $ffff
+        .word nm_clc & $ffff, ds_clc & $ffff
+        .word nm_sec & $ffff, ds_sec & $ffff
+        .word nm_pha & $ffff, ds_pha & $ffff
+        .word nm_phx & $ffff, ds_phx & $ffff
+        .word nm_phy & $ffff, ds_phy & $ffff
+        .word nm_pla & $ffff, ds_pla & $ffff
+        .word nm_plx & $ffff, ds_plx & $ffff
+        .word nm_ply & $ffff, ds_ply & $ffff
+        .word nm_inc & $ffff, ds_inc & $ffff
+        .word nm_cop & $ffff, ds_cop & $ffff
+        .word nm_sep & $ffff, ds_sep & $ffff
+        .word nm_rep & $ffff, ds_rep & $ffff
+        .word nm_lda & $ffff, ds_lda & $ffff
+        .word nm_and & $ffff, ds_and & $ffff
+        .word nm_ora & $ffff, ds_ora & $ffff
+        .word nm_ldx & $ffff, ds_ldx & $ffff
+        .word nm_ldy & $ffff, ds_ldy & $ffff
+        .word nm_sta & $ffff, ds_sta & $ffff
+        .word nm_stz & $ffff, ds_stz & $ffff
+        .word nm_jsr & $ffff, ds_jsr & $ffff
+        .word nm_bne & $ffff, ds_bne & $ffff
+        .word nm_beq & $ffff, ds_beq & $ffff
+        .word nm_bcs & $ffff, ds_bcs & $ffff
+        .word nm_bcc & $ffff, ds_bcc & $ffff
+        .word nm_bra & $ffff, ds_bra & $ffff
+        .word nm_adc & $ffff, ds_adc & $ffff
+        .word nm_sbc & $ffff, ds_sbc & $ffff
+        .word nm_cmp & $ffff, ds_cmp & $ffff
+        .word nm_eor & $ffff, ds_eor & $ffff
+        .word nm_bit & $ffff, ds_bit & $ffff
+        .word nm_cpx & $ffff, ds_cpx & $ffff
+        .word nm_cpy & $ffff, ds_cpy & $ffff
+        .word nm_stx & $ffff, ds_stx & $ffff
+        .word nm_sty & $ffff, ds_sty & $ffff
+        .word nm_jmp & $ffff, ds_jmp & $ffff
+        .word nm_inx & $ffff, ds_inx & $ffff
+        .word nm_iny & $ffff, ds_iny & $ffff
+        .word nm_dex & $ffff, ds_dex & $ffff
+        .word nm_dey & $ffff, ds_dey & $ffff
+        .word nm_tax & $ffff, ds_tax & $ffff
+        .word nm_txa & $ffff, ds_txa & $ffff
+        .word nm_tay & $ffff, ds_tay & $ffff
+        .word nm_tya & $ffff, ds_tya & $ffff
+        .word nm_tsx & $ffff, ds_tsx & $ffff
+        .word nm_txs & $ffff, ds_txs & $ffff
+        .word nm_clv & $ffff, ds_clv & $ffff
+        .word nm_cld & $ffff, ds_cld & $ffff
+        .word nm_sed & $ffff, ds_sed & $ffff
+        .word nm_cli & $ffff, ds_cli & $ffff
+        .word nm_sei & $ffff, ds_sei & $ffff
+        .word nm_dec & $ffff, ds_dec & $ffff
+        .word nm_asl & $ffff, ds_asl & $ffff
+        .word nm_lsr & $ffff, ds_lsr & $ffff
+        .word nm_rol & $ffff, ds_rol & $ffff
+        .word nm_ror & $ffff, ds_ror & $ffff
+        .word nm_bmi & $ffff, ds_bmi & $ffff
+        .word nm_bpl & $ffff, ds_bpl & $ffff
+        .word nm_bvc & $ffff, ds_bvc & $ffff
+        .word nm_bvs & $ffff, ds_bvs & $ffff
+        .word nm_tdc & $ffff, ds_tdc & $ffff
+        .word nm_tcd & $ffff, ds_tcd & $ffff
+        .word nm_tsc & $ffff, ds_tsc & $ffff
+        .word nm_tcs & $ffff, ds_tcs & $ffff
+        .word nm_xce & $ffff, ds_xce & $ffff
+        .word nm_xba & $ffff, ds_xba & $ffff
+        .word nm_phb & $ffff, ds_phb & $ffff
+        .word nm_plb & $ffff, ds_plb & $ffff
+        .word nm_phd & $ffff, ds_phd & $ffff
+        .word nm_pld & $ffff, ds_pld & $ffff
+        .word nm_php & $ffff, ds_php & $ffff
+        .word nm_plp & $ffff, ds_plp & $ffff
+        .word nm_rti & $ffff, ds_rti & $ffff
+        .word 0
 
 tok_buf:     .res SYM_LEN
 name_sav:    .res SYM_LEN

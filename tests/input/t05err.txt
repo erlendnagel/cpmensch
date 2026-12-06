@@ -1,0 +1,2 @@
+asm816 < /tmp/t05err.asm
+asm816 < /tmp/t05dup.asm
