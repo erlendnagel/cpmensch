@@ -35,9 +35,19 @@ for f in \
   tests/t03pipe.js \
   tests/t04applets.js \
   tests/t05asm.js \
+  tests/t05err.js \
+  tests/t05rng.js \
   tests/input/t05asm.asm \
+  tests/input/t05err.asm \
+  tests/input/t05dup.asm \
+  tests/input/t05rng.asm \
+  tests/input/t05rng2.asm \
   tests/input/t05asm.txt \
+  tests/input/t05err.txt \
+  tests/input/t05rng.txt \
   tests/golden/t05asm.console.txt \
+  tests/golden/t05err.console.txt \
+  tests/golden/t05rng.console.txt \
   tests/t02utils.js \
   tests/t02cp.js \
   tests/t02sys.js \

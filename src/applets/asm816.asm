@@ -1,4 +1,4 @@
-; asm618.asm — Native 65816 assembler emitting .o65 format
+; asm816.asm — Native 65816 assembler emitting .o65 format
 ; Reads input from fd 0 (stdin), writes .o65 image to fd 1 (stdout).
 
         .setcpu "65816"
@@ -82,7 +82,7 @@ fail_err:
         stz hex_ix & $ffff
         lda cur_line & $ffff
         jsr hex4
-        lda #2
+        lda #1
         ldx #(hexbuf & $ffff)
         ldy #4
         cop #IO_WRITE
@@ -101,7 +101,7 @@ fail_err:
         sep #$20
         sta hexbuf & $ffff,x
         rep #$30
-        lda #2
+        lda #1
         ldx #(hexbuf & $ffff)
         ldy #1
         cop #IO_WRITE
@@ -122,7 +122,7 @@ LBR950: clc
         bcc LBR951
         lda #40
 LBR951: tay                     ; Y = count
-        lda #2
+        lda #1
         cop #IO_WRITE
         lda #(msg_sl & $ffff)
         ldx #msg_sl_len
@@ -130,7 +130,7 @@ LBR951: tay                     ; Y = count
         stz hex_ix & $ffff
         lda src_len & $ffff
         jsr hex4
-        lda #2
+        lda #1
         ldx #(hexbuf & $ffff)
         ldy #4
         cop #IO_WRITE
@@ -147,7 +147,10 @@ LBR951: tay                     ; Y = count
 err_show_line:
         stz scan_pos & $ffff
         stz tok_len & $ffff       ; reuse as line counter
-esl_l:  lda scan_pos & $ffff
+esl_l:  lda tok_len & $ffff
+        cmp cur_line & $ffff
+        beq esl_print             ; scan_pos is already at start of cur_line
+        lda scan_pos & $ffff
         cmp src_len & $ffff
         bcs esl_print
         ldx scan_pos & $ffff
@@ -161,9 +164,7 @@ esl_l:  lda scan_pos & $ffff
         jmp esl_l
 esl_nl: inc scan_pos & $ffff
         inc tok_len & $ffff
-        lda tok_len & $ffff
-        cmp cur_line & $ffff
-        bcc esl_l
+        jmp esl_l
 esl_print:
         ; copy chars of the line into hexbuf (max 48)
         stz hex_ix & $ffff
@@ -188,7 +189,7 @@ esl_c:  lda scan_pos & $ffff
         inc hex_ix & $ffff
         inc scan_pos & $ffff
         jmp esl_c
-esl_wr: lda #2
+esl_wr: lda #1
         ldx #(hexbuf & $ffff)
         ldy hex_ix & $ffff
         cop #IO_WRITE
@@ -1779,7 +1780,18 @@ LBR92:
         sbc #2
         sta op_val & $ffff
 
-        lda rel_op & $ffff
+        ; signed 8-bit displacement range check [-128..+127]
+        bit #$0080
+        bne er_neg                ; Z=0 -> bit 7 set -> negative displacement
+er_pos: lda op_val & $ffff
+        and #$FF00
+        bne er_err                ; out of range (> +127)
+        bra er_ok
+er_neg: lda op_val & $ffff
+        and #$FF00
+        cmp #$FF00
+        bne er_err                ; out of range (< -128)
+er_ok:  lda rel_op & $ffff
         jsr emit_byte_val
         bcc LBR93
         jmp er_err
@@ -2009,10 +2021,15 @@ tl_err:
         rts
 
 add_symbol:
+        jsr lookup_symbol
+        bcc as_dup                ; C=0 = found: duplicate label
         lda sym_cnt & $ffff
         cmp #MAX_SYM
         bcc LBR108
         jmp as_full
+as_dup:
+        sec                       ; C=1 signals symbol error
+        rts
 LBR108:
 
         asl a
@@ -2079,10 +2096,15 @@ as_full:
 
 ; add_sym_val: like add_symbol but stores op_val (constant) instead of code_len
 add_sym_val:
+        jsr lookup_symbol
+        bcc asv_dup               ; C=0 = found: duplicate constant
         lda sym_cnt & $ffff
         cmp #MAX_SYM
         bcc LBR630
         jmp asv_full
+asv_dup:
+        sec
+        rts
 LBR630:
         asl a
         asl a
@@ -3736,16 +3758,16 @@ write_err:
         phx
         tax
         ply
-        lda #2
+        lda #1                  ; fd 1 = console for spawned children (fd 2 is not wired)
         cop #IO_WRITE
         rts
 
 msg_io:
-        .byte "asm618: i/o error", 13, 10
+        .byte "asm816: i/o error", 13, 10
 msg_io_len = * - msg_io
 
 msg_asm:
-        .byte "asm618: syntax or table error"
+        .byte "asm816: syntax or table error"
 msg_asm_len = * - msg_asm
 msg_line:
         .byte " line "

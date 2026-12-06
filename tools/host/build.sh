@@ -67,7 +67,7 @@ for t in tests/*.t65; do
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
 done
 # Phase 3 step 1 reference: host ca65/ld65 build of tests/input/t05asm.asm,
-# wrapped in asm618's exact o65 emitter layout (zero dbase/stack fields, no
+# wrapped in asm816's exact o65 emitter layout (zero dbase/stack fields, no
 # trailing reloc bytes) so tests/t05asm.js can byte-compare the on-target
 # /out.x65 against it.
 printf '.setcpu "65816"\n.p816\n.a16\n.i16\n.include "t05asm.asm"\n' > build/t05ref.asm
@@ -92,5 +92,9 @@ printf 'echo T.RC $1\n' > build/t.rc
 # pack every doc page: one /doc/<tool>.MD per /bin entry (canvas 13 sizing note)
 DOCS=""
 for d in doc/*.MD; do DOCS="$DOCS doc/$(basename "$d")=$d"; done
-python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" $DOCS
+python3 tools/host/mksd.py build/sd.img 4096 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+  "tmp/t05err.asm=tests/input/t05err.asm" \
+  "tmp/t05dup.asm=tests/input/t05dup.asm" \
+  "tmp/t05rng.asm=tests/input/t05rng.asm" \
+  "tmp/t05rng2.asm=tests/input/t05rng2.asm" $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

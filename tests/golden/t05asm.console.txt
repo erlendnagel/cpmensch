@@ -11,7 +11,7 @@
 SHELL UP
 RC LINE 4
 RC LINE 5
-/> asm618 < /tmp/t05.asm > /out.x65
+/> asm816 < /tmp/t05.asm > /out.x65
 /> crc32 /out.x65
 32CDA0D7
 /> 

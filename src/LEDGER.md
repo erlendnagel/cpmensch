@@ -1358,3 +1358,39 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   dir buffer, not the image (u16(off+2) hit the wrong array); m.ch.sd is a
   Uint8Array, so block copies use subarray/set, not Buffer.copy.
 - No asm618 source changes were needed. rebuild.sh 18/18 green.
+
+## D79 — asm618 renamed to asm816 (65816 target); err_show_line line-0, duplicate-symbol, and rel8 range checks (2026-12-06)
+- Rename: src/applets/asm618.asm -> asm816.asm, doc/asm618.MD -> doc/asm816.MD;
+  all references updated (docs, cpp/pas816 pages, Phase 3 plan — linker name
+  ld618 -> ld816 there too, tests, build.sh comment). /bin entry follows the
+  source filename automatically. LEDGER history left untouched.
+- Fix 1 (err_show_line skipped line 0): the line counter was compared to
+  cur_line only AFTER advancing past a \n, so cur_line=0 printed line 1.
+  The tok_len==cur_line check now runs at the top of the scan loop, before
+  scanning; verified on-target: error on line 0 of t05err.asm reports
+  "line 0000" and prints "BRA $1000" (tests/t05err.js golden).
+- Fix 2 (no duplicate symbol check): add_symbol/add_sym_val now call
+  lookup_symbol first and return sec on a hit (C=0 = found), so redefining
+  a label/constant errors instead of wasting MAX_SYM slots with first-def-
+  wins semantics. Verified: t05dup.asm (label A twice) -> "line 0002",
+  exit 1 (t05err.js golden).
+- Fix 3 (emit_rel8 had no displacement range check): after computing
+  op_val = target - (code_len+2), a sign test (bit #$0080 / bne) splits
+  positive (high byte must be $00) from negative (high byte must be $FF),
+  else er_err. Verified both directions: t05rng.asm backward BRA (-205,
+  pass 1, line 0004) and t05rng2.asm forward BRA (+200, pass 2, line 0001)
+  in tests/t05rng.js golden; t05err.asm's BRA $1000 covers positive range
+  in pass 1 at line 0.
+- Related discovery: spawned children inherit the shell's fd table and the
+  shell's fd 2 is not the console, so asm816's old fd-2 error writes were
+  silently dropped (rm already used fd 1, "any valid fd (console)"). All
+  asm816 error-path writes (write_err + the raw hexbuf/source writes in
+  fail_err/err_show_line) now go to fd 1; doc/asm816.MD ERRORS updated.
+- Known pre-existing issue (NOT fixed here, reproduced on origin/main):
+  with more than ~62 B of injected console input (64 B CONRING), bytes past
+  the ring are dropped and the shell stalls mid-echo of a later command
+  after a `<` redirect. t05 inputs are therefore kept to <=2 commands.
+- BRL/emit_rel16 from the attached suggestions NOT added (out of scope;
+  asm816 has no BRL yet).
+- rebuild.sh 20/20 green (t05asm byte-compare 62/62 vs host reference,
+  t05err/t05rng goldens byte-exact).

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* t05asm.js — Phase 3 step 1 acceptance (docs/MENSCH-OS-Phase3-Step-Plan.md):
- * lock asm618 with an on-target test. Boot the kernel, run
- * `asm618 < /t05.asm > /out.x65` in the shell, then verify two things
+ * lock asm816 with an on-target test. Boot the kernel, run
+ * `asm816 < /t05.asm > /out.x65` in the shell, then verify two things
  * byte-exact: (1) the console transcript against
  * tests/golden/t05asm.console.txt, and (2) /out.x65 read back out of the
  * emulated SD image (m.ch.sd, hd6fs v3) against the host ca65/ld65 reference
@@ -17,7 +17,7 @@ const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.jo
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.uart.inject(fs.readFileSync(path.join(__dirname, "input", "t05asm.txt")));
 m.reset();
-const steps = m.run(8000000, 8000000);
+const steps = m.run(30000000, 30000000);
 
 /* hd6fs v3 reader (tools/host/mksd.py layout): block 1 superblock, 64 B
  * inodes at inode_start, dirents 32 B (len, typ, ino u16, name), direct

@@ -5,5 +5,5 @@
 Directives: `#include`/`%include` (16 levels), `#define`/`%define`,
 `#undef`/`%undef`, `#ifdef`/`#ifndef`/`#else`/`#endif` (16 levels),
 `#error`, `#pragma`. Dialects: `c` (#-style), `asm` (%-style), `gen` (both).
-Writes to `-o` file or stdout (`-`). Used by asm618/ld618 and the C/Pascal
+Writes to `-o` file or stdout (`-`). Used by asm816/ld816 and the C/Pascal
 compilers for shared includes.
