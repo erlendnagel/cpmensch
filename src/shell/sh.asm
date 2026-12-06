@@ -60,6 +60,9 @@ start:
         tdc
         sta dpbase & $ffff      ; absolute bank-0 address of our DP page
         jsr init_tables         ; DATA .res is not zeroed by the flat loader
+        lda #1
+        ldx #2
+        cop #IO_DUP             ; stderr = stdout = /dev/con (fd 2 arrives closed)
         jsr run_rc              ; /etc/rc.cmd once at boot
 main_loop:
         stz retflag & $ffff     ; a top-level `return` ends only its own line

@@ -1394,3 +1394,31 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   asm816 has no BRL yet).
 - rebuild.sh 20/20 green (t05asm byte-compare 62/62 vs host reference,
   t05err/t05rng goldens byte-exact).
+
+## D80 — shell stderr wired to console (fd 1 -> fd 2 dup); asm816 dispatch made table-driven (2026-12-06)
+- fd 2 fix (the clean solution from the D79 discussion): sh start: now does
+  `lda #1 / ldx #2 / cop #IO_DUP` after init_tables. Verified in the emulator:
+  the shell's fd table is fd0..3 = 0,0,0,0 (OFT entry 0 = /dev/con, ref 3),
+  so every spawned child inherits a working stderr. CAVEAT found while
+  verifying: child fd-2 IO_WRITE calls still never reach the console TXD
+  (traced: the COP fires, exit code is correct, but no TXD bytes) even
+  though the child's fd 2 cell is OFT 0. Kernel k_write fd-2 path needs a
+  separate look; until then asm816's error output stays on fd 1 (doc
+  asm816.MD says fd 1) so errors remain visible in goldens.
+- Table-driven mnemonic dispatch in asm816: dispatch_stmt is now a single
+  walk over mnem_tab (DATA: .word name_ptr & $ffff, handler_ptr & $ffff
+  pairs, 0-terminated). match_name (string compare vs tok_buf) is the only
+  matcher left; the 30 per-mnemonic match_* cascades were deleted. New
+  nm_* strings added for the old-style mnemonics/directives. Adding a
+  mnemonic is now one table entry + one string.
+- Pitfalls hit: (1) .word of a $02xxxx-linked label needs & $ffff masks
+  (loader re-bases to the task bank; ld65 range error otherwise);
+  (2) PTR=$10 is a DP cell -> sta PTR / ldx PTR without & $ffff (the mask
+  makes it absolute bank:0x0010, wrong cell); (3) the emulator's
+  jmp (abs) indirect (0x6C) reads the pointer from ABSOLUTE bank 0, not
+  D+operand (kernel JTVEC=$07F0 is bank-0 scratch for this reason), so the
+  dispatch tail-calls via pha (16-bit) + rts instead of jmp (PTR).
+- Size: source 3890 -> 2787 lines; linked binary 49223 -> 47317 B. The
+  per-new-opcode cost is now 4 B of table + the name string.
+- rebuild.sh 20/20 green: t05asm byte-compare 62/62 vs host ca65/ld65,
+  t05err/t05rng goldens unchanged (behavior identical).
