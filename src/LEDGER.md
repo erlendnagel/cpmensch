@@ -1855,3 +1855,34 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Harness note: the console input ring holds ~62 B per injected batch — drive
   multi-command sessions via a packed /tmp/*.cmd script (as t05ar/t05lib do),
   not by injecting many console lines.
+
+## D102 — emulator: STZ stored one byte regardless of m (root cause of fs_write indirect-hole corruption) (2026-12-07)
+
+- Symptom: an on-target cc816 run writing /tmp/t.s (3211 B, many small
+  writes) produced a file whose blocks >= 3 read back as zeros and whose
+  inode had iptr=0: fs_get_ptr(fb>=3) took the hole path but K_P6 was not
+  zero, so fs_write never allocated/linked the indirect block.
+- Root cause: emu/mensch.js opcodes 0x64/0x74/0x9C/0x9E (STZ) hardcoded a
+  1-byte store. On the W65C265S STZ stores the accumulator width (m), so in
+  16-bit mode `stz K_P6` must clear both bytes. The emulator left the high
+  byte stale, so fgp_hole2's `stz K_P6` returned a nonzero block.
+- Fix: STZ cases now store with wA. Kernel source unchanged (it was correct
+  for real hardware). All 25 pre-existing tests still pass byte-exact.
+- Related kernel fix folded in: fw_ind2 now reloads K_P3 from K_P8 before
+  the trailing fs_inode_read (cache_get clobbers K_P3, D16d).
+- Regression: on-target cc816 of tests/input/t05cc.c yields a 3211 B .s,
+  crc 6B82D159 before the D103 codegen fix, byte-exact vs the console
+  capture, iptr correctly linked.
+
+## D103 — cc816: as_inc_len measured past the following labels (2026-12-07)
+
+- Symptom: the emitted .s for `return 6*9 - 8/4 - (2+2);` contained a spurious
+  `txa / rts` after every subtraction (as_inc's length constant was defined
+  after the as_txa/as_rts labels, so write_out(as_inc, as_inc_len) emitted
+  all three fragments), making _main return after the first `-`.
+- Fix: `as_inc_len = *-as_inc` moved directly under as_inc. Verified by a
+  scan that no other as_* fragment has its _len defined past a following
+  label. Emitted .s crc for t05cc.c is now D63CA07F and the expression code
+  is correct by inspection (returns 48).
+- Open at commit time: the linked tc binary hangs on target (see step 6b
+  work in progress); tracked in the step-6b branch.
