@@ -1900,3 +1900,17 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   the I/O-window pad grew by the 12 removed bytes to keep MEM at $1F20.
 - Regression: on-target applet `lda #3 / cop #8 / cop #4` now exits 0;
   all 24 non-t05cc tests still pass byte-exact.
+
+## D105 — known limitation: hd6fs v3 size/offset math is 16-bit; single-indirect only (2026-12-07)
+
+- Design (canvas 10g): inode size is u32 at INOBUF+4 (4 GB/file), block
+  pointers u32, double/triple indirect at +24/+28. Implementation: only the
+  single-indirect pointer (+20) is used (INOBUF+24/+28 never referenced), and
+  fs_size/fs_read/fs_write/fs_dir_find/fs_free_inode/fs_truncate/kc_readdir
+  all treat size and offset as 16-bit (O_POS is u32 in the OFT but kw_* pass
+  only the low 16 bits).
+- Consequence: effective safe ceiling is 65,535 B per file; 64 KB-67 KB files
+  corrupt (16-bit wrap) and nothing beyond 131 blocks (67,072 B) can exist.
+- Current exposure: none — largest file in the image is 57,563 B, all tests
+  green. Fix = double/triple-indirect walks + u32 size/offset math across the
+  fs layer; its own step with a >64 KB fixture. Not fixed here (review only).
