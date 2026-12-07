@@ -2093,3 +2093,47 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   `symbol+const` operand would lose the +const addend at link time; no
   shipped source (cc816 emits only bare `sym & $ffff`, crt0 uses `jsr _main`)
   uses addends. Standard o65 addend semantics intentionally not adopted.
+
+## D121 — cc816: ps_for re-parsed the loop body (double emission) (2026-12-07)
+
+- Symptom: t05cb.c's `for (i=1; i<=10; i=i+1) sum=sum+i;` made tc2 exit 2
+  instead of 42. The generated .s contained `sum = sum + i` twice: once
+  inside the loop and once right after the loop-end label. The extra pass
+  ran with i=11 (left over from the final incr), so sum became 66 and the
+  following `if (sum == 55)` took the else branch -> i=0 -> return 2.
+- Root cause: ps_for parses the body (to emit it before the incr), then
+  rewinds src_pos to re-parse the incr, then did `jsr lexer_next_token`
+  past ')' and returned with cur_tok still on the body's first token, so
+  the enclosing parse_block parsed the body a second time.
+- Fix: after the body parse, save the post-body lexer state
+  (src_pos/cur_tok/cur_tok_str into save_pos/save_tok/save_str); after the
+  incr re-parse and ')' check, restore that state before returning.
+- Regression: t05cb pipeline (cc816 -> asm816 -> ld816 + crt0 -> run) now
+  prints 42; generated .s contains exactly one loop body, if and while.
+
+## D122 — cc816/asm816/emulator: stage-1b codegen fixes for locals/branches (2026-12-07)
+
+- Symptom: the t05cb pipeline assembled but misbehaved: duplicate `Lc` label
+  definitions (asm816 error), short-branch range overflow to far loop-end
+  labels, inverted relational-operator truth tables, an off-by-one frame
+  allocation that made the first PHA clobber the lowest local, and local
+  access via `sta $0000,x` being assembled as DP,X instead of long,X.
+- Fix: dedicated expression cells x_end/x_else/x_no (label emitters no
+  longer clobber statement cells); emit_cond_false_jmp uses a range-safe
+  trampoline (`bne x_skip / jmp cond_lbl / x_skip:` with x_skip cell) and
+  psif/ps_while now set cond_lbl; emit_rel_op rewritten with correct
+  A=rhs-lhs truth tables; prologue subtracts frame_bytes+1; locals accessed
+  as `lda/sta a:$0000,x` (long,X bank 0); asm816 gained the `a:` long
+  prefix (emx_long24/cmo_long/long_mode) and emulator opcode $9F (sta
+  long,X).
+- Regression: t05cc (exit 48) and t05cb (exit 42) both byte-exact through
+  the full on-target pipeline.
+
+## D123 — asm816: sym_names+idx*32 offset consolidated into sym_off (2026-12-07)
+
+- Symptom: add_symbol (LBR108), add_sym_val (LBR630), lookup_symbol
+  (LBR112) and eoo_tname each did `jsr sym_x32` + store the A*32 offset into
+  a local cell before indexing `sym_names & $ffff,x`.
+- Fix: new sym_off helper (A = symbol index -> X = A*SYM_LEN); all four
+  sites now do `jsr sym_off` + `stx <cell>`.
+- Regression: t05cb pipeline crc unchanged (E8CE7F29), tc2 still exits 42.
