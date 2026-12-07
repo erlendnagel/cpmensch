@@ -1987,3 +1987,54 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Regression caught by goldens: first cut loaded the mode before the arg
   load, so `pha` pushed the clobbered A and every unlink/rmdir failed
   (mv/rm error paths); fixed by pushing in the wrappers. Full suite green.
+
+## D111 — asm816: pass1/pass2 label drift from dp-vs-abs on `sym & $ffff` operands (2026-12-07)
+
+- Symptom: cc816 emits `sym & $ffff` operands; asm816's dp-vs-abs choice used
+  plain_num, but the '&' operator's numeric RHS re-set plain_num=1, so
+  `lda _fp & $ffff` assembled as dp (2 B) in pass 1 (fwd=0 < $100) but abs
+  (3 B) in pass 2 once _fp >= $100 — every later label stale by the drift
+  (tc exited wrong).
+- Fix: eval_expr/eval_term now AND plain_num across terms and factors via new
+  expr_plain/term_plain cells (set after each operator's success label, not
+  the first term), so any '&' forces abs in both passes.
+- Regression: pass-2 fixture self-consistent (t.s _mul16 operand matches its
+  label); tests/t05asm.js byte-exact vs host ca65/ld65; t.s crc 3807F416.
+
+## D112 — asm816: dead `rep #$30` after `bra eoo_unn` in eoo_unl (2026-12-07)
+
+- Symptom: in emit_o65_obj the undef-name loop branched via `bra eoo_unn`
+  while still in 8-bit mode, so the trailing `rep #$30` was unreachable and
+  `inc eoo_i & $ffff` ran 8-bit (high byte never incremented).
+- Fix: `rep #$30` moved before the `bra eoo_unn`.
+- Regression: t05asm byte-exact; trailer unchanged for existing fixtures.
+
+## D113 — cc816: _udivmod helper used 8-bit byte cells under a 16-bit runtime (2026-12-07)
+
+- Symptom: hlp_text's _udivmod shifted bytes $31/$35/$37, but crt0 runs
+  16-bit; `lda $35` then reads the WORD $35-$36, mixing quotient bits into
+  the remainder high byte — 8/4 returned 1 and tc exited 49 instead of 48.
+- Fix: rewrote _udivmod with word-aligned cells only: dividend $30, divisor
+  $32, 32-bit remainder $34/$36, quotient $38; shift via asl $30/rol $34/
+  rol $36, compare via rem-high!=0 or cmp $32, subtract via sbc — correct for
+  the full 16-bit divisor range.
+- Regression: traced per-iteration in the emulator (rem/quot words sane);
+  on-target pipeline cc816->asm816->ld816->run prints 48.
+
+## D114 — asm816: sym_idx*SYM_LEN(32) consolidated into sym_x32 helper (2026-12-07)
+
+- Refactor: the five-`asl a` index computation appeared in add_symbol,
+  add_sym_val, lookup_symbol, and eoo_tname; all four now `jsr sym_x32`
+  (A = A*32, 16-bit). Single place to change if SYM_LEN ever changes.
+- Regression: t05asm byte-exact vs ca65/ld65; pipeline t.s crc unchanged
+  (3807F416).
+
+## D115 — asm816: o65_tail overflow guard (2026-12-07)
+
+- Symptom: eoo_tw8 appended to o65_tail at eoo_tp with no bounds check; a
+  trailer over 1024 B would write past the buffer into adjacent cells.
+- Fix: new O65_TAIL_LEN = 1024 constant (o65_tail .res O65_TAIL_LEN); eoo_tw8
+  compares eoo_tp against it and jumps to fail_err (clean asm error + exit
+  1) on overflow. eoo_tw8 is the only append point; the final write-out only
+  reads.
+- Regression: t05asm byte-exact; normal trailers well under the limit.

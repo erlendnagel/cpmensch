@@ -16,6 +16,7 @@ MAX_SYM   = 256
 MAX_CODE  = 16384
 MAX_REL   = 256
 SYM_LEN   = 32
+O65_TAIL_LEN = 1024
 
         .segment "CODE"
 start:
@@ -1995,6 +1996,15 @@ tl_err:
         sec
         rts
 
+; sym_x32: A = A * SYM_LEN (32); 16-bit mode, caller has index in A
+sym_x32:
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        rts
+
 add_symbol:
         jsr lookup_symbol
         bcc as_dup                ; C=0 = found: duplicate label
@@ -2039,11 +2049,7 @@ as_dup_err:
         rts
 LBR108:
 
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a                     ; x SYM_LEN (32)
+        jsr sym_x32               ; A = A * SYM_LEN
         sta tmp_off & $ffff
 
         ldx #0
@@ -2130,11 +2136,7 @@ asv_dup:
         sec
         rts
 LBR630:
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a                     ; x SYM_LEN (32)
+        jsr sym_x32               ; A = A * SYM_LEN
         sta tmp_off & $ffff
         ldx #0
 asv_copy:
@@ -2205,11 +2207,7 @@ ls_loop:
         jmp ls_miss
 LBR112:
 
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a                     ; x SYM_LEN (32)
+        jsr sym_x32               ; A = A * SYM_LEN
         sta tmp_off & $ffff
 
         ldx #0
@@ -2367,6 +2365,8 @@ eval_expr:
         bcc LBR815
         jmp ee_err
 LBR815:
+        lda plain_num & $ffff
+        sta expr_plain & $ffff
 ee_loop:
         jsr skip_ws_inline
         jsr peek_byte
@@ -2382,6 +2382,11 @@ LBR914:
         bcc LBR816
         jmp ee_err
 LBR816:
+        lda plain_num & $ffff
+        and expr_plain & $ffff
+        sta expr_plain & $ffff
+        sta plain_num & $ffff
+
         lda op_val & $ffff
         clc
         adc expr_acc & $ffff
@@ -2396,6 +2401,11 @@ ee_m:   cmp #$002D              ; '-'
         bcc LBR817
         jmp ee_err
 LBR817:
+        lda plain_num & $ffff
+        and expr_plain & $ffff
+        sta expr_plain & $ffff
+        sta plain_num & $ffff
+
         lda expr_acc & $ffff
         sec
         sbc op_val & $ffff
@@ -2410,6 +2420,11 @@ ee_a:   cmp #$0026              ; '&'
         bcc LBR818
         jmp ee_err
 LBR818:
+        lda plain_num & $ffff
+        and expr_plain & $ffff
+        sta expr_plain & $ffff
+        sta plain_num & $ffff
+
         lda op_val & $ffff
         and expr_acc & $ffff
         sta op_val & $ffff
@@ -2423,6 +2438,11 @@ ee_o:   cmp #$007C              ; '|'
         bcc LBR835
         jmp ee_err
 LBR835:
+        lda plain_num & $ffff
+        and expr_plain & $ffff
+        sta expr_plain & $ffff
+        sta plain_num & $ffff
+
         lda op_val & $ffff
         ora expr_acc & $ffff
         sta op_val & $ffff
@@ -2436,6 +2456,11 @@ ee_x:   cmp #$005E              ; '^'
         bcc LBR836
         jmp ee_err
 LBR836:
+        lda plain_num & $ffff
+        and expr_plain & $ffff
+        sta expr_plain & $ffff
+        sta plain_num & $ffff
+
         lda op_val & $ffff
         eor expr_acc & $ffff
         sta op_val & $ffff
@@ -2450,6 +2475,8 @@ eval_term:
         bcc LBR819
         jmp et_err
 LBR819:
+        lda plain_num & $ffff
+        sta term_plain & $ffff
         lda num_acc & $ffff
         sta op_val & $ffff
 et_loop:
@@ -2465,6 +2492,11 @@ LBR915:
         bcc LBR820
         jmp et_err
 LBR820:
+        lda plain_num & $ffff
+        and term_plain & $ffff
+        sta term_plain & $ffff
+        sta plain_num & $ffff
+
         jsr mul16
         jmp et_loop
 et_d:   cmp #$002F              ; '/'
@@ -2474,6 +2506,11 @@ et_d:   cmp #$002F              ; '/'
         bcc LBR821
         jmp et_err
 LBR821:
+        lda plain_num & $ffff
+        and term_plain & $ffff
+        sta term_plain & $ffff
+        sta plain_num & $ffff
+
         lda num_acc & $ffff
         beq et_err              ; div by zero
         jsr div16
@@ -2520,6 +2557,11 @@ ef_un:  cmp #$002D              ; '-'
         bcc LBR826
         jmp ef_err
 LBR826:
+        lda plain_num & $ffff
+        and term_plain & $ffff
+        sta term_plain & $ffff
+        sta plain_num & $ffff
+
         lda #0
         sec
         sbc num_acc & $ffff
@@ -2533,6 +2575,11 @@ ef_lo:  cmp #$003C              ; '<' low byte
         bcc LBR827
         jmp ef_err
 LBR827:
+        lda plain_num & $ffff
+        and term_plain & $ffff
+        sta term_plain & $ffff
+        sta plain_num & $ffff
+
         lda num_acc & $ffff
         and #$00FF
         sta num_acc & $ffff
@@ -2545,6 +2592,11 @@ ef_hi:  cmp #$003E              ; '>' high byte
         bcc LBR828
         jmp ef_err
 LBR828:
+        lda plain_num & $ffff
+        and term_plain & $ffff
+        sta term_plain & $ffff
+        sta plain_num & $ffff
+
         lda num_acc+1 & $ffff
         sta num_acc & $ffff
         stz num_acc+1 & $ffff
@@ -3252,8 +3304,8 @@ eoo_unl:
         rep #$30
         lda eoo_i & $ffff
         jsr eoo_tname
-        bra eoo_unn
         rep #$30
+        bra eoo_unn
 eoo_unn:
         inc eoo_i & $ffff
         jmp eoo_unl
@@ -3429,11 +3481,15 @@ eoo_trel_end:
 ; eoo_tw8/eoo_tw16/eoo_tname: append to o65_tail at eoo_tp
 eoo_tw8:
         ldx eoo_tp & $ffff
+        cpx #O65_TAIL_LEN
+        bcs eoo_of              ; trailer full: fail cleanly, no write past buffer
         sep #$20
         sta o65_tail & $ffff,x
         rep #$30
         inc eoo_tp & $ffff
         rts
+eoo_of:
+        jmp fail_err
 eoo_tw16:
         pha
         and #$00FF
@@ -3452,12 +3508,8 @@ eoo_tw16:
         rts
 eoo_tname:
         sta eoo_i2 & $ffff       ; symbol index
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        sta eoo_base & $ffff    ; * SYM_LEN
+        jsr sym_x32              ; A = A * SYM_LEN
+        sta eoo_base & $ffff
         stz eoo_len & $ffff
 eoo_tnc:
         lda eoo_base & $ffff
@@ -3842,6 +3894,8 @@ blk_op:     .word 0
 blk_a:      .word 0
 final_op:    .word 0
 plain_num:   .word 0
+expr_plain:  .word 0
+term_plain:  .word 0
 mul_a:       .word 0
 mul_r:       .word 0
 mul_n:       .word 0
@@ -4101,5 +4155,5 @@ src_buf:     .res MAX_SRC
 out_code:    .res MAX_CODE
 o65_hdr:     .res 32
 o65_tlv:     .res 8
-o65_tail:    .res 1024
+o65_tail:    .res O65_TAIL_LEN
 eoo_tp:      .word 0
