@@ -338,10 +338,11 @@ class Machine {
       case 0x84: this.store(this.ea("dp"), this.getXY("y"), wX); break;
       case 0x8C: this.store(this.ea("abs"), this.getXY("y"), wX); break;
       case 0x94: this.store(this.ea("dpX"), this.getXY("y"), wX); break;
-      case 0x64: this.store(this.ea("dp"), 0, 1); break;
-      case 0x9C: this.store(this.ea("abs"), 0, 1); break;
-      case 0x74: this.store(this.ea("dpX"), 0, 1); break;
-      case 0x9E: this.store(this.ea("absX"), 0, 1); break;
+      /* STZ stores the accumulator width (m), not always one byte */
+      case 0x64: this.store(this.ea("dp"), 0, wA); break;
+      case 0x9C: this.store(this.ea("abs"), 0, wA); break;
+      case 0x74: this.store(this.ea("dpX"), 0, wA); break;
+      case 0x9E: this.store(this.ea("absX"), 0, wA); break;
       /* --- logic/arith --- */
       case 0x29: this.alu("and", this.load(this.ea("imm"), wA)); break;
       case 0x25: this.alu("and", this.load(this.ea("dp"), wA)); break;

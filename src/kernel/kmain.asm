@@ -4391,6 +4391,8 @@ fw_ind2:
         lda K_CADDR
         sta K_DST
         jsr sd_write_block
+        lda K_P8
+        sta K_P3                ; cache_get above clobbered K_P3 (ledger D16d)
         jsr fs_inode_read
 fw_re:  lda K_L1
         lsr a
