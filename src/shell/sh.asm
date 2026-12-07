@@ -58,6 +58,7 @@ VAR_SLOT = 144
 FORBUF_MAX = 191                ; forbuf is 192 B, NUL-terminated (foract follows)
 VARVAL_MAX = 191                ; varval is 192 B, NUL-terminated (varlen follows)
 GLOBUF_MAX = 4095               ; globuf is 4096 B (outlen follows)
+WBUF_MAX   = 255                ; wbuf is 256 B (wlen follows)
 
         .segment "CODE"
 start:
@@ -918,13 +919,17 @@ xl_cd:  lda #0
         rep #$30
         rts
 
-; wput: append A (low byte) to wbuf, bump wlen. 8-bit. Preserves Y.
+; wput: append A (low byte) to wbuf, bump wlen, capped at WBUF_MAX so wlen
+; can never walk past the 256 B buffer (expansion paths all funnel here).
+; 8-bit. Preserves Y.
 wput:   phy
         ldy wlen & $ffff
+        cpy wmax & $ffff
+        bcs wp_d                ; wbuf full: drop the byte
         sta wbuf & $ffff,y
         iny
         sty wlen & $ffff
-        ply
+wp_d:   ply
         rts
 
 ; flush_word: emit wbuf as one word into globuf (globbed if wglb).
@@ -3944,6 +3949,7 @@ drem:    .word 0               ; div16 remainder / dec_parse digit scratch
 dtmp:    .word 0               ; dec_parse *2 scratch
 wbuf:    .res 256
 globuf:  .res 4096
+wmax:    .word WBUF_MAX          ; 16-bit cap cell for wput's compare
 gmax:    .word GLOBUF_MAX        ; 16-bit cap cell for gput's compare
 gchr:    .word 0                 ; gput char scratch (16-bit store at gput entry)
 matchbuf: .res 1024

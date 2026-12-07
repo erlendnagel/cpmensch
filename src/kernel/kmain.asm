@@ -755,8 +755,9 @@ kt_sec: lda K_SLEEP_HEAD
         beq kt_sl_done
         lda K_TICKS
         ldx K_SLEEP_HEAD
-        cmp a:PCB_POOL+P_WDELTA,x
-        bcc kt_sl_done          ; not yet due (u16 wrap accepted, 10.9 min)
+        sec
+        sbc a:PCB_POOL+P_WDELTA,x
+        bmi kt_sl_done          ; wrap-safe: due when (i16)(now-due) >= 0
 kt_wake:
         lda a:PCB_POOL+P_RLINK,x
         sta K_SLEEP_HEAD
@@ -766,8 +767,9 @@ kt_wake:
         beq kt_sl_done
         tax
         lda K_TICKS
-        cmp a:PCB_POOL+P_WDELTA,x
-        bcs kt_wake
+        sec
+        sbc a:PCB_POOL+P_WDELTA,x
+        bpl kt_wake
 kt_sl_done:
         lda K_CUR
         cmp #$FFFF
@@ -1331,7 +1333,10 @@ k_sleep:                        ; sig 8: A = ticks (0 = yield)
         bne brfix0_0
         jmp k_yield
 brfix0_0:
-        clc
+        cmp #$8000              ; clamp: wrap-safe wake test assumes delay < $8000
+        bcc ks_cl
+        lda #$7FFF
+ks_cl:  clc
         adc K_TICKS
         sta K_P0                ; wake tick (u16)
         ldx K_CUR
@@ -2663,21 +2668,25 @@ li_av_d:
         clc
         rts
 li_enoexec:
+        rep #$30                ; magic-check block is 8-bit; error paths assume 16-bit
         lda #ENOEXEC
         sta K_P9
         sec
         rts
 li_eagain:
+        rep #$30
         lda #EAGAIN
         sta K_P9
         sec
         rts
 li_enomem:
+        rep #$30
         lda #ENOMEM
         sta K_P9
         sec
         rts
-li_eio: lda #EIO
+li_eio: rep #$30
+        lda #EIO
         sta K_P9
         sec
         rts
