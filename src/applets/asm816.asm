@@ -2920,19 +2920,21 @@ rr_type: sta rr_typ & $ffff
         and #$0001
         bne rr_extref
         lda rr_idx & $ffff
-        asl a
-        tax
-        lda sym_vals & $ffff,x
-        lda rr_idx & $ffff
         tax
         sep #$20
-        lda sym_seg & $ffff,x
+        lda sym_seg & $ffff,x       ; sym_seg is a packed byte array: index as-is
         rep #$30
         and #$00FF
         bne rr_datsym
-        lda sym_vals & $ffff,x
+        lda rr_idx & $ffff
+        asl a
+        tax
+        lda sym_vals & $ffff,x      ; sym_vals is u16 cells: index * 2
         bra rr_symref
 rr_datsym:
+        lda rr_idx & $ffff
+        asl a
+        tax
         lda sym_vals & $ffff,x
         sec
         sbc code_base & $ffff

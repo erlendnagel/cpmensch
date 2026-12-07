@@ -1349,10 +1349,7 @@ brfix0_0:
         sta K_TMP3
         jmp k_block_at
 ks_resume:                       ; woken (full sleep or early note): A = 0 remaining
-        tsc
-        sec
-        sbc #11
-        tcs                     ; COP frame back on stack top
+        ; S already at the COP handler-entry frame base (cop_resume's sbc #10)
         lda #0
         sts 7                 ; frame A = 0
         clc
@@ -2751,10 +2748,7 @@ kr_block:
         sta K_TMP3
         jmp k_block_at
 kr_resume:                       ; peer delivered value/pid in our PCB
-        tsc
-        sec
-        sbc #11
-        tcs
+        ; S already at the COP handler-entry frame base (cop_resume's sbc #10)
         ldx K_CUR
         lda a:PCB_POOL+P_WARG,x
         sts 7                 ; A = peer value
@@ -2804,7 +2798,7 @@ kn_esrch:
         sec
         rts
 
-        .res $C6E               ; pad over the 0xDF00-0xDF1F internal-I/O window
+        .res $C7A               ; pad over the 0xDF00-0xDF1F internal-I/O window
                                 ; (must cover image offsets $1F00-$1F1F for the
                                 ; current layout; tools/host/build.sh fails the
                                 ; build otherwise, ledger D14/D15 — resize/move
@@ -3219,10 +3213,7 @@ sd_request:
         rep #$30
         jmp k_block_at
 sr_retry:
-        tsc
-        sec
-        sbc #11
-        tcs                     ; COP frame back on stack top
+        ; S already at the COP handler-entry frame base (cop_resume's sbc #10)
         jmp sd_request
 sr_notfull:
         jsr cur_slot

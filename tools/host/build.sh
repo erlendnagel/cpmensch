@@ -224,5 +224,5 @@ python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" $LIBC $DOCS
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "bin/tc.x65=/tmp/tc.x65" "tmp/tfix.s=/tmp/tfix.s" "tmp/mini.s=/tmp/mini.s" "tmp/mini2.s=/tmp/mini2.s" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

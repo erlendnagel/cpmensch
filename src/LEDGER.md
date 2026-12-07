@@ -1886,3 +1886,17 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   is correct by inspection (returns 48).
 - Open at commit time: the linked tc binary hangs on target (see step 6b
   work in progress); tracked in the step-6b branch.
+
+## D104 — kernel: resume labels double-adjusted S (ks_resume/kr_resume/sr_retry sbc #11) (2026-12-07)
+
+- Symptom: after `cop #8` (k_sleep), the caller's A still held the sleep-ticks
+  argument (measured: sleep 3 ticks returned A=3, not 0 remaining).
+- Root cause: cop_resume already lands S on the COP handler-entry frame base
+  (its own sbc #10 after the 3-byte phb/pha push). The resume labels then did
+  a second `tsc/sec/sbc #11/tcs`, so `sts 7`/`sts 5` wrote 11 bytes below the
+  frame's A/Y cells (measured: write@S-11+7 vs A cell at P_SP+6-7), which
+  switch_out's pla never reads back.
+- Fix: removed the sbc #11 adjustment from ks_resume, kr_resume, sr_retry;
+  the I/O-window pad grew by the 12 removed bytes to keep MEM at $1F20.
+- Regression: on-target applet `lda #3 / cop #8 / cop #4` now exits 0;
+  all 24 non-t05cc tests still pass byte-exact.
