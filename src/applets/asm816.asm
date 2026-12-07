@@ -3443,6 +3443,10 @@ eoo_tw16:
         lsr a
         lsr a
         lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
         and #$00FF
         jsr eoo_tw8
         rts
