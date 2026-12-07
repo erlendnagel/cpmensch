@@ -1975,3 +1975,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   reads). line_edit now clears A in 16-bit before dropping to 8-bit.
 - Regression: t02shell and all phase 1/2 goldens byte-exact;
   `read vv` + `echo $vv` round-trips through the shared editor.
+
+## D110 — kernel: fs_create_path/fs_mkdir_path and kc_unlink/kc_rmdir deduplicated (2026-12-07)
+
+- Refactor: the two create-path routines were identical except #T_FILE vs
+  #T_DIR; both now set A = type and share fs_create_common (type carried on
+  the stack across fs_split_path/fs_lookup_path/fs_dir_find, rep #$30 pinned
+  at entry). kc_unlink/kc_rmdir share kc_ur with the mode (0/1) pushed by the
+  wrapper before copy_path_in so fs_unlink_path's `lds 3` sees the same stack
+  layout as before.
+- Regression caught by goldens: first cut loaded the mode before the arg
+  load, so `pha` pushed the clobbered A and every unlink/rmdir failed
+  (mv/rm error paths); fixed by pushing in the wrappers. Full suite green.

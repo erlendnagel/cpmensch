@@ -4824,111 +4824,68 @@ fci_full:
         sec
         rts
 
-; fs_create_path: PATHBUF -> K_P3 = ino, C=1 (K_P9 = errno)
+; fs_create_path / fs_mkdir_path: PATHBUF -> K_P3 = ino, C=1 (K_P9 = errno).
+; Shared fs_create_common; A = type (T_FILE / T_DIR) selects the variant.
 fs_create_path:
+        lda #T_FILE
+        bra fs_create_common
+fs_mkdir_path:
+        lda #T_DIR
+fs_create_common:
+        rep #$30
+        and #$00FF
+        pha                     ; type
         jsr fs_split_path
         lda K_L1
-        beq fcp_cwd
+        beq fcc_cwd
         ; copy PATHBUF2 to PATHBUF and look up
         sep #$30
         ldy #0
-fcp_c:  lda a:PATHBUF2,y
+fcc_c:  lda a:PATHBUF2,y
         sta a:PATHBUF,y
-        beq fcp_cd
+        beq fcc_cd
         iny
-        bra fcp_c
-fcp_cd: rep #$30
+        bra fcc_c
+fcc_cd: rep #$30
         jsr fs_lookup_path
-        bcs fcp_enoent
+        bcs fcc_enoent
         lda K_P4
         cmp #T_DIR
-        bne fcp_notdir
+        bne fcc_notdir
         lda K_P3
         sta K_L2
-        bra fcp_chk
-fcp_cwd:ldx K_CUR
+        bra fcc_chk
+fcc_cwd:ldx K_CUR
         lda a:PCB_POOL+P_CWD,x
         sta K_L2
-fcp_chk:lda K_L2
+fcc_chk:lda K_L2
         pha                     ; dir ino: fs_dir_find/fs_read clobber K_L* (ledger D16b)
         sta K_P3
         jsr fs_restore_name
         lda K_P3
         jsr fs_dir_find
-        bcc fcp_eexist_pop
+        bcc fcc_eexist_pop
         pla
         sta K_L2
-        lda #T_FILE
+        pla                     ; type
         jmp fs_create_inode
-fcp_eexist_pop:
+fcc_eexist_pop:
         pla
-        bra fcp_eexist
-fcp_enoent:
+        pla                     ; type
+        bra fcc_eexist
+fcc_enoent:
+        pla
         lda #ENOENT
         sta K_P9
         sec
         rts
-fcp_notdir:
+fcc_notdir:
+        pla
         lda #ENOTDIR
         sta K_P9
         sec
         rts
-fcp_eexist:
-        lda #EEXIST
-        sta K_P9
-        sec
-        rts
-
-; fs_mkdir_path: PATHBUF -> C=0/1 (K_P9)
-fs_mkdir_path:
-        jsr fs_split_path
-        lda K_L1
-        beq fmd_cwd
-        sep #$30
-        ldy #0
-fmd_c:  lda a:PATHBUF2,y
-        sta a:PATHBUF,y
-        beq fmd_cd
-        iny
-        bra fmd_c
-fmd_cd: rep #$30
-        jsr fs_lookup_path
-        bcs fmd_enoent
-        lda K_P4
-        cmp #T_DIR
-        bne fmd_notdir
-        lda K_P3
-        sta K_L2
-        bra fmd_chk
-fmd_cwd:ldx K_CUR
-        lda a:PCB_POOL+P_CWD,x
-        sta K_L2
-fmd_chk:lda K_L2
-        pha                     ; dir ino: fs_dir_find/fs_read clobber K_L* (ledger D16b)
-        sta K_P3
-        jsr fs_restore_name
-        lda K_P3
-        jsr fs_dir_find
-        bcc fmd_eexist_pop
-        pla
-        sta K_L2
-        lda #T_DIR
-        jsr fs_create_inode
-        rts
-fmd_eexist_pop:
-        pla
-        bra fmd_eexist
-fmd_enoent:
-        lda #ENOENT
-        sta K_P9
-        sec
-        rts
-fmd_notdir:
-        lda #ENOTDIR
-        sta K_P9
-        sec
-        rts
-fmd_eexist:
+fcc_eexist:
         lda #EEXIST
         sta K_P9
         sec
@@ -6445,18 +6402,22 @@ kc_rd_end:
         clc
         rts
 kc_unlink:
-        ldy #2
+        lda #0                  ; mode 0 = unlink
+        pha                     ; mode on stack for fs_unlink_path (D43)
+        bra kc_ur
+kc_ur:  ldy #2
         lda (K_CDP),y
         tax                     ; copy_path_in takes the path ptr in X (D41)
         jsr copy_path_in
-        bcs kc_ntl
-        lda #0
-        pha                     ; mode 0 = unlink (on stack; K_P10 unreliable, D43)
+        bcs kc_ur_ntl
         jsr fs_unlink_path
         pla
         bcs kc_err
         clc
         rts
+kc_ur_ntl:
+        pla
+        bra kc_ntl
 kc_mkdir:
         ldy #2
         lda (K_CDP),y
@@ -6468,18 +6429,9 @@ kc_mkdir:
         clc
         rts
 kc_rmdir:
-        ldy #2
-        lda (K_CDP),y
-        tax                     ; copy_path_in takes the path ptr in X (D41)
-        jsr copy_path_in
-        bcs kc_ntl
-        lda #1
-        pha                     ; mode 1 = rmdir (D43)
-        jsr fs_unlink_path
-        pla
-        bcs kc_err
-        clc
-        rts
+        lda #1                  ; mode 1 = rmdir
+        pha
+        bra kc_ur
 kc_ntl: lda #ENAMETOOLONG
         sec
         rts
