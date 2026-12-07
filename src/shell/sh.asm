@@ -130,45 +130,105 @@ pp_d:   lda #'>'
         cop #IO_WRITE
         rts
 
-; ---- line editor: read fd 0 byte-wise into linebuf, echo, handle BS/CR ----
+; ---- line editor: read fd 0 byte-wise, echo, handle BS/CR/arrows ----
+; line_edit: shared byte-wise editor for read_line and bi_read.
+;   le_buf = u16 abs line-buffer base, le_cap = u16 max chars, le_hist = 0/1
+;   (1: arrow-key recall; the caller pushes the line onto the history ring).
+;   Out: line NUL-terminated at le_buf, Y = length, 16-bit mode, CRLF echoed.
 read_line:
+        rep #$30
+        lda #(linebuf & $ffff)
+        sta le_buf & $ffff
+        lda #255
+        sta le_cap & $ffff
+        lda #1
+        sta le_hist & $ffff
+        jsr line_edit
+        ; push non-empty line onto the 5-entry history ring
+        cpy #0
+        beq rl_hd
+        rep #$30
+        lda histhead & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; histhead*256
+        clc
+        adc #(histbuf & $ffff)
+        sta PTR & $ffff
+        sep #$20
+        ldy #0
+rl_hc:  lda linebuf & $ffff,y
+        sta (PTR),y
+        beq rl_hd
+        iny
+        bra rl_hc
+rl_hd:  rep #$30
+        lda histhead & $ffff
+        inc a
+        jsr mod5
+        sta histhead & $ffff
+        lda histn & $ffff
+        cmp #5
+        bcs rl_hn
+        inc histn & $ffff
+rl_hn:  lda #$FFFF
+        sta hrecall & $ffff
+        rep #$30
+        rts
+
+line_edit:
+        lda le_buf & $ffff
+        sta PTR2 & $ffff        ; edit-buffer base for (PTR2),y stores
+        lda #0                  ; 16-bit: full clear (8-bit lda #0 keeps A hi)
         sep #$20                ; byte-wise editor
         ldy #0
-rl_l:   phy
+le_l:   phy
         lda #0
         ldx #(keybuf & $ffff)
         ldy #1
         cop #IO_READ
         ply
-        bcs rl_l                ; error: retry
+        bcs le_l                ; error: retry
         lda keybuf & $ffff
         cmp #13
         bne trx_0
-        jmp rl_done
+        jmp le_done
         trx_0:
         cmp #10
         bne trx_1
-        jmp rl_done
+        jmp le_done
         trx_1:
-        cmp #8
-        beq rl_bs
-        cmp #127
-        beq rl_bs
+        lda le_hist & $ffff
+        and #$00FF
+        beq le_noarw
+        lda keybuf & $ffff
         cmp #$11                ; up arrow: recall older history entry
         beq rl_up
         cmp #$12                ; down arrow: recall newer entry
         beq rl_dn
+le_noarw:
+        lda keybuf & $ffff
+        cmp #8
+        beq le_bs
+        cmp #127
+        beq le_bs
         cmp #' '
-        bcc rl_l                ; drop other control chars
-        sta linebuf & $ffff,y
+        bcc le_l                ; drop other control chars
+        cpy le_cap & $ffff      ; buffer full: drop extra chars
+        bcs le_l
+        lda keybuf & $ffff
+        sta (PTR2),y
         iny
-        bne rl_e
-        dey                     ; 256-byte buffer full
-rl_e:   lda keybuf & $ffff
+le_e:   lda keybuf & $ffff
         jsr emit1
-        bra rl_l
-rl_bs:  cpy #0
-        beq rl_l
+        bra le_l
+le_bs:  cpy #0
+        beq le_l
         dey
         lda #8
         jsr emit1
@@ -176,10 +236,10 @@ rl_bs:  cpy #0
         jsr emit1
         lda #8
         jsr emit1
-        bra rl_l
+        bra le_l
 rl_up:  lda histn & $ffff
         and #$00FF
-        beq rl_l                ; empty ring
+        beq le_l                ; empty ring
         lda hrecall & $ffff
         cmp #$FF
         bne rl_up1
@@ -190,7 +250,7 @@ rl_up:  lda histn & $ffff
         adc histn & $ffff
         sec
         sbc #1
-        and #4
+        jsr mod5
         sta hrecall & $ffff
         sep #$20
         bra rl_rec
@@ -198,25 +258,25 @@ rl_up1: rep #$30                ; older: hrecall = (hrecall+4) mod 5
         lda hrecall & $ffff
         clc
         adc #4
-        and #4
+        jsr mod5
         sta hrecall & $ffff
         sep #$20
         bra rl_rec
 rl_dn:  lda hrecall & $ffff
         cmp #$FF
         bne trx_201             ; recalling: move to a newer entry
-        jmp rl_l                ; not recalling: down arrow is a no-op
+        jmp le_l                ; not recalling: down arrow is a no-op
 trx_201:
         rep #$30
         lda hrecall & $ffff
         inc a
-        and #4
+        jsr mod5
         sta hrecall & $ffff
         tay                     ; Y = candidate recall index
         lda histhead & $ffff
         clc
         adc histn & $ffff
-        and #4                  ; A = index one past the newest entry
+        jsr mod5                 ; A = index one past the newest entry, mod 5
         sta sx & $ffff
         cpy sx & $ffff
         bne rl_dn1
@@ -259,54 +319,26 @@ rl_redraw:
         ldx #0
 rl_re2: lda linebuf & $ffff,x
         bne trx_2
-        jmp rl_l
+        jmp le_l
         trx_2:
         jsr emit1
         inx
         bra rl_re2
-rl_done:
+le_done:
         lda #0
-        sta linebuf & $ffff,y
+        sta (PTR2),y
         lda #13
         jsr emit1
         lda #10
         jsr emit1
-        ; push non-empty line onto the 5-entry history ring
-        cpy #0
-        beq rl_hd
-        rep #$30
-        lda histhead & $ffff
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a                   ; histhead*256
-        clc
-        adc #(histbuf & $ffff)
-        sta PTR & $ffff
-        sep #$20
-        ldy #0
-rl_hc:  lda linebuf & $ffff,y
-        sta (PTR),y
-        beq rl_hd
-        iny
-        bra rl_hc
-rl_hd:  rep #$30
-        lda histhead & $ffff
-        inc a
-        and #4
-        sta histhead & $ffff
-        lda histn & $ffff
-        cmp #5
-        bcs rl_hn
-        inc histn & $ffff
-rl_hn:  lda #$FFFF
-        sta hrecall & $ffff
         rep #$30
         rts
+
+; mod5: A = A mod 5 (16-bit in/out; callers hold values <= 9)
+mod5:   cmp #5
+        bcc m5d
+        sbc #5
+m5d:   rts
 
 ; emit1: write A (low byte) to fd 1; preserves A/X/Y and M/X flags
 emit1:  pha
@@ -2239,51 +2271,13 @@ bi_read:
         stz nlen & $ffff
         sep #$30
         jsr arg_to_buf          ; vartmp = var name
-        ldy #0
-bir_l:  rep #$30              ; 16-bit for the cop arg loads
-        phy
-        lda #0
-        ldx #(keybuf & $ffff)
-        ldy #1
-        cop #IO_READ
-        ply
-        bcs bir_l
-        sep #$20
-        lda keybuf & $ffff
-        cmp #13
-        beq bird_
-        cmp #10
-        beq bird_
-        cmp #8
-        beq bir_bs
-        cmp #127
-        beq bir_bs
-        cmp #' '
-        bcc bir_l
-        cpy #VARVAL_MAX         ; varval ceiling: keep room, drop extra chars
-        bcs bir_l
-        sta varval & $ffff,y
-        iny
-        bne bir_e
-        dey
-bir_e:  jsr emit1
-        bra bir_l
-bir_bs: cpy #0
-        beq bir_l
-        dey
-        lda #8
-        jsr emit1
-        lda #' '
-        jsr emit1
-        lda #8
-        jsr emit1
-        bra bir_l
-bird_:  lda #0
-        sta varval & $ffff,y
-        lda #13
-        jsr emit1
-        lda #10
-        jsr emit1
+        rep #$30
+        lda #(varval & $ffff)
+        sta le_buf & $ffff
+        lda #VARVAL_MAX
+        sta le_cap & $ffff
+        stz le_hist & $ffff     ; plain line: no arrows, no history push
+        jsr line_edit           ; varval = NUL-terminated line
         rep #$30
         jsr var_set
         rep #$30
@@ -3892,6 +3886,9 @@ rtgt:    .word 0
 nstage:  .word 0
 stg:     .word 0
 sx:      .word 0
+le_buf:   .word 0
+le_cap:   .word 0
+le_hist:  .word 0
 sxnext:  .word 0
 pix:     .word 0
 pix2:    .word 0

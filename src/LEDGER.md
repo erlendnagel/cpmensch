@@ -1934,3 +1934,44 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Regression: `echo hi > /no/such` now prints `sh: cannot open /no/such (02)`;
   shell DP keeps $00=02/$01=00 across commands; all phase 1/2 shell and fs
   goldens still pass byte-exact.
+
+## D107 — asm816: o65 reloc symref high byte wrong (eoo_tw16 shifted 4, not 8) (2026-12-07)
+
+- Symptom: on-target asm816 emitted $82/$83 reloc symrefs with a garbage high
+  byte in the o65 trailer (mini fixture: sym 0x011a instead of 0x001a; the
+  3211-byte t05cc output had 0x552/0xbbe/0x66e instead of 0x052/0x0be/0x06e),
+  so ld816 linked text-local refs to wrong addresses and the tc binary hung.
+  The stored trel_sym table was verified correct in memory (1a 00), and a
+  temporary instrumented run showed record_rel computing rr_ref=0x001a — the
+  corruption was purely in emission.
+- Root cause: eoo_tw16 extracted the high byte with only four `lsr a`, i.e.
+  (A>>4)&0xFF — the high nibble of the LOW byte — instead of A>>8. Values
+  below 0x10 emitted correctly by luck; 0x1a emitted as 1a 01.
+- Fix: eight `lsr a` in eoo_tw16 (plus the earlier record_rel sym_vals 2*idx /
+  sym_seg idx indexing fix). mini3 trailer now `03 82 1a 00`; tests/t05asm.js
+  passes byte-exact against the host ca65/ld65 reference again.
+
+## D108 — shell: history ring used `and #4` instead of mod 5 (2026-12-07)
+
+- Symptom: the 5-entry history ring (histbuf 5x256) only ever used slots 0
+  and 4: `and #4` yields only 0 or 4, so histhead never advanced past 0 and
+  up/down recall walked 4<->0, skipping slots 1-3. histn could reach 5 while
+  head toggled 0/4.
+- Fix: new `mod5` helper (cmp #5 / bcc / sbc #5; all call sites hold values
+  <= 9) used at all five sites: rl_up start, rl_up1, trx_201, the
+  one-past-newest compare, and rl_hd head advance.
+- Regression: three commands then UP,UP,UP recalls newest->...->oldest
+  (cc, bb, aa) in order; DOWN past the newest returns a fresh empty line.
+
+## D109 — shell: read_line and bi_read unified into line_edit (2026-12-07)
+
+- Refactor: the byte-wise IO_READ/echo/BS/CR loop existed twice; bi_read now
+  sets le_buf=varval, le_cap=VARVAL_MAX, le_hist=0 and calls the shared
+  line_edit; read_line sets le_buf=linebuf, le_cap=255, le_hist=1 and keeps
+  only the history push. Arrow recall is gated on le_hist.
+- Bug caught by the golden suite during the refactor: the wrapper left
+  A=le_buf (e.g. 0x4B00) entering the 8-bit loop, and `lda #0` in 8-bit mode
+  keeps A's high byte, so IO_READ ran on fd 0x4B00 -> EBADF spin (382k
+  reads). line_edit now clears A in 16-bit before dropping to 8-bit.
+- Regression: t02shell and all phase 1/2 goldens byte-exact;
+  `read vv` + `echo $vv` round-trips through the shared editor.
