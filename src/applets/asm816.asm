@@ -1422,6 +1422,33 @@ emx_lbdy3:
         jmp emit_byte_val
 
 emx_addr:
+        ; optional long prefix 'a:' / 'A:' -> 24-bit operand (bank-forced)
+        stz long_mode & $ffff
+        jsr skip_ws_inline
+        sep #$20
+        ldx src_pos & $ffff
+        lda src_buf & $ffff,x
+        rep #$30
+        and #$00FF
+        cmp #$0061              ; 'a'
+        beq emx_lp
+        cmp #$0041              ; 'A'
+        bne emx_nolp
+emx_lp: inx
+        sep #$20
+        lda src_buf & $ffff,x
+        rep #$30
+        and #$00FF
+        cmp #$003A              ; ':'
+        bne emx_nolp
+        rep #$30
+        lda #1
+        sta long_mode & $ffff
+        lda src_pos & $ffff
+        clc
+        adc #2
+        sta src_pos & $ffff
+emx_nolp:
         jsr eval_expr
         bcc LBR809
         jmp emx_err
@@ -1478,6 +1505,8 @@ emx_plain:
 emx_mode:
         ; dp iff plain numeric literal < $100, and dp,Y only exists for XY group
         stz use_dp & $ffff
+        lda long_mode & $ffff
+        bne emx_calc            ; long mode never uses dp
         lda plain_num & $ffff
         bne LBR907
         jmp emx_calc
@@ -1506,6 +1535,8 @@ LBR811:
         bne emx_dpbyte
         jsr record_rel
         bcs emx_err
+        lda long_mode & $ffff
+        bne emx_long24
         lda op_val & $ffff
         jsr emit_byte_val
         bcc LBR812
@@ -1516,6 +1547,23 @@ LBR812:
         bcc LBR813
         jmp emx_err
 LBR813:
+        bra emx_done
+emx_long24:
+        lda op_val & $ffff
+        jsr emit_byte_val
+        bcc LBR815
+        jmp emx_err
+LBR815:
+        lda op_val+1 & $ffff
+        jsr emit_byte_val
+        bcc LBR816
+        jmp emx_err
+LBR816:
+        lda #0                  ; long operand bank byte: a:$xxxx,x is bank 0
+        jsr emit_byte_val
+        bcc LBR817
+        jmp emx_err
+LBR817:
         bra emx_done
 emx_dpbyte:
         lda op_val & $ffff
@@ -1533,9 +1581,28 @@ emx_err:
 ; calc_mode_opcode: op_grp/mode_idx/use_dp in -> final_op out.
 ; groups: 0=ALU, 1=XY (ldx/ldy/stx/sty/cpx/cpy), 2=shift, 3=inc/dec
 calc_mode_opcode:
+        lda long_mode & $ffff
+        bne cmo_long
         lda use_dp & $ffff
         bne LBR908
         jmp cmo_abs
+cmo_long:
+        ; ALU only: long = abs+2, long,X = abs,X+2 (long,Y unsupported here)
+        lda op_grp & $ffff
+        bne emx_err
+        lda mode_idx & $ffff
+        bne cmo_longx
+        lda abs_op & $ffff
+        clc
+        adc #2
+        sta final_op & $ffff
+        rts
+cmo_longx:
+        lda abs_op & $ffff
+        clc
+        adc #$12
+        sta final_op & $ffff
+        rts
 LBR908:
         lda op_grp & $ffff
         cmp #4
@@ -2005,6 +2072,12 @@ sym_x32:
         asl a
         rts
 
+; sym_off: A = symbol index -> X = A * SYM_LEN (byte offset into sym_names)
+sym_off:
+        jsr sym_x32
+        tax
+        rts
+
 add_symbol:
         jsr lookup_symbol
         bcc as_dup                ; C=0 = found: duplicate label
@@ -2049,8 +2122,8 @@ as_dup_err:
         rts
 LBR108:
 
-        jsr sym_x32               ; A = A * SYM_LEN
-        sta tmp_off & $ffff
+        jsr sym_off               ; X = sym index * SYM_LEN
+        stx tmp_off & $ffff
 
         ldx #0
 as_copy:
@@ -2136,8 +2209,8 @@ asv_dup:
         sec
         rts
 LBR630:
-        jsr sym_x32               ; A = A * SYM_LEN
-        sta tmp_off & $ffff
+        jsr sym_off               ; X = sym index * SYM_LEN
+        stx tmp_off & $ffff
         ldx #0
 asv_copy:
         cpx tok_len & $ffff
@@ -2207,8 +2280,8 @@ ls_loop:
         jmp ls_miss
 LBR112:
 
-        jsr sym_x32               ; A = A * SYM_LEN
-        sta tmp_off & $ffff
+        jsr sym_off               ; X = sym index * SYM_LEN
+        stx tmp_off & $ffff
 
         ldx #0
 ls_cmp:
@@ -2362,9 +2435,9 @@ eval_expr:
         stz plain_num & $ffff
         stz last_sym & $ffff
         jsr eval_term
-        bcc LBR815
+        bcc LBR860
         jmp ee_err
-LBR815:
+LBR860:
         lda plain_num & $ffff
         sta expr_plain & $ffff
 ee_loop:
@@ -2379,9 +2452,9 @@ LBR914:
         lda op_val & $ffff
         sta expr_acc & $ffff
         jsr eval_term
-        bcc LBR816
+        bcc LBR861
         jmp ee_err
-LBR816:
+LBR861:
         lda plain_num & $ffff
         and expr_plain & $ffff
         sta expr_plain & $ffff
@@ -2398,9 +2471,9 @@ ee_m:   cmp #$002D              ; '-'
         lda op_val & $ffff
         sta expr_acc & $ffff
         jsr eval_term
-        bcc LBR817
+        bcc LBR862
         jmp ee_err
-LBR817:
+LBR862:
         lda plain_num & $ffff
         and expr_plain & $ffff
         sta expr_plain & $ffff
@@ -3508,8 +3581,8 @@ eoo_tw16:
         rts
 eoo_tname:
         sta eoo_i2 & $ffff       ; symbol index
-        jsr sym_x32              ; A = A * SYM_LEN
-        sta eoo_base & $ffff
+        jsr sym_off              ; X = sym index * SYM_LEN
+        stx eoo_base & $ffff
         stz eoo_len & $ffff
 eoo_tnc:
         lda eoo_base & $ffff
@@ -3888,6 +3961,7 @@ res_cnt:     .word 0
 op_grp:      .word 0
 mode_idx:    .word 0
 use_dp:      .word 0
+long_mode:   .word 0
 sr_op:       .word 0
 tab_ix:      .word 0
 blk_op:     .word 0

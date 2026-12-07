@@ -409,6 +409,7 @@ psif_2: jsr lexer_next_token
         ; if (!cond) goto Lelse
         jsr emit_new_label          ; A = label id (else)
         sta lbl_else & $ffff
+        sta cond_lbl & $ffff        ; emit_cond_false_jmp reads cond_lbl
         jsr emit_cond_false_jmp    ; cmp #0 / beq Lc<else>
         jsr parse_stmt
         bcs psif_err
@@ -456,6 +457,7 @@ psw_1:  jsr emit_new_label
         rts
 psw_2:  jsr emit_new_label
         sta lbl_end & $ffff
+        sta cond_lbl & $ffff        ; emit_cond_false_jmp reads cond_lbl
         jsr emit_cond_false_jmp
         jsr lexer_next_token
         jsr parse_stmt
@@ -514,6 +516,19 @@ psf_cond_done:
         jsr lexer_next_token
         jsr parse_stmt
         bcs psf_err
+        ; save post-body lexer state so the incr re-parse doesn't
+        ; leave cur_tok sitting on the body again (double emission)
+        lda src_pos & $ffff
+        sta save_pos & $ffff
+        lda cur_tok & $ffff
+        sta save_tok & $ffff
+        ldy #0
+psf_scp: lda cur_tok_str & $ffff,y
+        sta save_str & $ffff,y
+        beq psf_sdn
+        iny
+        bra psf_scp
+psf_sdn:
         lda incr_pos & $ffff
         sta src_pos & $ffff
         stz pb_valid & $ffff
@@ -522,7 +537,17 @@ psf_cond_done:
         lda cur_tok & $ffff
         cmp #TOK_RPAREN
         bne psf_err
-        jsr lexer_next_token
+        lda save_pos & $ffff
+        sta src_pos & $ffff
+        lda save_tok & $ffff
+        sta cur_tok & $ffff
+        ldy #0
+psf_rcp: lda save_str & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq psf_rdn
+        iny
+        bra psf_rcp
+psf_rdn:
         lda lbl_top & $ffff
         jsr emit_jmp
         lda lbl_end & $ffff
@@ -1059,7 +1084,11 @@ emit_rel_op:
         sta x_end & $ffff
         jsr emit_new_label
         sta x_else & $ffff
+        jsr emit_new_label
+        sta x_no & $ffff
         pla
+        ; A = rhs - lhs on entry. Branch to x_else (true) on the exact truth
+        ; condition, to x_no (false) otherwise; fall-through lands on x_no.
         cmp #TOK_EQ
         beq ero_eq
         cmp #TOK_NE
@@ -1070,11 +1099,11 @@ emit_rel_op:
         beq ero_le
         cmp #TOK_GT
         beq ero_gt
-        ; GE: true unless rhs-lhs > 0 (N=0 and Z=0)
-        lda x_end & $ffff
-        jsr emit_bpl_id
+        ; GE: A <= 0  <=>  N=1 or Z=1
         lda x_else & $ffff
-        jsr emit_jmp
+        jsr emit_bmi_id
+        lda x_else & $ffff
+        jsr emit_beq_id
         jmp ero_tail
 ero_eq: lda x_else & $ffff
         jsr emit_beq_id
@@ -1082,22 +1111,27 @@ ero_eq: lda x_else & $ffff
 ero_ne: lda x_else & $ffff
         jsr emit_bne_id
         jmp ero_tail
-ero_lt: lda x_end & $ffff
+ero_lt: ; A > 0  <=>  N=0 and Z=0
+        lda x_no & $ffff
+        jsr emit_bmi_id
+        lda x_no & $ffff
         jsr emit_beq_id
-        lda x_end & $ffff
+        lda x_else & $ffff
+        jsr emit_bpl_id
+        jmp ero_tail
+ero_le: ; A >= 0  <=>  N=0
+        lda x_no & $ffff
         jsr emit_bmi_id
         lda x_else & $ffff
         jsr emit_bpl_id
         jmp ero_tail
-ero_le: lda x_end & $ffff
-        jsr emit_bmi_id
+ero_gt: ; A < 0  <=>  N=1
         lda x_else & $ffff
-        jsr emit_bpl_id
-        jmp ero_tail
-ero_gt: lda x_else & $ffff
         jsr emit_bmi_id
         jmp ero_tail
 ero_tail:
+        lda x_no & $ffff
+        jsr emit_label_here       ; fall-through false lands here
         ldx #(as_lda0 & $ffff)
         ldy #as_lda0_len
         jsr write_out
@@ -1915,7 +1949,8 @@ emit_prologue:
         ldy #as_alloc_pre_len
         jsr write_out
         lda frame_bytes & $ffff
-        jsr emit_hex16
+        inc a                   ; +1: PHA stores at S before decrementing, so the
+        jsr emit_hex16          ; byte at S would clobber the lowest local
         ldx #(as_alloc_post & $ffff)
         ldy #as_alloc_post_len
         jsr write_out
@@ -1972,15 +2007,23 @@ emit_cond_false_jmp:            ; A = cond; emits cmp #0 / beq Lc<id> (id in A o
         ; cond nonzero: fall through (no jump) -- but we always emit the beq;
         ; the branch is emitted unconditionally as text, so always emit:
 ecf_taken:
+        ; range-safe: the loop/if exit label may be >127 B away, so a short
+        ; beq would overflow; emit bne Lskip / jmp Lend / Lskip: instead
+        jsr emit_new_label
+        sta x_skip & $ffff              ; skip label id (tmp_b dies in emit_dec16)
         pha
-        ldx #(as_beq_pre & $ffff)
-        ldy #as_beq_pre_len
+        ldx #(as_bne_pre & $ffff)
+        ldy #as_bne_pre_len
         jsr write_out
-        lda cond_lbl & $ffff
+        lda x_skip & $ffff
         jsr emit_dec16
         ldx #(as_crlf & $ffff)
         ldy #as_crlf_len
         jsr write_out
+        lda cond_lbl & $ffff
+        jsr emit_jmp
+        lda x_skip & $ffff
+        jsr emit_label_here
         pla
         rts
 
@@ -2037,29 +2080,8 @@ emit_load_local:                ; A = slot -> emits load; runtime value in A
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
         jsr write_out
-        ldx #(as_phb & $ffff)
-        ldy #as_phb_len
-        jsr write_out
-        ldx #(as_sep20 & $ffff)
-        ldy #as_sep20_len
-        jsr write_out
-        ldx #(as_lda00 & $ffff)
-        ldy #as_lda00_len
-        jsr write_out
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
-        ldx #(as_plb & $ffff)
-        ldy #as_plb_len
-        jsr write_out
-        ldx #(as_rep30 & $ffff)
-        ldy #as_rep30_len
-        jsr write_out
         ldx #(as_lda_absx & $ffff)
         ldy #as_lda_absx_len
-        jsr write_out
-        ldx #(as_plb & $ffff)
-        ldy #as_plb_len
         jsr write_out
         pla
         rts
@@ -2085,32 +2107,11 @@ emit_store_local:               ; A = slot; runtime value on top of stack
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
         jsr write_out
-        ldx #(as_phb & $ffff)
-        ldy #as_phb_len
-        jsr write_out
-        ldx #(as_sep20 & $ffff)
-        ldy #as_sep20_len
-        jsr write_out
-        ldx #(as_lda00 & $ffff)
-        ldy #as_lda00_len
-        jsr write_out
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
-        ldx #(as_plb & $ffff)
-        ldy #as_plb_len
-        jsr write_out
-        ldx #(as_rep30 & $ffff)
-        ldy #as_rep30_len
-        jsr write_out
         ldx #(as_pla & $ffff)
         ldy #as_pla_len
         jsr write_out
         ldx #(as_sta_absx & $ffff)
         ldy #as_sta_absx_len
-        jsr write_out
-        ldx #(as_plb & $ffff)
-        ldy #as_plb_len
         jsr write_out
         pla
         rts
@@ -2190,10 +2191,15 @@ lbl_top:      .word 0
 cond_lbl:     .word 0
 x_end:       .word 0
 x_else:      .word 0
+x_no:        .word 0
+x_skip:      .word 0
 frame_bytes:  .word 0
 pb_valid:     .word 0
 pb_tok:       .word 0
 pb_pos:       .word 0
+save_pos:     .word 0
+save_tok:     .word 0
+save_str:     .res 32
 expr_val:     .word 0
 fn_name:      .res 32
 cur_tok_str:  .res 32
@@ -2295,10 +2301,10 @@ as_lda00_len = *-as_lda00
 as_sec: .byte "        sec", 13, 10
 as_sec_len = *-as_sec
 
-as_lda_absx: .byte "        lda $0000,x", 13, 10
+as_lda_absx: .byte "        lda a:$0000,x", 13, 10   ; long: bank-0 abs,X, no DBR window
 as_lda_absx_len = *-as_lda_absx
 
-as_sta_absx: .byte "        sta $0000,x", 13, 10
+as_sta_absx: .byte "        sta a:$0000,x", 13, 10
 as_sta_absx_len = *-as_sta_absx
 
 as_stx_tmp: .byte "        stx _tmp_rhs & $ffff", 13, 10

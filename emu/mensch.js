@@ -326,6 +326,7 @@ class Machine {
       case 0x9D: this.store(this.ea("absX"), this.getA(), wA); break;
       case 0x99: this.store(this.ea("absY"), this.getA(), wA); break;
       case 0x8F: this.store(this.ea("long"), this.getA(), wA); break;
+      case 0x9F: this.store(this.ea("longX"), this.getA(), wA); break;
       case 0x91: this.store(this.ea("dpIndY"), this.getA(), wA); break;
       case 0x92: this.store(this.ea("dpInd"), this.getA(), wA); break;
       case 0x97: this.store(this.ea("dpIndLY"), this.getA(), wA); break;
