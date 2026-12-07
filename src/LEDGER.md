@@ -1914,3 +1914,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Current exposure: none — largest file in the image is 57,563 B, all tests
   green. Fix = double/triple-indirect walks + u32 size/offset math across the
   fs layer; its own step with a >64 KB fixture. Not fixed here (review only).
+
+## D106 — shell: LINE_DP collided with kernel-owned DP $00 (errno) / $01 (flags) (2026-12-07)
+
+- Symptom: the kernel contract (canvas 17) reserves caller DP $00 = errno
+  (written by kop_exit on every C=1 cop return) and DP $01 = IO flags
+  (bit0 stdin nonblocking, bit1 stdout nonblocking; read on console/pipe IO),
+  but sh.asm placed its line copy LINE_DP = $00 over $00-$3F. Measured: after
+  running `echo hi > /no/such`, the shell DP held $01='c' (0x63, bit0 set), so
+  every subsequent read_line IO_READ returned EAGAIN and busy-looped, and
+  $00 ended as 0x0B (EAGAIN) instead of the real errno. pr_open_err also
+  printed a nibble-swapped errno ("20" for ENOENT=2) and a truncated path
+  (pe_pl built PTR from rpathp without dpbase and read through DBR, and
+  reused X as both loop index and DP offset).
+- Fix: LINE_DP moved to $02 (line cap 63->61 chars, 64-byte save/restore
+  copies -> 62), DP $00/$01 zeroed once at start (blocking IO), pr_open_err
+  reads the path via dp,X (bank-0 DP page) with X as the running DP offset,
+  and prints the errno high nibble first.
+- Regression: `echo hi > /no/such` now prints `sh: cannot open /no/such (02)`;
+  shell DP keeps $00=02/$01=00 across commands; all phase 1/2 shell and fs
+  goldens still pass byte-exact.

@@ -44,12 +44,14 @@ CTL_UNLINK = 4
 
 ; shell DP layout (D-relative; kernel owns $40+ in every task DP: FDTBL $40,
 ; cwd $60 -- the working line lives in the image bank as linedp, not here):
-;   $00-$3F  line copy (DP; kernel owns $40+ : FDTBL $40, cwd $60)
+;   $00      errno (kernel-owned, written by kop_exit on C=1)
+;   $01      IO flags (kernel-owned: bit0 stdin nonblocking, bit1 stdout)
+;   $02-$3F  line copy (DP; kernel owns $40+ : FDTBL $40, cwd $60)
 ;   $D8-$D9  PTR: image-bank pointer scratch for (PTR),y
 ;   $E0-$FF  argv pointer table (u16 DP-relative line offsets)
 PTR      = $D8
 PTR2     = $DA
-LINE_DP  = $00
+LINE_DP  = $02
 ARGV_TBL = $E0
 VAR_MAX  = 8
 VAR_SLOT = 144
@@ -62,6 +64,10 @@ start:
         rep #$30
         tdc
         sta dpbase & $ffff      ; absolute bank-0 address of our DP page
+        sep #$20
+        stz $00                 ; errno cell (kernel-owned): keep clear
+        stz $01                 ; IO flags: 0 = blocking reads/writes
+        rep #$30
         jsr init_tables         ; DATA .res is not zeroed by the flat loader
         lda #1
         ldx #2
@@ -340,7 +346,7 @@ ex_c:   lda linebuf & $ffff,y
         sta LINE_DP,x           ; dp,X
         inx
         iny
-        cpx #63
+        cpx #61
         bne ex_c
 ex_cd:  lda #0
         sta LINE_DP,x
@@ -625,7 +631,7 @@ rw_wd:  sty ridx & $ffff
 rw_sv:  lda LINE_DP,x
         sta expbuf & $ffff,x
         inx
-        cpx #64
+        cpx #62
         bne rw_sv
         ; word with '/': try the direct path as-is first, then path+".rc"
         lda has_slash & $ffff
@@ -654,7 +660,7 @@ rw_run: ; A = open fd of the .rc script; run it with $0..$n bound
 rw_rr:  lda expbuf & $ffff,x    ; restore the command line for ARGV_TBL words
         sta LINE_DP,x
         inx
-        cpx #64
+        cpx #62
         bne rw_rr
         jsr run_script
         lda #$FFFF
@@ -687,7 +693,7 @@ rw_x65: ; restore LINE_DP and fall back to /bin/WORD.x65 via PROC_NEW
 rw_rs:  lda expbuf & $ffff,x
         sta LINE_DP,x
         inx
-        cpx #64
+        cpx #62
         bne rw_rs
         lda w0abs & $ffff
         ldx #ARGV_TBL
@@ -759,7 +765,7 @@ inc_yes: sec
 
 ; expand_line: full word expansion (canvas 28): "..."/'...' quoting, \X
 ; escapes, $name/${name}/$0-$9/$#/$?, last-component */? globbing (sorted,
-; no match -> literal). LINE_DP -> globuf -> LINE_DP (cap 63). 16-bit in/out.
+; no match -> literal). LINE_DP -> globuf -> LINE_DP (cap 61). 16-bit in/out.
 ; set_noglob: noglob=1 if the line's first word is `let` or `test` (their
 ; '*'/'?' args are operators, not glob patterns). 16-bit in/out.
 set_noglob:
@@ -865,11 +871,11 @@ xl_nx:  inx
         bra xl_l
 xl_flush:
         jsr flush_word
-        ; copy globuf -> LINE_DP (cap 63: DP $00-$3F layout)
+        ; copy globuf -> LINE_DP (cap 61: DP $02-$3F layout)
         ldx #0
 xl_c:   cpx outlen & $ffff
         bcs xl_cd
-        cpx #63
+        cpx #61
         bcs xl_cd
         lda globuf & $ffff,x
         sta LINE_DP,x
@@ -1290,7 +1296,7 @@ glob_word:
 gws_l:  lda LINE_DP,x
         sta expbuf & $ffff,x
         inx
-        cpx #64
+        cpx #62
         bne gws_l
         ; last '/' in wbuf
         ldy #0
@@ -1423,7 +1429,7 @@ gw_nom: rep #$30                ; restore LINE_DP (dirents clobbered DP $08-$27)
 gw_rs:  lda expbuf & $ffff,x
         sta LINE_DP,x
         inx
-        cpx #64
+        cpx #62
         bne gw_rs
         lda mcount & $ffff
         bne gw_em
@@ -1791,7 +1797,7 @@ df_bcd: lda #0
 df_al:  lda LINE_DP,x
         sta linebuf & $ffff,x
         inx
-        cpx #64
+        cpx #62
         bne df_al
         ldx liststart & $ffff
 df_wl:  lda linebuf & $ffff,x   ; word list scanned from linebuf: df_runbody rewrites LINE_DP
@@ -2684,7 +2690,7 @@ bt_file:
 bf_sv:  lda LINE_DP,x
         sta wbuf & $ffff,x
         inx
-        cpx #64
+        cpx #62
         bne bf_sv
         ldx #0
 bf_cp:  lda forbuf & $ffff,x
@@ -2754,7 +2760,7 @@ bf_rsclc:
 bf_rs:  lda wbuf & $ffff,x
         sta LINE_DP,x
         inx
-        cpx #64
+        cpx #62
         bne bf_rs
         sep #$20
         clc
@@ -2764,7 +2770,7 @@ bf_rssec:
 bf_rs2: lda wbuf & $ffff,x
         sta LINE_DP,x
         inx
-        cpx #64
+        cpx #62
         bne bf_rs2
         sep #$20
         sec
@@ -3396,17 +3402,9 @@ pe_h:   lda perr1 & $ffff,x
         cpx #perr1len
         bne pe_h
         ldy #perr1len         ; pathbuf write idx
-        ldx #0                ; path read idx
-pe_pl:  rep #$30
-        txa
-        clc
-        adc rpathp & $ffff
-        sta PTR
-        sep #$20
-        phy
-        ldy #0
-        lda (PTR),y           ; path byte (image bank)
-        ply
+        ldx rpathp & $ffff    ; X = DP offset of path byte (loop index)
+pe_pl:  sep #$20
+        lda $00,x              ; dp,X: path byte (DP page lives in bank 0)
         beq pe_pd
         sta pathbuf & $ffff,y
         iny
@@ -3420,15 +3418,15 @@ pe_pd:  lda #' '
         iny
         lda $00               ; errno cell (caller DP $00); print as 2 hex digits
         pha
-        and #$0F
+        lsr a
+        lsr a
+        lsr a
+        lsr a
         jsr pe_hex
         sta pathbuf & $ffff,y
         iny
         pla
-        lsr a
-        lsr a
-        lsr a
-        lsr a
+        and #$0F
         jsr pe_hex
         sta pathbuf & $ffff,y
         iny
