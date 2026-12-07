@@ -1886,3 +1886,155 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   is correct by inspection (returns 48).
 - Open at commit time: the linked tc binary hangs on target (see step 6b
   work in progress); tracked in the step-6b branch.
+
+## D104 — kernel: resume labels double-adjusted S (ks_resume/kr_resume/sr_retry sbc #11) (2026-12-07)
+
+- Symptom: after `cop #8` (k_sleep), the caller's A still held the sleep-ticks
+  argument (measured: sleep 3 ticks returned A=3, not 0 remaining).
+- Root cause: cop_resume already lands S on the COP handler-entry frame base
+  (its own sbc #10 after the 3-byte phb/pha push). The resume labels then did
+  a second `tsc/sec/sbc #11/tcs`, so `sts 7`/`sts 5` wrote 11 bytes below the
+  frame's A/Y cells (measured: write@S-11+7 vs A cell at P_SP+6-7), which
+  switch_out's pla never reads back.
+- Fix: removed the sbc #11 adjustment from ks_resume, kr_resume, sr_retry;
+  the I/O-window pad grew by the 12 removed bytes to keep MEM at $1F20.
+- Regression: on-target applet `lda #3 / cop #8 / cop #4` now exits 0;
+  all 24 non-t05cc tests still pass byte-exact.
+
+## D105 — known limitation: hd6fs v3 size/offset math is 16-bit; single-indirect only (2026-12-07)
+
+- Design (canvas 10g): inode size is u32 at INOBUF+4 (4 GB/file), block
+  pointers u32, double/triple indirect at +24/+28. Implementation: only the
+  single-indirect pointer (+20) is used (INOBUF+24/+28 never referenced), and
+  fs_size/fs_read/fs_write/fs_dir_find/fs_free_inode/fs_truncate/kc_readdir
+  all treat size and offset as 16-bit (O_POS is u32 in the OFT but kw_* pass
+  only the low 16 bits).
+- Consequence: effective safe ceiling is 65,535 B per file; 64 KB-67 KB files
+  corrupt (16-bit wrap) and nothing beyond 131 blocks (67,072 B) can exist.
+- Current exposure: none — largest file in the image is 57,563 B, all tests
+  green. Fix = double/triple-indirect walks + u32 size/offset math across the
+  fs layer; its own step with a >64 KB fixture. Not fixed here (review only).
+
+## D106 — shell: LINE_DP collided with kernel-owned DP $00 (errno) / $01 (flags) (2026-12-07)
+
+- Symptom: the kernel contract (canvas 17) reserves caller DP $00 = errno
+  (written by kop_exit on every C=1 cop return) and DP $01 = IO flags
+  (bit0 stdin nonblocking, bit1 stdout nonblocking; read on console/pipe IO),
+  but sh.asm placed its line copy LINE_DP = $00 over $00-$3F. Measured: after
+  running `echo hi > /no/such`, the shell DP held $01='c' (0x63, bit0 set), so
+  every subsequent read_line IO_READ returned EAGAIN and busy-looped, and
+  $00 ended as 0x0B (EAGAIN) instead of the real errno. pr_open_err also
+  printed a nibble-swapped errno ("20" for ENOENT=2) and a truncated path
+  (pe_pl built PTR from rpathp without dpbase and read through DBR, and
+  reused X as both loop index and DP offset).
+- Fix: LINE_DP moved to $02 (line cap 63->61 chars, 64-byte save/restore
+  copies -> 62), DP $00/$01 zeroed once at start (blocking IO), pr_open_err
+  reads the path via dp,X (bank-0 DP page) with X as the running DP offset,
+  and prints the errno high nibble first.
+- Regression: `echo hi > /no/such` now prints `sh: cannot open /no/such (02)`;
+  shell DP keeps $00=02/$01=00 across commands; all phase 1/2 shell and fs
+  goldens still pass byte-exact.
+
+## D107 — asm816: o65 reloc symref high byte wrong (eoo_tw16 shifted 4, not 8) (2026-12-07)
+
+- Symptom: on-target asm816 emitted $82/$83 reloc symrefs with a garbage high
+  byte in the o65 trailer (mini fixture: sym 0x011a instead of 0x001a; the
+  3211-byte t05cc output had 0x552/0xbbe/0x66e instead of 0x052/0x0be/0x06e),
+  so ld816 linked text-local refs to wrong addresses and the tc binary hung.
+  The stored trel_sym table was verified correct in memory (1a 00), and a
+  temporary instrumented run showed record_rel computing rr_ref=0x001a — the
+  corruption was purely in emission.
+- Root cause: eoo_tw16 extracted the high byte with only four `lsr a`, i.e.
+  (A>>4)&0xFF — the high nibble of the LOW byte — instead of A>>8. Values
+  below 0x10 emitted correctly by luck; 0x1a emitted as 1a 01.
+- Fix: eight `lsr a` in eoo_tw16 (plus the earlier record_rel sym_vals 2*idx /
+  sym_seg idx indexing fix). mini3 trailer now `03 82 1a 00`; tests/t05asm.js
+  passes byte-exact against the host ca65/ld65 reference again.
+
+## D108 — shell: history ring used `and #4` instead of mod 5 (2026-12-07)
+
+- Symptom: the 5-entry history ring (histbuf 5x256) only ever used slots 0
+  and 4: `and #4` yields only 0 or 4, so histhead never advanced past 0 and
+  up/down recall walked 4<->0, skipping slots 1-3. histn could reach 5 while
+  head toggled 0/4.
+- Fix: new `mod5` helper (cmp #5 / bcc / sbc #5; all call sites hold values
+  <= 9) used at all five sites: rl_up start, rl_up1, trx_201, the
+  one-past-newest compare, and rl_hd head advance.
+- Regression: three commands then UP,UP,UP recalls newest->...->oldest
+  (cc, bb, aa) in order; DOWN past the newest returns a fresh empty line.
+
+## D109 — shell: read_line and bi_read unified into line_edit (2026-12-07)
+
+- Refactor: the byte-wise IO_READ/echo/BS/CR loop existed twice; bi_read now
+  sets le_buf=varval, le_cap=VARVAL_MAX, le_hist=0 and calls the shared
+  line_edit; read_line sets le_buf=linebuf, le_cap=255, le_hist=1 and keeps
+  only the history push. Arrow recall is gated on le_hist.
+- Bug caught by the golden suite during the refactor: the wrapper left
+  A=le_buf (e.g. 0x4B00) entering the 8-bit loop, and `lda #0` in 8-bit mode
+  keeps A's high byte, so IO_READ ran on fd 0x4B00 -> EBADF spin (382k
+  reads). line_edit now clears A in 16-bit before dropping to 8-bit.
+- Regression: t02shell and all phase 1/2 goldens byte-exact;
+  `read vv` + `echo $vv` round-trips through the shared editor.
+
+## D110 — kernel: fs_create_path/fs_mkdir_path and kc_unlink/kc_rmdir deduplicated (2026-12-07)
+
+- Refactor: the two create-path routines were identical except #T_FILE vs
+  #T_DIR; both now set A = type and share fs_create_common (type carried on
+  the stack across fs_split_path/fs_lookup_path/fs_dir_find, rep #$30 pinned
+  at entry). kc_unlink/kc_rmdir share kc_ur with the mode (0/1) pushed by the
+  wrapper before copy_path_in so fs_unlink_path's `lds 3` sees the same stack
+  layout as before.
+- Regression caught by goldens: first cut loaded the mode before the arg
+  load, so `pha` pushed the clobbered A and every unlink/rmdir failed
+  (mv/rm error paths); fixed by pushing in the wrappers. Full suite green.
+
+## D111 — asm816: pass1/pass2 label drift from dp-vs-abs on `sym & $ffff` operands (2026-12-07)
+
+- Symptom: cc816 emits `sym & $ffff` operands; asm816's dp-vs-abs choice used
+  plain_num, but the '&' operator's numeric RHS re-set plain_num=1, so
+  `lda _fp & $ffff` assembled as dp (2 B) in pass 1 (fwd=0 < $100) but abs
+  (3 B) in pass 2 once _fp >= $100 — every later label stale by the drift
+  (tc exited wrong).
+- Fix: eval_expr/eval_term now AND plain_num across terms and factors via new
+  expr_plain/term_plain cells (set after each operator's success label, not
+  the first term), so any '&' forces abs in both passes.
+- Regression: pass-2 fixture self-consistent (t.s _mul16 operand matches its
+  label); tests/t05asm.js byte-exact vs host ca65/ld65; t.s crc 3807F416.
+
+## D112 — asm816: dead `rep #$30` after `bra eoo_unn` in eoo_unl (2026-12-07)
+
+- Symptom: in emit_o65_obj the undef-name loop branched via `bra eoo_unn`
+  while still in 8-bit mode, so the trailing `rep #$30` was unreachable and
+  `inc eoo_i & $ffff` ran 8-bit (high byte never incremented).
+- Fix: `rep #$30` moved before the `bra eoo_unn`.
+- Regression: t05asm byte-exact; trailer unchanged for existing fixtures.
+
+## D113 — cc816: _udivmod helper used 8-bit byte cells under a 16-bit runtime (2026-12-07)
+
+- Symptom: hlp_text's _udivmod shifted bytes $31/$35/$37, but crt0 runs
+  16-bit; `lda $35` then reads the WORD $35-$36, mixing quotient bits into
+  the remainder high byte — 8/4 returned 1 and tc exited 49 instead of 48.
+- Fix: rewrote _udivmod with word-aligned cells only: dividend $30, divisor
+  $32, 32-bit remainder $34/$36, quotient $38; shift via asl $30/rol $34/
+  rol $36, compare via rem-high!=0 or cmp $32, subtract via sbc — correct for
+  the full 16-bit divisor range.
+- Regression: traced per-iteration in the emulator (rem/quot words sane);
+  on-target pipeline cc816->asm816->ld816->run prints 48.
+
+## D114 — asm816: sym_idx*SYM_LEN(32) consolidated into sym_x32 helper (2026-12-07)
+
+- Refactor: the five-`asl a` index computation appeared in add_symbol,
+  add_sym_val, lookup_symbol, and eoo_tname; all four now `jsr sym_x32`
+  (A = A*32, 16-bit). Single place to change if SYM_LEN ever changes.
+- Regression: t05asm byte-exact vs ca65/ld65; pipeline t.s crc unchanged
+  (3807F416).
+
+## D115 — asm816: o65_tail overflow guard (2026-12-07)
+
+- Symptom: eoo_tw8 appended to o65_tail at eoo_tp with no bounds check; a
+  trailer over 1024 B would write past the buffer into adjacent cells.
+- Fix: new O65_TAIL_LEN = 1024 constant (o65_tail .res O65_TAIL_LEN); eoo_tw8
+  compares eoo_tp against it and jumps to fail_err (clean asm error + exit
+  1) on overflow. eoo_tw8 is the only append point; the final write-out only
+  reads.
+- Regression: t05asm byte-exact; normal trailers well under the limit.
