@@ -2038,3 +2038,58 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   1) on overflow. eoo_tw8 is the only append point; the final write-out only
   reads.
 - Regression: t05asm byte-exact; normal trailers well under the limit.
+
+## D116 — cc816: expression emitters clobbered statement-level label cells (2026-12-07)
+
+- Symptom: parse_lor/parse_land/emit_rel_op/emit_logical_not allocated their
+  two labels into the shared lbl_end/lbl_else cells, overwriting the
+  enclosing for/while/if's exit label. t05cb.c's for-loop condition reused
+  the loop's id, emitting a duplicate `Lc2:` — asm816 then failed with
+  "syntax or table error" (duplicate label) and the t2 pipeline stalled.
+- Fix: new x_end/x_else DATA cells; the four expression-level emitters use
+  them, statement-level constructs keep lbl_end/lbl_else/lbl_top/cond_lbl.
+- Regression: t2.s now has unique labels (Lc0..Lc11, no dups).
+
+## D117 — kernel: load_image error labels ran in 8-bit mode -> BRK -> halt hang (2026-12-07)
+
+- Symptom: the o65 magic-check block does sep #$20 and jmp li_enoexec on a
+  bad header; li_enoexec's `lda #ENOEXEC` then assembled as a 2-byte
+  immediate in 8-bit mode, landing mid-instruction on a $00 byte -> BRK ->
+  halt vector -> whole machine parked (the "tc2 stall": /o held ld816's
+  error text, spawn halted the box instead of returning ENOEXEC).
+- Fix: rep #$30 at the top of li_enoexec/li_eagain/li_enomem/li_eio (harmless
+  when already 16-bit). Bad images now fail cleanly with "sh: not found".
+- Regression: full test suite green; spawn of a garbage image returns an
+  error instead of halting.
+
+## D118 — kernel: sleep-list wake compare was not wrap-safe (2026-12-07)
+
+- Symptom: ktick compared K_TICKS (u16, wraps every 65536 ticks ~ 10.9 min)
+  against P_WDELTA with raw cmp/bcc; across a wrap a due sleeper compared
+  "not yet due" and could hang up to a full wrap.
+- Fix: wrap-safe signed-delta test — sec/sbc P_WDELTA then bmi (not due) /
+  bpl (due) at both ktick sites; k_sleep clamps its argument to $7FFF so the
+  (i16)(now-due)>=0 test stays valid.
+- Regression: t01sched/t02* timing goldens byte-exact; sleep semantics
+  unchanged for all delays < $8000 ticks.
+
+## D119 — shell: wput appended to wbuf with no bounds check (2026-12-07)
+
+- Symptom: wput stored at wbuf[wlen] and bumped wlen unconditionally; a long
+  $var/$param expansion (>256 B) would write past the 256 B wbuf into
+  adjacent cells. All expansion paths (expand_line, expand_param, emit_var,
+  emit_param, wput_dec) funnel through wput; the only direct writers
+  (rw_ns, bf_sv) copy at most 62 B and are inherently bounded.
+- Fix: WBUF_MAX = 255 cap + wmax cell, same pattern as gput/gmax — wput
+  drops the byte when full instead of overflowing.
+- Regression: t02shell and all shell goldens byte-exact.
+
+## D120 — known limitation: ld816 relocs overwrite, no addend (2026-12-07)
+
+- apply_relocs writes mb_t+ar_sym ($82) / T+mb_d+ar_sym ($83) as a 16-bit
+  overwrite at outbuf+rbase+roff. This matches the asm816 convention: pass 2
+  emits the bare symbol's segment offset at the site and records the reloc,
+  so the linker's overwrite is idempotent (base+value). Limitation: a
+  `symbol+const` operand would lose the +const addend at link time; no
+  shipped source (cc816 emits only bare `sym & $ffff`, crt0 uses `jsr _main`)
+  uses addends. Standard o65 addend semantics intentionally not adopted.

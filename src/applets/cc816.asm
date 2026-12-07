@@ -593,31 +593,31 @@ pl_l:   lda cur_tok & $ffff
         bne pl_done
         jsr lexer_next_token
         jsr emit_new_label
-        sta lbl_end & $ffff
+        sta x_end & $ffff
         jsr emit_new_label
-        sta lbl_else & $ffff
+        sta x_else & $ffff
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_bne_id
         jsr parse_land
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_bne_id
         ldx #(as_lda0 & $ffff)
         ldy #as_lda0_len
         jsr write_out
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_jmp
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_label_here
         ldx #(as_lda1 & $ffff)
         ldy #as_lda1_len
         jsr write_out
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_label_here
         jmp pl_l
 pl_done:
@@ -630,31 +630,31 @@ pla_l:  lda cur_tok & $ffff
         bne pla_done
         jsr lexer_next_token
         jsr emit_new_label
-        sta lbl_end & $ffff
+        sta x_end & $ffff
         jsr emit_new_label
-        sta lbl_else & $ffff
+        sta x_else & $ffff
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_beq_id
         jsr parse_bitor
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_beq_id
         ldx #(as_lda1 & $ffff)
         ldy #as_lda1_len
         jsr write_out
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_jmp
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_label_here
         ldx #(as_lda0 & $ffff)
         ldy #as_lda0_len
         jsr write_out
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_label_here
         jmp pla_l
 pla_done:
@@ -1056,9 +1056,9 @@ emit_rel_op:
         ldy #as_sbc_mem_len
         jsr write_out
         jsr emit_new_label
-        sta lbl_end & $ffff
+        sta x_end & $ffff
         jsr emit_new_label
-        sta lbl_else & $ffff
+        sta x_else & $ffff
         pla
         cmp #TOK_EQ
         beq ero_eq
@@ -1071,44 +1071,44 @@ emit_rel_op:
         cmp #TOK_GT
         beq ero_gt
         ; GE: true unless rhs-lhs > 0 (N=0 and Z=0)
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_bpl_id
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_jmp
         jmp ero_tail
-ero_eq: lda lbl_else & $ffff
+ero_eq: lda x_else & $ffff
         jsr emit_beq_id
         jmp ero_tail
-ero_ne: lda lbl_else & $ffff
+ero_ne: lda x_else & $ffff
         jsr emit_bne_id
         jmp ero_tail
-ero_lt: lda lbl_end & $ffff
+ero_lt: lda x_end & $ffff
         jsr emit_beq_id
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_bmi_id
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_bpl_id
         jmp ero_tail
-ero_le: lda lbl_end & $ffff
+ero_le: lda x_end & $ffff
         jsr emit_bmi_id
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_bpl_id
         jmp ero_tail
-ero_gt: lda lbl_else & $ffff
+ero_gt: lda x_else & $ffff
         jsr emit_bmi_id
         jmp ero_tail
 ero_tail:
         ldx #(as_lda0 & $ffff)
         ldy #as_lda0_len
         jsr write_out
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_jmp
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_label_here
         ldx #(as_lda1 & $ffff)
         ldy #as_lda1_len
         jsr write_out
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_label_here
         rts
 
@@ -1986,25 +1986,25 @@ ecf_taken:
 
 emit_logical_not:               ; runtime A = x -> A = (x==0)
         jsr emit_new_label
-        sta lbl_end & $ffff
+        sta x_end & $ffff
         jsr emit_new_label
-        sta lbl_else & $ffff
+        sta x_else & $ffff
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_beq_id
         ldx #(as_lda0 & $ffff)
         ldy #as_lda0_len
         jsr write_out
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_jmp
-        lda lbl_else & $ffff
+        lda x_else & $ffff
         jsr emit_label_here
         ldx #(as_lda1 & $ffff)
         ldy #as_lda1_len
         jsr write_out
-        lda lbl_end & $ffff
+        lda x_end & $ffff
         jsr emit_label_here
         rts
 
@@ -2188,6 +2188,8 @@ lbl_else:     .word 0
 lbl_end:      .word 0
 lbl_top:      .word 0
 cond_lbl:     .word 0
+x_end:       .word 0
+x_else:      .word 0
 frame_bytes:  .word 0
 pb_valid:     .word 0
 pb_tok:       .word 0
