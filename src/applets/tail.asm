@@ -63,7 +63,7 @@ tl_stdin_dash_8:
         lda #1
         sta saw_file & $ffff
         stz fd & $ffff
-        bra tl_process_fd
+        brl tl_process_fd
 
 tl_opt_n_8:
         rep #$30
@@ -72,7 +72,7 @@ tl_opt_n_8:
         brl tl_usage_err
 tl_opt_ok:
         inc arg_idx & $ffff
-        bra tl_arg_loop
+        brl tl_arg_loop
 
 tl_file_arg_8:
         rep #$30
@@ -92,7 +92,7 @@ tl_file_arg:
         ldx #err_open_len
         jsr write_stderr
         inc arg_idx & $ffff
-        bra tl_arg_loop
+        brl tl_arg_loop
 
 tl_file_ok:
         sta fd & $ffff
@@ -111,10 +111,13 @@ tl_next_arg:
 
 tl_check_stdin:
         lda saw_file & $ffff
-        bne tl_finish
+        bne tl_finish_tramp
         stz fd & $ffff
         jsr process_stream
         bcs tl_stream_io_err
+
+tl_finish_tramp:
+        brl tl_finish
 
 tl_finish:
         jsr flush_outbuf
@@ -184,7 +187,7 @@ ps_byte_loop:
         lda ridx & $ffff
         cmp rlen & $ffff
         bcc ps_have_byte
-        bra ps_read_loop
+        brl ps_read_loop
 
 ps_have_byte:
         sep #$20
@@ -195,15 +198,16 @@ ps_have_byte:
 
         inc ridx & $ffff
         jsr append_ring_byte
-        
+
         sep #$20
         lda ch & $ffff
         cmp #LF_CHAR
         rep #$30
-        bne ps_byte_loop
+        bne ps_not_lf
 
         jsr finish_ring_line
-        bra ps_byte_loop
+ps_not_lf:
+        brl ps_byte_loop
 
 ps_eof:
         ; If stream ended without trailing LF, finalize partial line
@@ -260,7 +264,7 @@ append_ring_byte:
         rep #$30
 
         inc cur_len & $ffff
-        
+
         ; update line length stored in ring_lens array
         lda ring_head & $ffff
         asl a
@@ -290,7 +294,7 @@ frl_head_ok:
         inc ring_count & $ffff
 frl_count_max:
         stz cur_len & $ffff
-        
+
         ; reset new line length cell to 0
         lda ring_head & $ffff
         asl a
@@ -303,11 +307,11 @@ frl_count_max:
 ; -------------------------------------------------------------------
 emit_tail_lines:
         lda lines_want & $ffff
-        beq etl_done
+        beq etl_done_tramp
 
         ; num_emit = min(ring_count, lines_want)
         lda ring_count & $ffff
-        beq etl_done
+        beq etl_done_tramp
         cmp lines_want & $ffff
         bcc etl_use_rc
         lda lines_want & $ffff
@@ -320,7 +324,7 @@ etl_use_rc:
         adc #RING_CAP
         sec
         sbc emit_n & $ffff
-        
+
 etl_mod_loop:
         cmp #RING_CAP
         bcc etl_idx_ok
@@ -332,7 +336,7 @@ etl_idx_ok:
 
 etl_line_loop:
         lda emit_n & $ffff
-        beq etl_done
+        beq etl_done_tramp
 
         ; print line emit_idx
         lda emit_idx & $ffff
@@ -385,7 +389,10 @@ etl_inc_ok:
         sta emit_idx & $ffff
 
         dec emit_n & $ffff
-        bra etl_line_loop
+        brl etl_line_loop
+
+etl_done_tramp:
+        bra etl_done
 
 etl_done:
         clc
@@ -450,7 +457,7 @@ plo_dig_loop:
         lda #1
         sta has_dig & $ffff
         inc opt_p & $ffff
-        bra plo_dig_loop
+        brl plo_dig_loop
 
 plo_overflow_tramp:
         brl plo_err
