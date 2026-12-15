@@ -1,10 +1,10 @@
 ; ld816.asm — Phase 3 step 3: on-target o65 linker (single-bank 'simple' mode).
-; Links two .o65 object modules (our dialect, see tools/host/mkldobj.py) into
-; a .x65 executable (mode obj=0, simple, bsszero) written to fd 1.
+; Links one or more .o65 object modules (our dialect, see tools/host/mkldobj.py)
+; into a .x65 executable (mode obj=0, simple, bsszero) written to fd 1.
 ; Cross-module references resolve at link time to within-bank 16-bit offsets
 ; (the PROC_NEW loader re-bases the whole region, so the output has no relocs).
 ;
-; Usage: ld816 <mod1.o65> <mod2.o65>   (output on stdout; shell redirects)
+; Usage: ld816 <mod1.o65> [mod2.o65 ...]   (output on stdout; shell redirects)
 ; Entry ABI: DP+$10 = argc, DP+$12 = argv table offset ($E0), strings at DP $70.
 
         .setcpu "65816"
@@ -24,6 +24,7 @@ PATH_DP    = $14        ; (reserved) DP staging for kernel-facing paths
 
 OBJ_CAP    = 2048
 OUT_CAP    = 4096
+MAX_MOD    = 8
 MAX_SYM    = 16
 NAME_CAP   = 12
 
@@ -45,208 +46,237 @@ start:
         sta argv_dp
 
         lda argc_save
-        cmp #3
-        bcs have_args
+        cmp #2
+        bcs check_max_mods
         jmp fatal_usage
+check_max_mods:
+        sec
+        sbc #1                  ; num_mods = argc - 1
+        cmp #(MAX_MOD + 1)
+        bcc have_args
+        jmp fatal_fmt
 have_args:
+        sta mod_count
+        lda #0
+        sta T
+        sta D
+        sta total_sz
+        sta sym_count
         lda #1
         sta arg_idx
+        lda #0
+        sta mod_idx
+
+; ---- Pass 1: load each module, parse header, compute T and D ----
+pass1_loop:
+        lda mod_idx
+        cmp mod_count
+        bcc rng1_74
+        jmp pass1_done
+rng1_74:
+
         jsr get_arg_dp
-        sta path1
-        lda #2
-        sta arg_idx
-        jsr get_arg_dp
-        sta path2
-
-        lda path1
-        ldx #(obj1 & $ffff)
+        ldx #(objbuf & $ffff)
         jsr load_module
-        bcc ldb_064
+        bcc p1_loaded
         jmp fatal_open
-ldb_064:
-        sta flen1
-        lda path2
-        ldx #(obj2 & $ffff)
-        jsr load_module
-        bcc ldb_069
-        jmp fatal_open
-ldb_069:
-        sta flen2
-
-        ; parse both headers, remember section offsets
-        ldx #(obj1 & $ffff)
+p1_loaded:
+        ldx #(objbuf & $ffff)
         jsr parse_header
-        bcc ldb_075
+        bcc p1_parsed
         jmp fatal_fmt
-ldb_075:
-        sta m1_tlen
+p1_parsed:
+        ; store tlen, dlen, and section offsets for mod_idx
+        pha                     ; save ph_tlen
+        jsr idx_x2
+        tax
+        pla
+        sta m_tlen,x
         lda dlen_cur
-        sta m1_dlen
+        sta m_dlen,x
         lda p_undef
-        sta m1_undef
+        sta m_undef,x
         lda p_trel
-        sta m1_trel
+        sta m_trel,x
         lda p_drel
-        sta m1_drel
+        sta m_drel,x
         lda p_exp
-        sta m1_exp
+        sta m_exp,x
 
-        ldx #(obj2 & $ffff)
-        jsr parse_header
-        bcc ldb_090
-        jmp fatal_fmt
-ldb_090:
-        sta m2_tlen
-        lda dlen_cur
-        sta m2_dlen
-        lda p_undef
-        sta m2_undef
-        lda p_trel
-        sta m2_trel
-        lda p_drel
-        sta m2_drel
-        lda p_exp
-        sta m2_exp
+        ; record running text/data bases for this module
+        lda T
+        sta m_tbase,x
+        lda D
+        sta m_dbase,x
 
-        lda m1_tlen
+        ; accumulate T (total text size) and D (total data size)
+        lda T
         clc
-        adc m2_tlen
-        sta T                   ; data segment base (within-bank)
-        lda m1_dlen
+        adc m_tlen,x
+        bcs p1_ovf
+        sta T
+
+        lda D
         clc
-        adc m2_dlen
+        adc m_dlen,x
+        bcs p1_ovf
         sta D
 
-        ; register exports (mod1 base 0/0, mod2 base tlen1/0-in-data)
+        lda T
+        clc
+        adc D
+        bcs p1_ovf
+        sta total_sz
+        cmp #(OUT_CAP + 1)
+        bcc p1_next
+p1_ovf:
+        jmp fatal_fmt
+
+p1_next:
+        inc arg_idx
+        inc mod_idx
+        jmp pass1_loop
+
+pass1_done:
+; ---- Pass 2: register exports across all modules ----
         lda #0
-        sta sym_count
-        lda #0
+        sta mod_idx
+        lda #1
+        sta arg_idx
+pass2_exp_loop:
+        lda mod_idx
+        cmp mod_count
+        bcs pass2_copy_init
+
+        jsr reload_cur_mod
+        bcc p2_exp_loaded
+        jmp fatal_open
+p2_exp_loaded:
+        jsr idx_x2
+        tax
+        lda m_tbase,x
         sta mb_t
+        lda m_dbase,x
         sta mb_d
-        lda #(obj1 & $ffff)
-        sta srcbuf
-        lda m1_exp
+        lda m_exp,x
         sta cur
+        lda #(objbuf & $ffff)
+        sta srcbuf
         jsr reg_exports
-        bcc ldb_123
+        bcc p2_exp_ok
         jmp fatal_dup
-ldb_123:
-        lda m1_tlen
+p2_exp_ok:
+        inc arg_idx
+        inc mod_idx
+        jmp pass2_exp_loop
+
+; ---- Pass 2b: copy text and data segments into outbuf ----
+pass2_copy_init:
+        lda #0
+        sta mod_idx
+        lda #1
+        sta arg_idx
+pass2_copy_loop:
+        lda mod_idx
+        cmp mod_count
+        bcs pass3_init
+
+        jsr reload_cur_mod
+        bcc p2_cpy_loaded
+        jmp fatal_open
+p2_cpy_loaded:
+        lda #(objbuf & $ffff)
+        sta srcbuf
+        jsr idx_x2
+        tax
+
+        ; copy text segment: src=27, dst=m_tbase[i], len=m_tlen[i]
+        lda #27
+        sta cur
+        lda m_tbase,x
+        sta dst
+        lda m_tlen,x
+        sta len
+        jsr copy_seg
+
+        ; copy data segment: src=27+m_tlen[i], dst=T+m_dbase[i], len=m_dlen[i]
+        ; (X was clobbered by copy_seg -> re-derive index)
+        jsr idx_x2
+        tax
+        lda #27
+        clc
+        adc m_tlen,x
+        sta cur
+        lda T
+        clc
+        adc m_dbase,x
+        sta dst
+        lda m_dlen,x
+        sta len
+        jsr copy_seg
+
+        inc arg_idx
+        inc mod_idx
+        jmp pass2_copy_loop
+
+; ---- Pass 3: apply text and data relocations per module ----
+pass3_init:
+        lda #0
+        sta mod_idx
+        lda #1
+        sta arg_idx
+pass3_loop:
+        lda mod_idx
+        cmp mod_count
+        bcs emit_ready
+
+        jsr reload_cur_mod
+        bcc p3_loaded
+        jmp fatal_open
+p3_loaded:
+        lda #(objbuf & $ffff)
+        sta srcbuf
+        jsr idx_x2
+        tax
+
+        lda m_tbase,x
         sta mb_t
-        lda m1_dlen
+        lda m_dbase,x
         sta mb_d
-        lda #(obj2 & $ffff)
-        sta srcbuf
-        lda m2_exp
-        sta cur
-        jsr reg_exports
-        bcc ldb_133
-        jmp fatal_dup
-ldb_133:
-
-        ; copy segments into outbuf
-        lda #(obj1 & $ffff)
-        sta srcbuf
-        lda #27
-        sta cur
-        lda #0
-        sta dst
-        lda m1_tlen
-        sta len
-        jsr copy_seg
-        lda #27
-        clc
-        adc m1_tlen
-        sta cur
-        lda T
-        sta dst
-        lda m1_dlen
-        sta len
-        jsr copy_seg
-        lda #(obj2 & $ffff)
-        sta srcbuf
-        lda #27
-        sta cur
-        lda m1_tlen
-        sta dst
-        lda m2_tlen
-        sta len
-        jsr copy_seg
-        lda #27
-        clc
-        adc m2_tlen
-        sta cur
-        lda T
-        clc
-        adc m1_dlen
-        sta dst
-        lda m2_dlen
-        sta len
-        jsr copy_seg
-
-        ; apply relocations (text then data, per module)
-        lda #(obj1 & $ffff)
-        sta srcbuf
-        lda #0
-        sta mb_t
-        sta mb_d
+        lda m_undef,x
         sta m_undef_cur
-        lda m1_undef
-        sta m_undef_cur
-        lda m1_trel
-        sta cur
-        lda #0
-        sta rbase
-        lda #0
-        sta roff
-        jsr apply_relocs
-        bcc ldb_191
-        jmp fatal_undef
-ldb_191:
-        lda m1_drel
-        sta cur
-        lda T
-        sta rbase
-        lda #0
-        sta roff
-        jsr apply_relocs
-        bcc ldb_199
-        jmp fatal_undef
-ldb_199:
 
-        lda #(obj2 & $ffff)
-        sta srcbuf
-        lda m1_tlen
-        sta mb_t
-        lda #0
-        sta mb_d
-        lda m2_undef
-        sta m_undef_cur
-        lda m2_trel
+        ; text relocs
+        lda m_trel,x
         sta cur
-        lda m1_tlen
+        lda m_tbase,x
         sta rbase
         lda #0
         sta roff
         jsr apply_relocs
-        bcc ldb_216
+        bcc p3_trel_ok
         jmp fatal_undef
-ldb_216:
-        lda m2_drel
+p3_trel_ok:
+        ; data relocs (X was clobbered by apply_relocs -> re-derive index)
+        jsr idx_x2
+        tax
+        lda m_drel,x
         sta cur
         lda T
         clc
-        adc m1_dlen
+        adc m_dbase,x
         sta rbase
-        lda m1_dlen
-        sta mb_d
         lda #0
         sta roff
         jsr apply_relocs
-        bcc ldb_228
+        bcc p3_drel_ok
         jmp fatal_undef
-ldb_228:
+p3_drel_ok:
+        inc arg_idx
+        inc mod_idx
+        jmp pass3_loop
 
+emit_ready:
         jsr emit_x65
         bcc ldb_231
         jmp fatal_io
@@ -254,7 +284,18 @@ ldb_231:
         lda #0
         cop #PROC_EXIT
 
-; ---- args / io ----------------------------------------------------
+; ---- helpers -------------------------------------------------------
+idx_x2:                         ; A = mod_idx -> A = mod_idx * 2
+        lda mod_idx
+        asl a
+        rts
+
+reload_cur_mod:                 ; loads argv[arg_idx] into objbuf; C=1 on error
+        jsr get_arg_dp
+        ldx #(objbuf & $ffff)
+        jsr load_module
+        rts
+
 get_arg_dp:                     ; A = argv[arg_idx] as DP offset
         lda arg_idx
         asl a
@@ -280,17 +321,17 @@ load_module:                    ; A = path DP off, X = dest buf; -> A = len, C=1
         sta lm_fd
         lda #0
         sta lm_len
-lm_l:   lda lm_fd
-        pha
-        lda #OBJ_CAP
+lm_l:   lda #OBJ_CAP
         sec
         sbc lm_len
+        beq lm_close_err        ; object exceeds OBJ_CAP
+        bcc lm_close_err        ; lm_len > OBJ_CAP (borrow): would write past objbuf
         tay
         lda lm_buf
         clc
         adc lm_len
         tax
-        pla
+        lda lm_fd
         cop #IO_READ
         bcs lm_close_err
         cmp #0
@@ -382,8 +423,10 @@ ldb_324:
         lda #27
         clc
         adc ph_tlen
+        bcs ph_bad
         clc
         adc dlen_cur
+        bcs ph_bad
         sta cur
         ; undefs: count u16, then per name: len + chars
         lda cur
@@ -456,7 +499,7 @@ rd16:   jsr rd8
         rts
 
 ; reg_exports: srcbuf = module, cur = p_exp, mb_t/mb_d = module bases.
-; appends each export to symtab with global value.
+; appends each export to symtab with global value (rejects duplicates).
 reg_exports:
         jsr rd16
         sta re_n
@@ -480,6 +523,19 @@ re_cd:  jsr rd8               ; segid
         sta re_seg
         jsr rd16
         sta re_off
+        ; reject duplicate symbol definitions
+        lda re_len
+        cmp #NAME_CAP
+        bcc re_len_ok
+        lda #NAME_CAP
+re_len_ok:
+        sta re_len
+        sta symname_len
+        jsr find_sym
+        bcs re_unique
+        sec
+        rts
+re_unique:
         ; value = (seg==TXT ? mb_t : T + mb_d) + off
         lda re_seg
         cmp #SEG_TXT
@@ -599,7 +655,20 @@ ar_e:   sta ar_delta
         lda roff
         clc
         adc ar_delta
+        bcs ar_bad_off
         sta roff
+        ; ensure 16-bit write at rbase + roff fits within linked image
+        clc
+        adc rbase
+        bcs ar_bad_off
+        inc a
+        beq ar_bad_off
+        cmp total_sz
+        bcc ar_off_ok
+        beq ar_off_ok
+ar_bad_off:
+        jmp fatal_fmt
+ar_off_ok:
         ; resolve value
         lda ar_type
         cmp #RT_WORD_TXT
@@ -644,6 +713,8 @@ un_g:   jsr rd8
         sta symname_len
         ldy #0
 un_cp:  cpy symname_len
+        bcs un_cd
+        cpy #NAME_CAP           ; symname is NAME_CAP bytes
         bcs un_cd
         jsr rd8
         sta symname,y
@@ -810,7 +881,7 @@ write_err:
         pha
         ldy t1
         plx
-        lda #1
+        lda #2                  ; stderr
         cop #IO_WRITE
         rts
 
@@ -819,24 +890,19 @@ dpbase:      .res 2
 argc_save:   .res 2
 argv_dp:     .res 2
 arg_idx:     .res 2
-path1:       .res 2
-path2:       .res 2
-flen1:       .res 2
-flen2:       .res 2
-m1_tlen:     .res 2
-m1_dlen:     .res 2
-m1_undef:    .res 2
-m1_trel:     .res 2
-m1_drel:     .res 2
-m1_exp:      .res 2
-m2_tlen:     .res 2
-m2_dlen:     .res 2
-m2_undef:    .res 2
-m2_trel:     .res 2
-m2_drel:     .res 2
-m2_exp:      .res 2
+mod_count:   .res 2
+mod_idx:     .res 2
+m_tlen:      .res MAX_MOD * 2
+m_dlen:      .res MAX_MOD * 2
+m_tbase:     .res MAX_MOD * 2
+m_dbase:     .res MAX_MOD * 2
+m_undef:     .res MAX_MOD * 2
+m_trel:      .res MAX_MOD * 2
+m_drel:      .res MAX_MOD * 2
+m_exp:       .res MAX_MOD * 2
 T:           .res 2
 D:           .res 2
+total_sz:    .res 2
 cur:         .res 2
 dst:         .res 2
 len:         .res 2
@@ -878,20 +944,19 @@ sym_count:   .res 2
 symname_len: .res 2
 t1:          .res 2
 symname:     .res NAME_CAP
-obj1:        .res OBJ_CAP
-obj2:        .res OBJ_CAP
+objbuf:      .res OBJ_CAP
 outbuf:      .res OUT_CAP
 symtab:      .res 16*16
 o65_hdr:     .res 32
 o65_tlv:     .res 8
 
-msg_usage:  .byte "ld816: usage: ld816 <mod1.o65> <mod2.o65>",13,10
+msg_usage:  .byte "ld816: usage: ld816 <mod1.o65> [mod2.o65 ...]",13,10
 msg_usage_len = *-msg_usage
 msg_open:   .byte "ld816: cannot open module",13,10
 msg_open_len = *-msg_open
 msg_fmt:    .byte "ld816: bad object format",13,10
 msg_fmt_len = *-msg_fmt
-msg_dup:    .byte "ld816: symbol table full",13,10
+msg_dup:    .byte "ld816: duplicate symbol or table full",13,10
 msg_dup_len = *-msg_dup
 msg_undef:  .byte "ld816: undefined symbol",13,10
 msg_undef_len = *-msg_undef

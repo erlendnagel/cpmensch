@@ -8,8 +8,10 @@
  *   asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
  *   ld816 /tmp/crt0.o65 /tmp/t.o65 > /o (link with crt0)
  *   cp /o /bin/t.x65 ; t ; echo $?      (run: crt0 -> _main -> PROC_EXIT)
+ * and the same for t05cb/t05cd/t05ce (step 6b-6d samples: 42, 42, 29).
  *   echo DONE
- * The sample computes 6*9 - 8/4 - (2+2) = 48, so $? must print 48.
+ * The first sample computes 6*9 - 8/4 - (2+2) = 48, so $? must print 48;
+ * t05ce exercises globals/arrays/strings/break/continue and must print 29.
  * Console transcript verified byte-exact against tests/golden/t05cc.console.txt.
  * Run directly (node tests/t05cc.js) or via rebuild.sh.
  */
@@ -23,7 +25,7 @@ const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.jo
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.uart.inject(fs.readFileSync(path.join(__dirname, "input", "t05cc.txt")));
 m.reset();
-const steps = m.run(120000000, 120000000);
+const steps = m.run(200000000, 200000000);
 
 const got = Buffer.from(m.uart.console);
 const want = fs.readFileSync(path.join(__dirname, "golden", "t05cc.console.txt"));

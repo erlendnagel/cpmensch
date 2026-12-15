@@ -2247,3 +2247,40 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   room for the NUL, linebuf/wbuf/histbuf entries at 255) and forces a NUL
   terminator when the cap hits.
 - Regression: full rebuild.sh green, all 25 tests byte-exact.
+
+## D132 — ld816 multi-file: X clobbered by copy_seg/apply_relocs across uses (2026-12-15)
+
+- Symptom: multi-module `ld816 a.o65 b.o65` died in pass 3 (fatal "undefined
+  symbol"/"bad format"); single-module was fine. Output of a 2-module link
+  also had module 2's DATA segment zeroed.
+- Root cause: pass3_loop and pass2_copy_loop derived X = mod_idx*2 once, then
+  called apply_relocs/copy_seg (which clobber X via rd8/tax) and reused X
+  afterwards (`lda m_drel,x`, `adc m_tlen,x`, ...) reading wrong cells.
+  The old 2-module ld816 used dedicated m1_*/m2_* cells, so it never hit this.
+- Fix: re-derive X (`jsr idx_x2 / tax`) after each clobbering call in both
+  loops. Multi-module output is now byte-identical to the old linker on the
+  t05ld pair (crc32 DC1C26F6); t05ld/t05ar/t05cc stay green.
+
+## D133 — cc816: array element address lost the base (2026-12-15)
+
+- Symptom: t05ce's `nums[i] = i*i` wrote to bank offset 4*i instead of
+  _nums+2*i, corrupting the first bytes of the program (crash at $110001);
+  array reads had the same wrong address.
+- Root cause: emit_sub_addr emitted `plx` (X = base) then `adc _tmp_rhs` with
+  A still holding the scaled index, computing 2*i + 2*i = 4*i instead of
+  base + 2*i. The comment said "A = base" but plx does not load A.
+- Fix: emit `txa` after `plx` so A = base before the add.
+- Regression: `s += nums[i]` over [0,1,4,9,16] skipping i==2 returns 26.
+
+## D134 — cc816: `char *p` stored as TY_PINT — tmp_a clobbered by lexer (2026-12-15)
+
+- Symptom: `char *p; p = "Hi!"; while (*p) ...` counted 1 char instead of 3,
+  and `*p` used a 16-bit deref (`lda $0000,x` word) instead of a byte load.
+- Root cause: parse_decl/parse_global_decl carried the base type in tmp_a
+  across `jsr lexer_next_token`, but the lexer itself uses tmp_a (kw table
+  compare), so `char *p` compared garbage != TY_CHAR and fell through to
+  TY_PINT.
+- Fix: new dedicated DATA cell decl_ty carries the base type in both decl
+  parsers; tmp_a no longer crosses lexer calls there.
+- Regression: `*p == 65` on "AB" now true; full t05ce sample exits 29
+  (26 + strlen("Hi!")); t05cc golden extended with tc4 (48/42/42/29).

@@ -330,19 +330,19 @@ parse_global_decl:
         lda #TY_CHAR
         bra pg_ty0
 pg_int: lda #TY_INT
-pg_ty0: sta tmp_a & $ffff            ; base type
+pg_ty0: sta decl_ty & $ffff            ; base type
         jsr lexer_next_token          ; past type keyword
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne pg_l
         jsr lexer_next_token          ; past prefix '*'
-        lda tmp_a & $ffff
+        lda decl_ty & $ffff
         cmp #TY_CHAR
         bne pg_si
         lda #TY_PCHAR
         bra pg_st
 pg_si:  lda #TY_PINT
-pg_st:  sta tmp_a & $ffff            ; pointer type becomes the base type
+pg_st:  sta decl_ty & $ffff            ; pointer type becomes the base type
         jmp pg_l
 pg_l:   lda cur_tok & $ffff
         cmp #TOK_IDENT
@@ -356,7 +356,7 @@ pg_1x:  lda #1
         cmp #TOK_STAR
         bne pg_ns
         jsr lexer_next_token
-        lda tmp_a & $ffff
+        lda decl_ty & $ffff
         cmp #TY_CHAR
         bne pg_pi
         lda #TY_PCHAR
@@ -388,7 +388,7 @@ pg_ok2: lda num_val & $ffff
         cmp #TOK_RBRACKET
         bne pg_err
         jsr lexer_next_token
-        lda tmp_a & $ffff
+        lda decl_ty & $ffff
         cmp #TY_CHAR
         bne pg_ai
         lda #TY_ACHAR
@@ -401,7 +401,7 @@ pg_arrsz:
         and #$FFFE
         sta tmp_r & $ffff
         sta var_aux_in & $ffff       ; store byte count in aux
-        lda tmp_a & $ffff
+        lda decl_ty & $ffff
         cmp #TY_CHAR
         bne pg_ai2
         lda #TY_ACHAR
@@ -415,7 +415,7 @@ pg_ty2: sta var_ty_in & $ffff
         sta cur_slot & $ffff
         jsr emit_gvar_array
         bra pg_nx
-pg_sc:  lda tmp_a & $ffff
+pg_sc:  lda decl_ty & $ffff
         sta var_ty_in & $ffff
         stz var_aux_in & $ffff
         jsr add_var
@@ -674,20 +674,20 @@ parse_decl:
         lda #TY_CHAR
         bra pd_ty0
 pd_int: lda #TY_INT
-pd_ty0: sta tmp_a & $ffff            ; base type
+pd_ty0: sta decl_ty & $ffff            ; base type
         stz var_glob_in & $ffff       ; local
         jsr lexer_next_token          ; past type keyword
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne pd_l
         jsr lexer_next_token          ; past prefix '*'
-        lda tmp_a & $ffff
+        lda decl_ty & $ffff
         cmp #TY_CHAR
         bne pd_si
         lda #TY_PCHAR
         bra pd_st
 pd_si:  lda #TY_PINT
-pd_st:  sta tmp_a & $ffff            ; pointer type becomes the base type
+pd_st:  sta decl_ty & $ffff            ; pointer type becomes the base type
         jmp pd_l
 pd_l:   lda cur_tok & $ffff
         cmp #TOK_IDENT
@@ -699,7 +699,7 @@ pd_1:   jsr lexer_next_token          ; past IDENT
         cmp #TOK_STAR
         bne pd_ns
         jsr lexer_next_token
-        lda tmp_a & $ffff
+        lda decl_ty & $ffff
         cmp #TY_CHAR
         bne pd_pi
         lda #TY_PCHAR
@@ -728,7 +728,7 @@ rng0_681:
         jmp pd_err
 rng0_687:
         jsr lexer_next_token
-        lda tmp_a & $ffff
+        lda decl_ty & $ffff
         cmp #TY_CHAR
         bne pd_ai
         lda #TY_ACHAR
@@ -744,7 +744,7 @@ pd_arrsz:
         sta tmp_r & $ffff
         sta var_aux_in & $ffff
         bra pd_reg
-pd_sc:  lda tmp_a & $ffff
+pd_sc:  lda decl_ty & $ffff
         sta var_ty_in & $ffff
         stz var_aux_in & $ffff
         lda #2
@@ -2391,7 +2391,10 @@ emit_sub_addr:
         cmp #TY_ACHAR
         beq esa_tyok
         cmp #TY_AINT
-        bne esa_err
+        bne rng0_2394
+        bra esa_tyok
+rng0_2394:
+        jmp esa_err
 esa_tyok:
         lda cur_slot & $ffff
         jsr get_var_glob
@@ -2418,7 +2421,10 @@ esa_b:  ldx #(as_pha & $ffff)     ; push base addr
 esa_s1: ldx #(as_sta_rhs & $ffff) ; tmp_rhs = scaled index
         ldy #as_sta_rhs_len
         jsr write_out
-        jsr emit_plx              ; A = base
+        jsr emit_plx              ; X = base
+        ldx #(as_txa & $ffff)     ; A = base (plx alone leaves A = scaled index)
+        ldy #as_txa_len
+        jsr write_out
         ldx #(as_clc & $ffff)
         ldy #as_clc_len
         jsr write_out
@@ -3928,6 +3934,7 @@ var_glob:     .res MAX_VARS
 var_ty_in:    .word 0
 var_aux_in:   .word 0
 var_glob_in:  .word 0
+decl_ty:      .word 0               ; base type across lexer calls (tmp_a is clobbered)
 loop_depth:   .word 0
 loop_cont:    .res 16
 loop_brk:     .res 16
