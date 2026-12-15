@@ -2158,3 +2158,76 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   caller cleans (tax/tsc/adc/tcs/txa).
 - Regression: t05cc golden extended with t05cd.c (square/add/main -> 42);
   full tcc.cmd prints 48, 42, 42 byte-exact in 120M steps.
+
+## D125 — cc816: misplaced `*_len` defs corrupted emitted code (2026-12-15)
+
+- Symptom: full tcc.cmd pipeline failed after `crc32 /tmp/t.s` with
+  "sh: not found"; direct asm816 run reported "syntax or table error line 001F"
+  on a line containing a NUL byte.
+- Root cause: `as_inc_len = *-as_inc` and `as_lda_rem_len = *-as_lda_rem` were
+  defined AFTER later DATA strings (str_prefix, as_asl, ...), so every MINUS
+  emitted `inc a / asl a / _str\0` (21 bytes instead of 11) and every MOD
+  emitted a similar garbage run — the NUL broke asm816's tokenizer.
+- Fix: each `X_len = *-X` now directly follows its `X:` definition (script-checked
+  all 81 len defs). Regression: tcc.cmd prints 3807F416/48, F17BE5D5/42,
+  B3864608/42 again.
+
+## D126 — cc816: Y-clobbering loops in emit_name_slot / emit_strlit (2026-12-15)
+
+- Symptom: any global declaration (`int total; ...`) hung cc816 forever.
+- Root cause: ens_l (emit_name_slot) and esl_l (emit_strlit) kept the string
+  index in Y, but the inner write_out/emit_dec16 path does `ldy #1`, clobbering
+  Y — ens_l re-emitted the same byte forever (spin in write_out).
+- Fix: phy/ply around write_out/emit_dec16 inside both loops.
+- Regression: `int total; int main(void){ return 1; }` compiles (C1 0).
+
+## D127 — cc816: break/continue inverted carry; globals wiped at fn entry (2026-12-15)
+
+- Symptom: `break;`/`continue;` inside a loop failed with syntax error;
+  `int total; ... return total;` failed.
+- Root cause: (a) ps_break/ps_cont did `bcc err` on loop_jmp_brk/cont, but
+  those return C=0 on success (via emit_jmp/write_out) — inverted. (b)
+  ppf_cpd did `stz var_cnt` at each function start, discarding all global
+  symbols; param slots assumed base 0.
+- Fix: (a) `bcs err`. (b) ppf_cpd saves fn_var_base = var_cnt; parse_params
+  places param k at slot fn_var_base+k (set_var_off now takes the slot in
+  tmp_r). Regression: break/continue and global scalar load/store compile.
+
+## D128 — cc816: array rvalue subscript + prefix `*` decls (2026-12-15)
+
+- Symptom: `return a[1];` / `nums[i]=...` failed; `char *p;` failed.
+- Root cause: (a) pa_arr (array-element assign) hard-failed when `]` was not
+  followed by `=`, instead of falling back to the rvalue path; also pp_sub
+  called emit_sub_addr with A=cur_tok instead of cur_slot. (b) the decl
+  parsers only accepted postfix `*` (`int x*`), not C's prefix `char *p`.
+- Fix: pa_arr first does a non-emitting bracket-depth lookahead (paa_l, depth
+  in new cell paa_depth — NOT tmp_a, the lexer clobbers it) and either
+  re-parses as assign (pa_arr_as) or restores to the IDENT and goes rvalue;
+  pp_sub reloads cur_slot into A. Prefix `*` accepted in parse_decl,
+  parse_global_decl and skip_decl by folding the pointer type into tmp_a.
+- Regression: local/global arrays, `char *p`, break/continue all compile.
+
+## D129 — cc816: string literals stored index not char; stack width bug (2026-12-15)
+
+- Symptom: `p="Hi!"` emitted `.byte 0,1,2,0` and the compiler then produced a
+  truncated/corrupt output (unbalanced stack re-entered parse_program).
+- Root cause: lnt_strput did `lda cur_tok_len; tax; sta cur_tok_str,x`,
+  storing the length instead of the char in A; my first fix then did
+  `pha` (16-bit) / `pla` in 8-bit mode, unbalancing the stack by one byte.
+- Fix: pha/pla both in 16-bit mode around the length computation; str_prefix
+  is now "str" (labels `_str<N>`, was `__str<N>`).
+- Regression: `.byte 72,105,33,0` emitted for "Hi!".
+
+## D130 — asm816: `d:` DBR-relative prefix; relocs for immediate operands (2026-12-15)
+
+- Symptom: `*p` on a string read the wrong bank (DP,X instead of DBR,X);
+  `lda #(_str0 & $ffff)` got no reloc, so the address was module-local.
+- Root cause: (a) asm816 emitted `$0000,x` as direct-page,X (bank 0) — locals
+  need bank 0 (`a:` long prefix), but pointer derefs need DBR-relative abs,X.
+  (b) the immediate (`#`) operand path never called record_rel, so symbol
+  immediates were emitted as unrelocated absolute values.
+- Fix: (a) new `d:`/`D:` prefix in emx_addr forces absolute (never dp);
+  cc816's as_lda_dbrx/as_sta_dbrx now emit `lda/sta d:$0000,x`.
+  (b) emit_m_or_x_arg's immediate path calls record_rel after the opcode byte.
+- Regression: `char g[4]; g[1]=66; return g[1]` still exits 66; tcc.cmd golden
+  unchanged (48/42/42).

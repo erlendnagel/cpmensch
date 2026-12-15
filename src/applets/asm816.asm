@@ -1203,6 +1203,10 @@ LBR701:
         bcc LBR702
         jmp emx_err
 LBR702:
+        jsr record_rel          ; reloc site = operand start (after opcode)
+        bcc LBR702b
+        jmp emx_err
+LBR702b:
         lda op_val & $ffff
         jsr emit_byte_val
         bcc LBR703
@@ -1422,8 +1426,10 @@ emx_lbdy3:
         jmp emit_byte_val
 
 emx_addr:
-        ; optional long prefix 'a:' / 'A:' -> 24-bit operand (bank-forced)
+        ; optional prefixes: 'a:'/'A:' -> 24-bit long operand (bank-forced),
+        ; 'd:'/'D:' -> force absolute (DBR-relative), never direct page
         stz long_mode & $ffff
+        stz dbr_mode & $ffff
         jsr skip_ws_inline
         sep #$20
         ldx src_pos & $ffff
@@ -1433,7 +1439,15 @@ emx_addr:
         cmp #$0061              ; 'a'
         beq emx_lp
         cmp #$0041              ; 'A'
+        beq emx_lp
+        cmp #$0064              ; 'd'
+        beq emx_lpd
+        cmp #$0044              ; 'D'
         bne emx_nolp
+emx_lpd:
+        lda #1
+        sta dbr_mode & $ffff
+        bra emx_lp
 emx_lp: inx
         sep #$20
         lda src_buf & $ffff,x
@@ -1442,8 +1456,11 @@ emx_lp: inx
         cmp #$003A              ; ':'
         bne emx_nolp
         rep #$30
+        lda dbr_mode & $ffff
+        bne emx_lpd2
         lda #1
         sta long_mode & $ffff
+emx_lpd2:
         lda src_pos & $ffff
         clc
         adc #2
@@ -1507,6 +1524,8 @@ emx_mode:
         stz use_dp & $ffff
         lda long_mode & $ffff
         bne emx_calc            ; long mode never uses dp
+        lda dbr_mode & $ffff
+        bne emx_calc            ; d: prefix forces absolute (DBR-relative)
         lda plain_num & $ffff
         bne LBR907
         jmp emx_calc
@@ -3963,6 +3982,7 @@ op_grp:      .word 0
 mode_idx:    .word 0
 use_dp:      .word 0
 long_mode:   .word 0
+dbr_mode:    .word 0
 sr_op:       .word 0
 tab_ix:      .word 0
 blk_op:     .word 0
