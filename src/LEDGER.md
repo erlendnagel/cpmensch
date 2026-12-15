@@ -2413,3 +2413,38 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   memory read-modify-write). BRK (0x00) already vectored via VEC_BRK.
 - Regression: host-assembled unit test (txs/phk/tsb/trb/brk) passes;
   full rebuild.sh green.
+
+## D143 — cc816: nested loop back-edge used the clobbered w_top cell (2026-12-15)
+
+- Symptom: a `while (1) { ... for (...) {...} ... }` loop jumped its back-edge
+  to the inner for's condition label instead of the while top, so the loop
+  body re-ran without re-executing the loop head (infinite re-print in the
+  on-target C `ls` demo: readdir was called once, then _swrite looped forever).
+- Root cause: ps_while/ps_for saved the loop-top label in the single shared
+  w_top cell (D142), which a nested loop overwrites before the outer back-edge
+  is emitted.
+- Fix: loop_push now also stores w_top into a per-frame w_stack[8]; new
+  loop_peek_top reads it; ps_while and ps_for back-edges use loop_peek_top.
+- Regression: new golden test t06lsc (tests/t06lsc.js) compiles and runs a C
+  `ls` end-to-end on-target (cc816 -> asm816 -> ld816 -> run), printing the cwd
+  listing and exiting 0; full rebuild.sh green.
+
+## D144 — asm816 known limitation: `#symbol` immediate degrades to an external reloc when a .global is present (2026-12-15)
+
+- Symptom: in a module containing any `.global` directive, `lda #CONST`
+  (where CONST is a `=` equate) assembled to immediate $0000 plus a text
+  reloc referencing an undef symref, instead of the constant's value. `cop
+  #SYM` (8-bit operand) was unaffected. Workaround used in
+  tests/input/sys816.asm: numeric literals at the affected sites.
+- Root cause: not fully isolated (lookup of the equate fails in pass 2 once a
+  DECL-flagged symbol exists); recorded as a known limitation.
+- Regression: none (workaround only); t06lsc + full rebuild.sh green.
+
+## D145 — cpp known limitation: input past the first ~1 KB buffer is mishandled (2026-12-15)
+
+- Symptom: `cpp -x asm` expands `%define` macros only while they sit in the
+  first input buffer chunk; directives beyond ~256-320 bytes of preceding text
+  are passed through literally, and past ~1 KB the output is truncated.
+  Small files (<~250 B) preprocess correctly, so cpp is usable for tiny
+  include/define files but not for whole applet-sized sources yet.
+- Regression: none; full rebuild.sh green.

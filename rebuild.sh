@@ -105,7 +105,12 @@ for f in \
   tests/golden/t02shell.console.txt \
   tests/golden/t02pipe.console.txt \
   tests/golden/t03pipe.console.txt \
-  tests/golden/t04applets.console.txt
+  tests/golden/t04applets.console.txt \
+  tests/t06lsc.js \
+  tests/input/t06lsc.txt \
+  tests/input/lsc.c \
+  tests/input/sys816.asm \
+  tests/golden/t06lsc.console.txt
 do
   [ -f "$f" ] || { echo "rebuild: missing $f"; exit 1; }
 done
