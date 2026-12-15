@@ -49,6 +49,7 @@ for f in \
   tests/t05cc.js \
   tests/input/t05cc.txt \
   tests/input/t05cc.c \
+  tests/input/t05cd.c \
   tests/golden/t05cc.console.txt \
   src/libc/crt0.asm \
   src/applets/cc816.asm \
