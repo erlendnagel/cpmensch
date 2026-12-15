@@ -3465,18 +3465,19 @@ eoo_exsg:
         lda eoo_i & $ffff
         asl a
         tax
-        lda sym_vals & $ffff,x
+        lda sym_vals & $ffff,x    ; sym_vals is a word array: index i*2
+        pha
         lda eoo_i & $ffff
         tax
         sep #$20
-        lda sym_seg & $ffff,x
+        lda sym_seg & $ffff,x     ; sym_seg is a packed byte array: index i
         rep #$30
         and #$00FF
         bne eoo_exod
-        lda sym_vals & $ffff,x
+        pla
         bra eoo_exov
 eoo_exod:
-        lda sym_vals & $ffff,x
+        pla
         sec
         sbc code_base & $ffff
 eoo_exov:

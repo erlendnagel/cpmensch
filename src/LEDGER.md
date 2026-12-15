@@ -2137,3 +2137,24 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Fix: new sym_off helper (A = symbol index -> X = A*SYM_LEN); all four
   sites now do `jsr sym_off` + `stx <cell>`.
 - Regression: t05cb pipeline crc unchanged (E8CE7F29), tc2 still exits 42.
+
+## D124 — cc816 stage 1c: functions/params/calls; asm816 multi-export fix (2026-12-15)
+
+- Symptom: goal was multi-function C (brief 4/5 ABI). Two bugs surfaced:
+  (a) `r = f(x)` mis-stored: parse_primary's new call lookahead used
+  lexer_save, clobbering pb_str that emit_store_var_pb reads -> assignment
+  stored to the rhs variable (or failed with syntax error on calls).
+  (b) asm816 wrote wrong export values for any module with >1 export:
+  eoo_exw2 re-read sym_vals with X=eoo_i (byte stride) instead of eoo_i*2
+  after the sym_seg probe, so export k>0 got a byte-shifted value; crt0's
+  `jsr _main` linked to the wrong function. Latent until now (all shipped
+  modules had exactly one export).
+- Fix: (a) parse_assign saves the LHS name into var_name_sv, pushed on the
+  stack across the rhs parse; emit_store_var_pb reads var_name_sv; pp_var
+  likewise uses var_name_sv (not the pushback) and call names are saved per
+  depth in call_names[]. (b) eoo_exw2 now keeps the word-stride value across
+  the seg probe (pha/pla). Params addressed at fp + 5 + 2*(n-1-k) matching the
+  emulator's push16 layout (word at S_new+1); args pushed left-to-right,
+  caller cleans (tax/tsc/adc/tcs/txa).
+- Regression: t05cc golden extended with t05cd.c (square/add/main -> 42);
+  full tcc.cmd prints 48, 42, 42 byte-exact in 120M steps.

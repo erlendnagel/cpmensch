@@ -89,6 +89,7 @@ start:
         stz nlocals & $ffff
         stz lbl_seq & $ffff
         stz pb_valid & $ffff
+        stz call_depth & $ffff
 
         jsr read_all
         bcc cc_go
@@ -107,87 +108,87 @@ eh_ok:
         cop #PROC_EXIT
 
 ; -------------------------------------------------------------------
-; program := 'int' IDENT '(' 'void' ')' block   (stage 1b: one function)
+; program := (funcdef)*   (stage 1c: multiple functions, params, calls)
+; funcdef := ('int'|'void') IDENT '(' params ')' block
 ; -------------------------------------------------------------------
 parse_program:
-        lda cur_tok & $ffff
-        cmp #TOK_KW_INT
-        beq pp_1
+        jsr emit_file_header
+        bcc ppf_h
+        jmp fail_io
+ppf_h:
+ppf_l:  lda cur_tok & $ffff
+        cmp #TOK_EOF
+        bne ppf_ne
+        jmp ppf_done
+ppf_ne: cmp #TOK_KW_INT
+        beq ppf_1
+        cmp #TOK_KW_VOID
+        beq ppf_1
         sec
         rts
-pp_1:   jsr lexer_next_token
+ppf_1:  jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_IDENT
-        beq pp_2
+        beq ppf_2
         sec
         rts
-pp_2:   ; save function name
+ppf_2:  ; save function name
         ldy #0
-pp_cp:  lda cur_tok_str & $ffff,y
+ppf_cp: lda cur_tok_str & $ffff,y
         and #$00FF
         sta fn_name & $ffff,y
-        beq pp_cpd
+        beq ppf_cpd
         iny
         cpy #31
-        bcc pp_cp
+        bcc ppf_cp
         sep #$20
         stz fn_name+31 & $ffff
         rep #$30
-pp_cpd: jsr lexer_next_token
+ppf_cpd: stz var_cnt & $ffff
+        stz nlocals & $ffff
+        jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_LPAREN
-        beq pp_3
+        beq ppf_3
         sec
         rts
-pp_3:   jsr lexer_next_token
-        lda cur_tok & $ffff
-        cmp #TOK_KW_VOID
-        beq pp_4
-        sec
-        rts
-pp_4:   jsr lexer_next_token
-        lda cur_tok & $ffff
-        cmp #TOK_RPAREN
-        beq pp_5
-        sec
-        rts
-pp_5:   lda src_pos & $ffff
+ppf_3:  jsr parse_params
+        bcs ppf_err
+        lda src_pos & $ffff
         sta block_start & $ffff
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_LBRACE
-        beq pp_6
+        beq ppf_6
         sec
         rts
-pp_6:   ; phase 1: count top-block declarations to size the frame
+ppf_6:  ; phase 1: count top-block declarations to size the frame
         jsr lexer_next_token
         stz nlocals & $ffff
-pp_cnt: lda cur_tok & $ffff
+ppf_cnt: lda cur_tok & $ffff
         cmp #TOK_KW_INT
-        bne pp_cnt_done
+        bne ppf_cnt_done
         jsr skip_decl
-        bcc pp_cnt
+        bcc ppf_cnt
         sec
         rts
-pp_cnt_done:
+ppf_cnt_done:
         lda block_start & $ffff
         sta src_pos & $ffff
         stz pb_valid & $ffff
         jsr lexer_next_token
-        ; phase 2: emit header + prologue, then parse the block for real
-        jsr emit_header
-        bcc ph_ok
+        ; phase 2: emit function header + prologue, then parse the block
+        jsr emit_fn_header
+        bcc ppf_ph
         jmp fail_io
-ph_ok:  jsr emit_prologue
-        bcc pp_blk
+ppf_ph: jsr emit_prologue
+        bcc ppf_blk
         jmp fail_io
-pp_blk: jsr parse_block
-        bcc pp_eof
+ppf_blk: jsr parse_block
+        bcc ppf_end
         sec
         rts
-pp_eof: lda cur_tok & $ffff
-        cmp #TOK_EOF
-        bne pp_bad
+ppf_end:
         jsr emit_leave
         ldx #(as_lda0 & $ffff)
         ldy #as_lda0_len
@@ -195,9 +196,80 @@ pp_eof: lda cur_tok & $ffff
         ldx #(as_rts & $ffff)
         ldy #as_rts_len
         jsr write_out
-pp_done: clc
+        jmp ppf_l
+ppf_done:
+        clc
         rts
-pp_bad: sec
+ppf_err:
+        sec
+        rts
+
+; parse_params: cur = '(' ; adds params to the var table as slots 0..n-1,
+; then fixes their fp offsets (param k at fp + 4 + 2*(n-1-k), args pushed
+; left-to-right so arg1 lands highest); leaves cur past ')'
+parse_params:
+        jsr lexer_next_token
+        stz param_cnt & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_KW_VOID
+        beq ppv_void
+ppv_l:  lda cur_tok & $ffff
+        cmp #TOK_KW_INT
+        bne ppv_err
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        bne ppv_err
+        stz var_off_in & $ffff
+        jsr add_var
+        bcs ppv_err
+        inc param_cnt & $ffff
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_COMMA
+        beq ppv_c
+        cmp #TOK_RPAREN
+        beq ppv_done
+ppv_err:
+        sec
+        rts
+ppv_c:  jsr lexer_next_token
+        bra ppv_l
+ppv_void:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        bne ppv_err
+ppv_done:                       ; leave cur = ')'
+        stz var_idx & $ffff
+ppv_fx: lda var_idx & $ffff
+        cmp param_cnt & $ffff
+        bcs ppv_fxd
+        lda param_cnt & $ffff
+        sec
+        sbc var_idx & $ffff
+        dec a
+        asl a
+        clc
+        adc #5              ; args pushed left-to-right: param k at
+        jsr set_var_off     ; fp + 5 + 2*(n-1-k)  (emulator push16 layout)
+        inc var_idx & $ffff
+        bra ppv_fx
+ppv_fxd:
+        clc
+        rts
+
+; set_var_off: A = fp offset, var_idx = slot -> var_offs[slot] = A
+set_var_off:
+        sta tmp_a & $ffff
+        lda var_idx & $ffff
+        asl a
+        clc
+        adc #(var_offs & $ffff)
+        sta tmp_b & $ffff
+        ldy #0
+        lda tmp_a & $ffff
+        sta (tmp_b & $ffff),y
         rts
 
 ; skip_decl: 'int' IDENT ('=' expr)? (',' ...)* ';' -- count only
@@ -299,7 +371,16 @@ pd_l:   lda cur_tok & $ffff
         beq pd_1
         sec
         rts
-pd_1:   jsr add_var                 ; cur_tok_str -> slot var_cnt-1
+pd_1:   ; local offset from fp: -2 * (local_index+1), locals follow params
+        lda var_cnt & $ffff
+        sec
+        sbc param_cnt & $ffff
+        inc a
+        asl a
+        eor #$FFFF
+        inc a
+        sta var_off_in & $ffff
+        jsr add_var                 ; cur_tok_str -> slot var_cnt-1
         bcc pd_2
         jmp fail_syntax
 pd_2:   lda var_cnt & $ffff
@@ -339,8 +420,9 @@ parse_stmt:
         cmp #TOK_LBRACE
         beq ps_blk
         cmp #TOK_KW_IF
-        beq ps_if
-        cmp #TOK_KW_WHILE
+        bne s332
+        jmp ps_if
+s332:   cmp #TOK_KW_WHILE
         bne s333
         jmp ps_while
 s333:
@@ -371,6 +453,9 @@ ps_exok:
         clc
         rts
 ps_ret: jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        beq ps_rtv
         jsr parse_expr              ; A = value
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
@@ -386,6 +471,14 @@ ps_rtok:
         ldx #(as_txa & $ffff)
         ldy #as_txa_len
         jsr write_out
+        ldx #(as_rts & $ffff)
+        ldy #as_rts_len
+        jsr write_out
+        clc
+        rts
+ps_rtv:                         ; return;  (void)
+        jsr lexer_next_token
+        jsr emit_leave
         ldx #(as_rts & $ffff)
         ldy #as_rts_len
         jsr write_out
@@ -596,13 +689,39 @@ parse_assign:
         lda cur_tok & $ffff
         cmp #TOK_IDENT
         bne pa_or
+        ; save LHS name to var_name_sv (pushback pb_str may be clobbered
+        ; by nested lexer_save calls while parsing the rhs)
+        ldy #0
+pa_sv:  lda cur_tok_str & $ffff,y
+        and #$00FF
+        sta var_name_sv & $ffff,y
+        beq pa_svd
+        iny
+        cpy #31
+        bcc pa_sv
+        stz var_name_sv+31 & $ffff
+pa_svd:
         jsr lexer_save
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_ASSIGN
         bne pa_or2
+        ; protect var_name_sv across the rhs parse (expr stack is balanced
+        ; when parse_assign returns, so the 32 bytes sit on top)
+        ldy #31
+pa_psh: lda var_name_sv & $ffff,y
+        and #$00FF
+        pha
+        dey
+        bpl pa_psh
         jsr lexer_next_token          ; past '='
         jsr parse_assign              ; A = value
+        ldy #0
+pa_pop: pla
+        sta var_name_sv & $ffff,y
+        iny
+        cpy #32
+        bne pa_pop
         jsr emit_store_var_pb
         bcc pa_ok
         jmp fail_io
@@ -984,10 +1103,12 @@ parse_primary:
         cmp #TOK_INT
         beq pp_int
         cmp #TOK_IDENT
-        beq pp_var
-        cmp #TOK_LPAREN
-        beq pp_par
-        jmp fail_syntax
+        bne ppv_n
+        jmp pp_var
+ppv_n:  cmp #TOK_LPAREN
+        bne ppp_n
+        jmp pp_par
+ppp_n:  jmp fail_syntax
 pp_int: lda num_val & $ffff
         pha
         jsr lexer_next_token
@@ -1000,13 +1121,139 @@ pp_int: lda num_val & $ffff
         ldy #as_crlf_len
         jsr write_out
         rts
-pp_var: jsr add_var_lookup
+pp_var: ; save ident name in var_name_sv (NOT the pushback: an enclosing
+        ; assignment reads pb_str in emit_store_var_pb)
+        ldy #0
+ppv_sv: lda cur_tok_str & $ffff,y
+        and #$00FF
+        sta var_name_sv & $ffff,y
+        beq ppv_svd
+        iny
+        cpy #31
+        bcc ppv_sv
+        stz var_name_sv+31 & $ffff
+ppv_svd:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_LPAREN
+        bne ppv_nc
+        jmp pp_call
+ppv_nc: ; plain variable: restore name into cur_tok_str and look up
+        ldy #0
+ppv_rs: lda var_name_sv & $ffff,y
+        and #$00FF
+        sta cur_tok_str & $ffff,y
+        beq ppv_rsd
+        iny
+        cpy #31
+        bcc ppv_rs
+ppv_rsd:
+        jsr add_var_lookup
         bcc ppv_1
         jmp fail_syntax
 ppv_1: sta cur_slot & $ffff
-        jsr lexer_next_token
         lda cur_slot & $ffff
-        jsr emit_load_local
+        jsr emit_load_local      ; cur already = token after the ident
+        rts
+pp_call:
+        ; function call: save name at call_names[call_depth*32]
+        lda call_depth & $ffff
+        cmp #8
+        bcc ppc_dok
+        jmp fail_syntax
+ppc_dok:
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; *32
+        clc
+        adc #(call_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+ppc_cp: lda var_name_sv & $ffff,y
+        sta (tmp_a & $ffff),y
+        beq ppc_cpd
+        iny
+        bra ppc_cp
+ppc_cpd:
+        rep #$30
+        inc call_depth & $ffff
+        jsr parse_call_args
+        bcs ppc_err
+        dec call_depth & $ffff
+        ldx #(as_jsr_pre & $ffff)
+        ldy #as_jsr_pre_len
+        jsr write_out
+        lda call_depth & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(call_names & $ffff)
+        tax
+        jsr emit_strz
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        ; caller cleans args: tax / tsc / clc / adc #(2*nargs) / tcs / txa
+        ldx #(as_tax & $ffff)
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_tsc & $ffff)
+        ldy #as_tsc_len
+        jsr write_out
+        ldx #(as_clc & $ffff)
+        ldy #as_clc_len
+        jsr write_out
+        ldx #(as_adc & $ffff)
+        ldy #as_adc_len
+        jsr write_out
+        lda nargs & $ffff
+        asl a
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        ldx #(as_tcs & $ffff)
+        ldy #as_tcs_len
+        jsr write_out
+        ldx #(as_txa & $ffff)
+        ldy #as_txa_len
+        jsr write_out
+        clc
+        rts
+ppc_err:
+        jmp fail_syntax
+
+; parse_call_args: cur = '(' ; evaluates args left-to-right, pha each,
+; sets nargs, leaves cur past ')'
+parse_call_args:
+        jsr lexer_next_token
+        stz nargs & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        beq pca_done
+pca_l:  jsr parse_expr
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        inc nargs & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_COMMA
+        beq pca_c
+        cmp #TOK_RPAREN
+        beq pca_done
+        sec
+        rts
+pca_c:  jsr lexer_next_token
+        bra pca_l
+pca_done:
+        jsr lexer_next_token
+        clc
         rts
 pp_par: jsr lexer_next_token
         jsr parse_expr
@@ -1177,6 +1424,16 @@ av_cp:  lda cur_tok_str & $ffff,y
 av_cpd: lda #0
         sta (tmp_a & $ffff),y
 av_ok:  rep #$30
+        pha
+        lda var_cnt & $ffff
+        asl a
+        clc
+        adc #(var_offs & $ffff)
+        sta tmp_b & $ffff
+        ldy #0
+        lda var_off_in & $ffff
+        sta (tmp_b & $ffff),y
+        pla
         inc var_cnt & $ffff
         clc
         rts
@@ -1907,7 +2164,7 @@ ed_z:   iny
 ; -------------------------------------------------------------------
 ; emitted-code fragments
 ; -------------------------------------------------------------------
-emit_header:
+emit_file_header:               ; once per file: hdr1..hdr4
         ldx #(hdr1 & $ffff)
         ldy #hdr1_len
         jsr write_out
@@ -1920,6 +2177,10 @@ emit_header:
         ldx #(hdr4 & $ffff)
         ldy #hdr4_len
         jsr write_out
+        clc
+        rts
+
+emit_fn_header:                 ; per function: .global _name / _name:
         ldx #(hdr5 & $ffff)
         ldy #hdr5_len
         jsr write_out
@@ -1933,6 +2194,8 @@ emit_header:
         ldx #(hdr7 & $ffff)
         ldy #hdr7_len
         jsr write_out
+        clc
+        rts
         clc
         rts
 
@@ -2051,17 +2314,18 @@ emit_logical_not:               ; runtime A = x -> A = (x==0)
         jsr emit_label_here
         rts
 
-slot_offset:                    ; A = slot -> A = -2*(slot+1) as u16
-        clc
-        adc #1
+slot_off16:                      ; A = slot -> A = var_offs[slot] (signed fp offset)
         asl a
-        eor #$FFFF
-        inc a
+        clc
+        adc #(var_offs & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y
         rts
 
 emit_load_local:                ; A = slot -> emits load; runtime value in A
         pha
-        jsr slot_offset
+        jsr slot_off16
         pha
         ldx #(as_load_fp & $ffff)
         ldy #as_load_fp_len
@@ -2088,7 +2352,7 @@ emit_load_local:                ; A = slot -> emits load; runtime value in A
 
 emit_store_local:               ; A = slot; runtime value on top of stack
         pha
-        jsr slot_offset
+        jsr slot_off16
         pha
         ldx #(as_load_fp & $ffff)
         ldy #as_load_fp_len
@@ -2116,13 +2380,13 @@ emit_store_local:               ; A = slot; runtime value on top of stack
         pla
         rts
 
-emit_store_var_pb:              ; runtime value in A; store to var named in pb_str
+emit_store_var_pb:              ; runtime value in A; store to var named in var_name_sv
         ldx #(as_pha & $ffff)
         ldy #as_pha_len
         jsr write_out
         ldy #0
 esvp_cp:
-        lda pb_str & $ffff,y
+        lda var_name_sv & $ffff,y
         and #$00FF
         sta cur_tok_str & $ffff,y
         beq esvp_cd
@@ -2207,6 +2471,13 @@ pb_str:       .res 32
 hex_buf:      .res 4
 chbuf:        .res 1
 var_names:    .res MAX_VARS * VAR_LEN
+var_offs:     .res MAX_VARS * 2
+param_cnt:    .word 0
+nargs:        .word 0
+var_off_in:   .word 0
+var_name_sv:  .res 32
+call_depth:   .word 0
+call_names:   .res 32 * 8
 src_buf:      .res MAX_SRC
 
 kw_int:       .byte "int", 0
@@ -2282,6 +2553,12 @@ as_pla_len = *-as_pla
 
 as_tax: .byte "        tax", 13, 10
 as_tax_len = *-as_tax
+as_tsc: .byte "        tsc", 13, 10
+as_tsc_len = *-as_tsc
+as_tcs: .byte "        tcs", 13, 10
+as_tcs_len = *-as_tcs
+as_jsr_pre: .byte "        jsr _"
+as_jsr_pre_len = *-as_jsr_pre
 
 as_phb: .byte "        phb", 13, 10
 as_phb_len = *-as_phb
