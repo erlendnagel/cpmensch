@@ -2284,3 +2284,122 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   parsers; tmp_a no longer crosses lexer calls there.
 - Regression: `*p == 65` on "AB" now true; full t05ce sample exits 29
   (26 + strlen("Hi!")); t05cc golden extended with tc4 (48/42/42/29).
+
+## D135 — cc816 stage 6e: do-while, switch/case/default, goto/labels (2026-12-15)
+
+- Symptom: none (new features); verified by t05cf.c end-to-end on-target (exit 49).
+- Work: new keywords do/switch/case/default/goto + ':' token; ps_do (body top,
+  cond label as continue target, range-safe cond-true jump), ps_switch as a
+  single-pass test chain (expr stashed in new target cell _sw_val; each case
+  emits `T_k: lda _sw_val; cmp #v; beq C_k; jmp T_{k+1}` plus body label C_k, so
+  fall-through re-tests correctly; chain end jumps to default or switch end),
+  ps_case/ps_default (reject outside a switch via new loop_kind frame stack),
+  ps_goto + user-label table (lab_names/lab_ids, forward refs OK because the id
+  is allocated at first mention and asm816 resolves it in pass 2).
+- Bugs found while testing: (a) ps_switch consumed the body '{' so only the
+  first case was inside the switch; (b) the default label was emitted twice
+  (at `default:` and at switch end) -> duplicate Lc labels; (c) the last body
+  fell through into the chain-end `jmp default` -> infinite loop. Fixed with
+  a sw_haved flag and an explicit `jmp sw_end` after the body.
+- loop_push now records a frame kind (1=loop, 2=switch) in loop_kind; break exits
+  the innermost loop OR switch, continue skips switch frames.
+- Regression: t05cc golden now 48/42/42/29/49, byte-exact; full rebuild.sh green.
+
+## D136 — asm816/ld816/mkldobj: reloc deltas > 255 split into type-$00 gap entries (2026-12-15)
+
+- Symptom: t8.o65 trailer was silently truncated (missing delta terminator),
+  ld816 then failed or linked garbage, while asm816 exited 0.
+- Root cause: an entry with delta 427 (>255, single-byte delta field) hit
+  `jmp eo_err`, which `sec/rts`'d; but eoo_trelx was reached via `jmp` from the
+  caller, so the rts popped eoo_trelx's own return address and the error was
+  swallowed — the trailer ended early with exit 0.
+- Fix: eoo_trelx splits deltas >255 into type-0x00 gap entries
+  (`while delta>255: emit (255,0,0); delta-=255`); a delta of 0 inside a table
+  is now fatal (fail_err). ld816 apply_relocs treats type 0x00 as advance-only
+  (bne ar_tchk / jmp ar_l trampoline). mkldobj.py emits the same gap entries and
+  its dialect doc was updated.
+- Regression: large modules (t8, ~1.7KB text) assemble and link; ld816 L0.
+
+## D137 — cc816: jsr-frame stack imbalance in 32-bit binop/rel emitters (2026-12-15)
+
+- Symptom: 32-bit expressions corrupted the return chain (main truncated after
+  the first assignment) or hung in eb_div/mod/shl/shr.
+- Root cause: (a) the 6f refactor moved binop emission into jsr'd helpers but
+  the op byte was still pha'd in the caller and pla'd inside the helper — one
+  jsr frame deeper, so pla popped the helper's own return address; (b) six
+  eb_* helpers had a stray never-popped pha before `jmp write_out` (rts popped
+  the pha'd byte as the return address); (c) eb_div/mod/shl/shr wrongly emitted
+  txa+plx before the jsr although the helpers take X=lhs, A=rhs directly;
+  (d) emit_load_local32/emit_store_local32 had a dead leading pha leaking one
+  stack byte per 32-bit local access.
+- Fix: op pops are now `plx / pla / phx` (5 sites: ebl_16, ebl_wide 16-lhs,
+  ebl_l32, erl 16-bit x2, erl_op); stray pha removed from eb_div/eb_divu/
+  eb_mod/eb_modu/eb_shl/eb_shr; their txa/plx preambles removed; dead pha
+  removed from emit_load/store_local32.
+- Regression: mp (char loop) exits 3, t05ce exits 29, t05cc exits 48 on-target.
+
+## D138 — cc816: parse_type_spec clobbered the type in A across lexer_next_token (2026-12-15)
+
+- Symptom: `char *p` registered as TY_PINT, so `p += 1` was scaled by 2;
+  t05ce printed 27 instead of 29.
+- Root cause: pts_done did `jsr lexer_next_token` while the parsed type sat in
+  A, and the lexer clobbers A — `char` came back as TOK_STAR(32).
+- Fix: pts_done is now `pha / jsr lexer_next_token / pla / clc / rts`.
+- Regression: t05ce exits 29, t05cc exits 48.
+
+## D139 — ld816: data-reloc deltas are module-flat; asm816 .dword/.word in DATA (2026-12-15)
+
+- Symptom: linking any module with a DATA-segment symbol reference
+  (`.word sym` / `.dword sym` in .segment "DATA", e.g. the new .dword) failed
+  with "bad object format" (exit 2).
+- Root cause: asm816 record_rel stores data-reloc offsets module-flat
+  (tlen+dataoff, which also avoids a delta-0 terminator at dataoff 0), but
+  ld816's data path started roff at 0 with rbase=T+dbase, so the first flat
+  delta landed tlen bytes past the data segment and tripped the bounds check.
+- Fix: ld816 pass3 data path starts roff at -m_tlen (eor #$FFFF / inc a), so
+  accumulated flat deltas land data-relative; apply_relocs no longer branches
+  on the carry of the roff+delta add (the first drel delta wraps by design —
+  the real bound is the final rbase+roff < total_sz check). mkldobj.py adds
+  tlen to its drelocs csv offsets so host fixtures match the wire format.
+- Regression: `.dword $1234, $FF, sym1` in CODE and `.dword sym1` in DATA
+  assemble byte-exact (lo,hi,0,0) and link with correct absolute values;
+  t05ld still passes byte-exact.
+
+## D140 — cc816 6f: expr_ty stomp + 32-bit helper ABI + local32 store order (2026-12-15)
+
+- Symptom: 6f test t8 hung / exited 100 instead of 81; the `g = a+b` store
+  sign-extended a 32-bit sum, and larger programs crashed into garbage PCs.
+- Root causes: (a) parse_lor's pl_done reset expr_ty to TY_INT after EVERY
+  expression, stomping the TY_LONG that emit_binop_lvl had just set (harmless
+  for 16-bit, fatal for 32-bit stores); (b) the hlp_text32 helpers fetched
+  their lhs operand with `plx/pla` at entry — but they are jsr'd, so the stack
+  top is the return address and rts then popped a data word as the return PC;
+  (c) emit_store_local32 emitted `tax / phx / pla / sta a:$0000,x ...` which
+  stored the frame ADDRESS instead of the value (the phx/pla roundtrip left
+  A=addr); (d) _shl32/_shr32 took the shift count from A and _divmod32s the
+  divisor from A/X, but the caller's lhs pops leave A/X = lhs hi.
+- Fix: pl_done no longer resets expr_ty (the ||/&& loops set TY_INT explicitly
+  when a logical op actually ran); 32-bit binop callers now pop lhs into
+  $44/$46 (pla/sta $44/pla/sta $46) before the helper jsr and all helpers are
+  stack-neutral with lhs=$44/$46, rhs=$40/$42 (count=$40 for shifts, divisor
+  $40/$42 for _divmod32s); emit_store_local32 emits pla/sta, pla, inx2/sta.
+- Regression: t8 (long add/mod/cmp/if) exits 81 on-target; extended 6f test
+  (add/sub/mul/div/mod/shl/shr/and/or/xor/eq) exits 103; t05cc E48, t05ce E29,
+  mp E3 unchanged; full rebuild.sh green.
+
+## D141 — asm816/ld816: reloc sites carry the addend, linker uses base+symref+addend (2026-12-15)
+
+- Symptom: `sta _g+2 & $ffff` linked to the address of `_g` (the +2 was lost),
+  so 32-bit global hi-word stores clobbered the lo word.
+- Root cause: asm816 pass 2 emitted the FULL expression value at reloc sites
+  while ld816 overwrote the site with base+symref (D120 semantics, consistent
+  only for bare symbols). mkldobj.py fixtures use site=0, i.e. classic
+  base+symref+site semantics — the two producers were incompatible for `sym+N`.
+- Fix: in object mode, asm816 record_rel now subtracts the symbol's pass-2
+  value from op_val (addend-only at the site; exec mode keeps the full value),
+  and ld816 ar_wr writes base+symref+site_word instead of overwriting.
+- Regression: t05ld/t05ar byte-exact against host ca65/ld65 references,
+  t05asm byte-exact, t8/t9 link with correct _g+2; full rebuild.sh green.
+- Known limitation (unchanged): long literals are 16-bit hex only, so a
+  literal like 120000 sign-extends negative; ld816 OBJ_CAP=2048 bounds
+  single-module size (~2 KB object).

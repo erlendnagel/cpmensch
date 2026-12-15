@@ -266,7 +266,11 @@ p3_trel_ok:
         clc
         adc m_dbase,x
         sta rbase
-        lda #0
+        ; asm816 encodes data-reloc deltas module-flat (tlen+dataoff), so
+        ; start roff at -tlen: accumulated deltas then land data-relative (D139)
+        lda m_tlen,x
+        eor #$FFFF
+        inc a
         sta roff
         jsr apply_relocs
         bcc p3_drel_ok
@@ -655,7 +659,9 @@ ar_e:   sta ar_delta
         lda roff
         clc
         adc ar_delta
-        bcs ar_bad_off
+        ; no bcs here: the data-reloc path starts roff at -tlen (D139), so the
+        ; first flat delta (tlen+dataoff) wraps to dataoff by design; the real
+        ; bound is checked on the final rbase+roff target below
         sta roff
         ; ensure 16-bit write at rbase + roff fits within linked image
         clc
@@ -669,6 +675,11 @@ ar_e:   sta ar_delta
 ar_bad_off:
         jmp fatal_fmt
 ar_off_ok:
+        ; type 0x00 = gap entry (asm816 delta-splitting, D136): advance only
+        lda ar_type
+        bne ar_tchk
+        jmp ar_l
+ar_tchk:
         ; resolve value
         lda ar_type
         cmp #RT_WORD_TXT
@@ -678,6 +689,9 @@ ar_off_ok:
         cmp #RT_WORD_EXT
         beq ar_ve
         jmp fatal_fmt
+; Reloc value = base + symref + addend, where the addend is the word the
+; producer already emitted at the site (asm816 pass 2 stores op_val minus the
+; symbol value there; bare symbols => addend 0 — D141).
 ar_vt:  lda mb_t
         clc
         adc ar_sym
@@ -729,19 +743,21 @@ ldb_614:
         sta cur
         pla
 ar_wr:  sta ar_val
-        ; write u16 at outbuf + rbase + roff
+        ; write u16 (base + site addend) at outbuf + rbase + roff
         lda rbase
         clc
         adc roff
         clc
         adc #(outbuf & $ffff)
         tax
-        lda ar_val
+        lda a:$0000,x           ; 16-bit: existing word = addend (M=1)
+        clc
+        adc ar_val
         sep #$20
-        sta a:$0000,x
+        sta a:$0000,x           ; lo
+        xba
         inx
-        lda ar_val+1
-        sta a:$0000,x
+        sta a:$0000,x           ; hi
         rep #$30
         jmp ar_l
 

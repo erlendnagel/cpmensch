@@ -89,6 +89,16 @@ TOK_KW_BREAK= 52
 TOK_KW_CONT = 53
 TOK_LBRACKET= 54
 TOK_RBRACKET= 55
+TOK_COLON   = 56
+TOK_KW_DO   = 57
+TOK_KW_SWITCH=58
+TOK_KW_CASE = 59
+TOK_KW_DEFAULT=60
+TOK_KW_GOTO = 61
+TOK_KW_LONG = 62
+TOK_KW_UNSIGNED=63
+TOK_KW_SIGNED=64
+TOK_KW_SHORT=65
 
 ; var types
 TY_INT   = 1                     ; 2 bytes
@@ -97,6 +107,9 @@ TY_PCHAR = 3                     ; pointer to char (elem 1)
 TY_PINT  = 4                     ; pointer to int  (elem 2)
 TY_ACHAR = 5                     ; char array, var_aux = count
 TY_AINT  = 6                     ; int array,  var_aux = count
+TY_LONG  = 7                     ; 32-bit signed (A=lo, X=hi)
+TY_ULONG = 8                     ; 32-bit unsigned
+TY_UINT  = 9                     ; 16-bit unsigned
 
         .segment "CODE"
 start:
@@ -151,6 +164,14 @@ ppf_ne: cmp #TOK_KW_INT
         beq ppf_1
         cmp #TOK_KW_CHAR
         beq ppf_ty
+        cmp #TOK_KW_LONG
+        beq ppf_ty
+        cmp #TOK_KW_UNSIGNED
+        beq ppf_ty
+        cmp #TOK_KW_SIGNED
+        beq ppf_ty
+        cmp #TOK_KW_SHORT
+        beq ppf_ty
         sec
         rts
 ppf_ty: ; function def or global decl?  lookahead: type IDENT '(' ?
@@ -195,7 +216,9 @@ ppf_cpd: lda var_cnt & $ffff
         sec
         rts
 ppf_3:  jsr parse_params
-        bcs ppf_err
+        bcc ppf_3ok
+        jmp ppf_err
+ppf_3ok:
         lda src_pos & $ffff
         sta block_start & $ffff
         jsr lexer_next_token
@@ -211,6 +234,14 @@ ppf_cnt: lda cur_tok & $ffff
         cmp #TOK_KW_INT
         beq ppf_cd
         cmp #TOK_KW_CHAR
+        beq ppf_cd
+        cmp #TOK_KW_LONG
+        beq ppf_cd
+        cmp #TOK_KW_UNSIGNED
+        beq ppf_cd
+        cmp #TOK_KW_SIGNED
+        beq ppf_cd
+        cmp #TOK_KW_SHORT
         beq ppf_cd
         bne ppf_cnt_done
 ppf_cd: jsr skip_decl
@@ -321,23 +352,112 @@ set_var_off:
         sta (tmp_b & $ffff),y
         rts
 
-; parse_global_decl: ('int'|'char') declarator (',' declarator)* ';'
-; registers globals (var_glob=1) and emits their DATA records inline
-parse_global_decl:
+; parse_type_spec: cur = first type keyword -> A = TY_*, consumes type tokens
+parse_type_spec:
         lda cur_tok & $ffff
         cmp #TOK_KW_CHAR
-        bne pg_int
+        beq pts_char
+        cmp #TOK_KW_INT
+        beq pts_int
+        cmp #TOK_KW_LONG
+        beq pts_long
+        cmp #TOK_KW_UNSIGNED
+        beq pts_uns
+        cmp #TOK_KW_SHORT
+        beq pts_short
+        cmp #TOK_KW_SIGNED
+        beq pts_signed
+        sec
+        rts
+pts_char:
         lda #TY_CHAR
-        bra pg_ty0
-pg_int: lda #TY_INT
-pg_ty0: sta decl_ty & $ffff            ; base type
-        jsr lexer_next_token          ; past type keyword
+        jmp pts_done
+pts_int:
+        lda #TY_INT
+        jmp pts_done
+pts_short:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_KW_INT
+        beq pts_int2
+        lda #TY_INT
+        rts
+pts_int2:
+        jsr lexer_next_token
+        lda #TY_INT
+        rts
+pts_signed:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_KW_INT
+        beq pts_int2
+        lda cur_tok & $ffff
+        cmp #TOK_KW_LONG
+        beq pts_long
+        lda #TY_INT
+        rts
+pts_long:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_KW_INT
+        beq pts_long2
+        lda #TY_LONG
+        rts
+pts_long2:
+        jsr lexer_next_token
+        lda #TY_LONG
+        rts
+pts_uns:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_KW_LONG
+        beq pts_ulong
+        cmp #TOK_KW_INT
+        beq pts_uint
+        lda #TY_UINT
+        rts
+pts_ulong:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_KW_INT
+        beq pts_ulong2
+        lda #TY_ULONG
+        rts
+pts_ulong2:
+        jsr lexer_next_token
+        lda #TY_ULONG
+        rts
+pts_uint:
+        jsr lexer_next_token
+        lda #TY_UINT
+        rts
+pts_done:
+        pha                     ; keep the type in A across the lexer call (D138)
+        jsr lexer_next_token
+        pla
+        clc
+        rts
+
+; parse_global_decl: type declarator (',' declarator)* ';'
+; registers globals (var_glob=1) and emits their DATA records inline
+parse_global_decl:
+        jsr parse_type_spec
+        bcc pgt0
+        jmp pg_err
+pgt0:
+        sta decl_ty & $ffff            ; base type
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne pg_l
         jsr lexer_next_token          ; past prefix '*'
         lda decl_ty & $ffff
-        cmp #TY_CHAR
+        cmp #TY_LONG
+        bne pgt1
+        jmp pg_err
+pgt1:   cmp #TY_ULONG
+        bne pgt2
+        jmp pg_err
+pgt2:   cmp #TY_CHAR
         bne pg_si
         lda #TY_PCHAR
         bra pg_st
@@ -375,7 +495,14 @@ pg_ok1: lda var_cnt & $ffff
 pg_ns:  lda cur_tok & $ffff
         cmp #TOK_LBRACKET
         bne pg_sc
-        jsr lexer_next_token
+        lda decl_ty & $ffff
+        cmp #TY_LONG
+        bne pgt3
+        jmp pg_err
+pgt3:   cmp #TY_ULONG
+        bne pgt4
+        jmp pg_err
+pgt4:   jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_INT
         beq pg_ok2
@@ -386,8 +513,9 @@ pg_ok2: lda num_val & $ffff
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_RBRACKET
-        bne pg_err
-        jsr lexer_next_token
+        beq pgt5
+        jmp pg_err
+pgt5:   jsr lexer_next_token
         lda decl_ty & $ffff
         cmp #TY_CHAR
         bne pg_ai
@@ -417,7 +545,14 @@ pg_ty2: sta var_ty_in & $ffff
         bra pg_nx
 pg_sc:  lda decl_ty & $ffff
         sta var_ty_in & $ffff
-        stz var_aux_in & $ffff
+        cmp #TY_LONG
+        beq pg_ul
+        cmp #TY_ULONG
+        beq pg_ul
+        bra pg_scn
+pg_ul:  lda #1
+        sta used_long & $ffff
+pg_scn: stz var_aux_in & $ffff
         jsr add_var
         bcs pg_err
         lda var_cnt & $ffff
@@ -451,10 +586,18 @@ emit_gvar_scalar:
         jsr write_out
         lda cur_slot & $ffff
         jsr emit_sym_label
+        lda cur_slot & $ffff
+        jsr get_var_ty
+        jsr is32ty
+        bne egs_32
         ldx #(as_word0 & $ffff)
         ldy #as_word0_len
         jsr write_out
-        ldx #(as_seg_code & $ffff)
+        bra egs_d
+egs_32: ldx #(as_dword0 & $ffff)
+        ldy #as_dword0_len
+        jsr write_out
+egs_d:  ldx #(as_seg_code & $ffff)
         ldy #as_seg_code_len
         jsr write_out
         rts
@@ -529,14 +672,11 @@ ens_d:  rep #$30
 
 ; skip_decl: 'int'|'char' declarator (',' declarator)* ';' -- phase 1: add byte size to nlocals
 skip_decl:
-        lda cur_tok & $ffff
-        cmp #TOK_KW_CHAR
-        bne sd_int
-        lda #TY_CHAR
-        bra sd_ty0
-sd_int: lda #TY_INT
-sd_ty0: sta tmp_a & $ffff            ; base type
-        jsr lexer_next_token          ; past type keyword
+        jsr parse_type_spec
+        bcc sdt0
+        jmp sd_err
+sdt0:
+        sta tmp_a & $ffff            ; base type
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne sd_l
@@ -577,7 +717,14 @@ sd_ai:  lda tmp_b & $ffff
         asl a
 sd_pad: and #$FFFE
         bra sd_add
-sd_sc:  lda #2
+sd_sc:  lda tmp_a & $ffff
+        cmp #TY_LONG
+        beq sd_sz4
+        cmp #TY_ULONG
+        beq sd_sz4
+        lda #2
+        bra sd_add
+sd_sz4:  lda #4
 sd_add: clc
         adc nlocals & $ffff
         sta nlocals & $ffff
@@ -653,6 +800,14 @@ pb_l:   lda cur_tok & $ffff
         beq pb_decl
         cmp #TOK_KW_CHAR
         beq pb_decl
+        cmp #TOK_KW_LONG
+        beq pb_decl
+        cmp #TOK_KW_UNSIGNED
+        beq pb_decl
+        cmp #TOK_KW_SIGNED
+        beq pb_decl
+        cmp #TOK_KW_SHORT
+        beq pb_decl
         jsr parse_stmt
         bcc pb_l
         sec
@@ -668,21 +823,24 @@ pb_end: jsr lexer_next_token
 
 ; decl := 'int' IDENT ('=' expr)? (',' IDENT ('=' expr)?)* ';'
 parse_decl:
-        lda cur_tok & $ffff
-        cmp #TOK_KW_CHAR
-        bne pd_int
-        lda #TY_CHAR
-        bra pd_ty0
-pd_int: lda #TY_INT
-pd_ty0: sta decl_ty & $ffff            ; base type
+        jsr parse_type_spec
+        bcc pdt0
+        jmp pd_err
+pdt0:
+        sta decl_ty & $ffff            ; base type
         stz var_glob_in & $ffff       ; local
-        jsr lexer_next_token          ; past type keyword
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne pd_l
         jsr lexer_next_token          ; past prefix '*'
         lda decl_ty & $ffff
-        cmp #TY_CHAR
+        cmp #TY_LONG
+        bne pdt1
+        jmp pd_err
+pdt1:   cmp #TY_ULONG
+        bne pdt2
+        jmp pd_err
+pdt2:   cmp #TY_CHAR
         bne pd_si
         lda #TY_PCHAR
         bra pd_st
@@ -709,11 +867,20 @@ pd_ty1: sta var_ty_in & $ffff
         stz var_aux_in & $ffff
         lda #2
         sta tmp_r & $ffff
-        bra pd_reg
+        jmp pd_reg
 pd_ns:  lda cur_tok & $ffff
         cmp #TOK_LBRACKET
-        bne pd_sc
-        jsr lexer_next_token
+        beq pdt5
+        jmp pd_sc
+pdt5:
+        lda decl_ty & $ffff
+        cmp #TY_LONG
+        bne pdt3
+        jmp pd_err
+pdt3:   cmp #TY_ULONG
+        bne pdt4
+        jmp pd_err
+pdt4:   jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_INT
         beq rng0_681
@@ -747,8 +914,16 @@ pd_arrsz:
 pd_sc:  lda decl_ty & $ffff
         sta var_ty_in & $ffff
         stz var_aux_in & $ffff
+        cmp #TY_LONG
+        beq pd_sz4
+        cmp #TY_ULONG
+        beq pd_sz4
         lda #2
-        sta tmp_r & $ffff
+        bra pd_sz
+pd_sz4:  lda #1
+        sta used_long & $ffff
+        lda #4
+pd_sz:  sta tmp_r & $ffff
 pd_reg: ; frame offset: frame_used += size; off = -frame_used (u16)
         lda frame_used & $ffff
         clc
@@ -767,11 +942,28 @@ pd_2:   lda var_cnt & $ffff
         cmp #TOK_ASSIGN
         bne pd_nx
         jsr lexer_next_token
-        jsr parse_expr              ; A = init value
+        jsr parse_expr              ; A = init value (X = hi if 32-bit)
+        lda cur_slot & $ffff
+        sta tmp_r & $ffff
+        jsr get_var_ty
+        jsr is32ty
+        bne pd2_32
         ldx #(as_pha & $ffff)
         ldy #as_pha_len
         jsr write_out
-        lda cur_slot & $ffff
+        bra pd2_st
+pd2_32: lda expr_ty & $ffff
+        jsr is32ty
+        bne pd2_p32
+        jsr emit_sext
+pd2_p32:
+        ldx #(as_phx & $ffff)
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+pd2_st: lda tmp_r & $ffff
         jsr emit_store_var
         bcc pd_nx
         jmp fail_io
@@ -796,27 +988,147 @@ pd_err: jmp fail_syntax
 parse_stmt:
         lda cur_tok & $ffff
         cmp #TOK_LBRACE
-        beq ps_blk
-        cmp #TOK_KW_IF
-        bne s332
+        bne psd_t0
+        jmp ps_blk
+psd_t0: cmp #TOK_KW_IF
+        bne psd_t1
         jmp ps_if
-s332:   cmp #TOK_KW_WHILE
-        bne s333
+psd_t1: cmp #TOK_KW_WHILE
+        bne psd_t2
         jmp ps_while
-s333:
-        cmp #TOK_KW_FOR
-        bne s335
+psd_t2: cmp #TOK_KW_FOR
+        bne psd_t3
         jmp ps_for
-s335:
-        cmp #TOK_KW_RET
-        beq ps_ret
-        cmp #TOK_KW_BREAK
-        beq ps_break
-        cmp #TOK_KW_CONT
-        beq ps_cont
-        cmp #TOK_SEMI
-        beq ps_empty
+psd_t3: cmp #TOK_KW_RET
+        bne psd_t4
+        jmp ps_ret
+psd_t4: cmp #TOK_KW_BREAK
+        bne psd_t5
+        jmp ps_break
+psd_t5: cmp #TOK_KW_CONT
+        bne psd_t6
+        jmp ps_cont
+psd_t6: cmp #TOK_KW_DO
+        bne psd_t7
+        jmp ps_do
+psd_t7: cmp #TOK_KW_SWITCH
+        bne psd_t8
+        jmp ps_switch
+psd_t8: cmp #TOK_KW_CASE
+        bne psd_t9
+        jmp ps_case
+psd_t9: cmp #TOK_KW_DEFAULT
+        bne psd_ta
+        jmp ps_default
+psd_ta: cmp #TOK_KW_GOTO
+        bne psd_tb
+        jmp ps_goto
+psd_tb: cmp #TOK_IDENT
+        bne psd_tc
+        jmp ps_maybe_label
+psd_tc: cmp #TOK_SEMI
+        bne psd_td
+        jmp ps_empty
+psd_td: jmp ps_expr
+; ps_maybe_label: IDENT ':' stmt  => define user label; else plain expr stmt
+ps_maybe_label:
+        jsr lexer_save
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_COLON
+        bne psml_no
+        ; label definition: name is in pb_str
+        ldy #0
+psml_cp: lda pb_str & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq psml_cd
+        iny
+        cpy #31
+        bcc psml_cp
+psml_cd: jsr lab_lookup            ; A = label id (created if new)
+        jsr emit_label_here
+        jsr lexer_next_token      ; past ':'
+        jsr parse_stmt            ; the labeled statement
+        rts
+psml_no:
+        jsr lexer_restore
         jmp ps_expr
+ps_goto:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        bne psg_err
+        jsr lab_lookup            ; A = label id (forward refs OK: id allocated now)
+        jsr emit_jmp
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne psg_err
+        jsr lexer_next_token
+        clc
+        rts
+psg_err:
+        sec
+        rts
+; lab_lookup: name in cur_tok_str -> A = label id (creates entry if new)
+lab_lookup:
+        lda #0
+        sta lab_i & $ffff
+ll_l:   lda lab_i & $ffff
+        cmp lab_cnt & $ffff
+        bcs ll_new
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; *32
+        clc
+        adc #(lab_names & $ffff)
+        tax
+        jsr str_eq              ; compares cur_tok_str with (X)
+        bcs ll_found
+        inc lab_i & $ffff
+        bra ll_l
+ll_found:
+        lda lab_i & $ffff
+        asl a
+        tax
+        lda lab_ids & $ffff,x
+        clc
+        rts
+ll_new: lda lab_cnt & $ffff
+        cmp #16
+        bcs ll_err
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(lab_names & $ffff)
+        tax                     ; X = &lab_names[lab_cnt]
+        ldy #0
+ll_cp:  lda cur_tok_str & $ffff,y
+        sep #$20
+        sta a:$0000,x
+        rep #$30
+        beq ll_cd
+        inx
+        iny
+        cpy #31
+        bcc ll_cp
+ll_cd:  jsr emit_new_label      ; A = new id
+        pha
+        lda lab_cnt & $ffff
+        asl a
+        tax
+        pla
+        sta lab_ids & $ffff,x
+        inc lab_cnt & $ffff
+        clc
+        rts                      ; A = id
+ll_err: sec
+        rts
 ps_break:
         jsr lexer_next_token
         lda cur_tok & $ffff
@@ -951,6 +1263,8 @@ psw_1:  jsr emit_new_label
         jsr emit_label_here
         jsr emit_new_label
         sta lbl_end & $ffff
+        lda #1
+        sta loop_k & $ffff
         jsr loop_push             ; (cont=lbl_top, brk=lbl_end)
         jsr lexer_next_token
         jsr parse_expr              ; A = cond
@@ -976,7 +1290,7 @@ psw_err:
         sec
         rts
 
-; loop_push: push (cont=lbl_top, brk=lbl_end) onto loop stacks
+; loop_push: push (cont=lbl_top, brk=lbl_end, kind=loop_k) onto loop stacks
 loop_push:
         lda loop_depth & $ffff
         cmp #8
@@ -987,6 +1301,12 @@ loop_push:
         sta loop_cont & $ffff,x
         lda lbl_end & $ffff
         sta loop_brk & $ffff,x
+        lda loop_depth & $ffff
+        tax
+        lda loop_k & $ffff
+        sep #$20
+        sta loop_kind & $ffff,x
+        rep #$30
         inc loop_depth & $ffff
         clc
         rts
@@ -996,7 +1316,7 @@ loop_pop:
         dec loop_depth & $ffff
         clc
         rts
-; loop_jmp_brk / loop_jmp_cont: jmp to innermost loop's brk/cont label
+; loop_jmp_brk: jmp to innermost frame's brk label (loop or switch)
 loop_jmp_brk:
         lda loop_depth & $ffff
         beq ljb_err
@@ -1009,11 +1329,21 @@ loop_jmp_brk:
 ljb_err:
         sec
         rts
+; loop_jmp_cont: jmp to innermost LOOP's cont label (skips switch frames)
 loop_jmp_cont:
         lda loop_depth & $ffff
         beq ljc_err
-        sec
+ljc_l:  sec
         sbc #1
+        tax
+        lda loop_kind & $ffff,x
+        cmp #1
+        beq ljc_f
+        cpx #0
+        beq ljc_err
+        txa
+        bra ljc_l
+ljc_f:  txa
         asl a
         tax
         lda loop_cont & $ffff,x
@@ -1062,6 +1392,8 @@ psf_cond_done:
         sta tmp_a & $ffff          ; loop_push expects cont in lbl_top
         lda lbl_incr & $ffff
         sta lbl_top & $ffff
+        lda #1
+        sta loop_k & $ffff
         jsr loop_push               ; cont=lbl_incr, brk=lbl_end
         lda tmp_a & $ffff
         sta lbl_top & $ffff
@@ -1117,6 +1449,204 @@ psf_rdn:
         clc
         rts
 psf_err:
+        sec
+        rts
+
+; ps_do: do stmt while (expr);
+ps_do:  jsr lexer_next_token
+        jsr emit_new_label
+        sta lbl_do & $ffff          ; body top
+        jsr emit_new_label
+        sta sw_t & $ffff            ; cond label (continue target)
+        jsr emit_new_label
+        sta lbl_end & $ffff         ; break target
+        lda #1
+        sta loop_k & $ffff
+        lda sw_t & $ffff
+        sta lbl_top & $ffff         ; loop_push cont = cond label
+        jsr loop_push
+        bcs psd_err
+        lda lbl_do & $ffff
+        jsr emit_label_here
+        jsr parse_stmt              ; body
+        bcs psd_err
+        lda cur_tok & $ffff
+        cmp #TOK_KW_WHILE
+        bne psd_err
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_LPAREN
+        bne psd_err
+        jsr lexer_next_token
+        jsr parse_expr              ; A = cond
+        lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        bne psd_err
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne psd_err
+        jsr lexer_next_token
+        lda sw_t & $ffff
+        jsr emit_label_here         ; continue lands here
+        jsr emit_new_label
+        sta x_skip & $ffff
+        ldx #(as_cmp0 & $ffff)
+        ldy #as_cmp0_len
+        jsr write_out
+        lda x_skip & $ffff
+        jsr emit_beq_id
+        lda lbl_do & $ffff
+        jsr emit_jmp
+        lda x_skip & $ffff
+        jsr emit_label_here
+        lda lbl_end & $ffff
+        jsr emit_label_here
+        jsr loop_pop
+        clc
+        rts
+psd_err:
+        sec
+        rts
+
+; ps_switch: switch (expr) stmt  -- test chain, fall-through, break via loop_brk
+ps_switch:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_LPAREN
+        bne psx_err
+        jsr lexer_next_token
+        jsr parse_expr              ; A = value
+        lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        bne psx_err
+        jsr lexer_next_token
+        ldx #(as_sta_sw & $ffff)
+        ldy #as_sta_sw_len
+        jsr write_out               ; sta _sw_val
+        jsr emit_new_label
+        sta sw_end & $ffff
+        jsr emit_new_label
+        sta sw_def & $ffff
+        stz sw_haved & $ffff
+        jsr emit_new_label
+        sta sw_t & $ffff            ; first test-chain label
+        lda #2
+        sta loop_k & $ffff
+        lda #0
+        sta lbl_top & $ffff         ; cont unused for switch
+        lda sw_end & $ffff
+        sta lbl_end & $ffff
+        jsr loop_push               ; brk = sw_end, kind = 2
+        bcs psx_err
+        lda sw_t & $ffff
+        jsr emit_jmp                ; enter test chain
+        jsr parse_stmt              ; body (usually a block)
+        bcs psx_err
+        lda sw_end & $ffff
+        jsr emit_jmp                ; last body falls out here (avoid re-entering chain end)
+        lda sw_t & $ffff
+        jsr emit_label_here         ; final pending test label
+        lda sw_haved & $ffff
+        beq psx_nodef
+        lda sw_def & $ffff
+        jsr emit_jmp               ; no match -> default body
+        bra psx_end
+psx_nodef:
+        lda sw_end & $ffff
+        jsr emit_jmp               ; no default: no match -> end
+psx_end:
+        lda sw_end & $ffff
+        jsr emit_label_here
+        jsr loop_pop
+        clc
+        rts
+psx_err:
+        sec
+        rts
+
+; sw_check: innermost loop frame must be a switch (kind 2)
+sw_check:
+        lda loop_depth & $ffff
+        beq swc_err
+        sec
+        sbc #1
+        tax
+        lda loop_kind & $ffff,x
+        cmp #2
+        beq swc_ok
+swc_err:
+        sec
+        rts
+swc_ok: clc
+        rts
+
+; ps_case: case <intlit> ':'  -- emits one test-chain block + case body label
+ps_case:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_INT
+        beq psc_v
+        cmp #TOK_CHARLIT
+        bne psc_err
+psc_v:  jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_COLON
+        bne psc_err
+        jsr lexer_next_token         ; past ':'
+        jsr sw_check
+        bcs psc_err
+        lda sw_t & $ffff
+        jsr emit_label_here         ; pending test label
+        ldx #(as_lda_sw & $ffff)
+        ldy #as_lda_sw_len
+        jsr write_out               ; lda _sw_val
+        ldx #(as_cmpi_pre & $ffff)
+        ldy #as_cmpi_pre_len
+        jsr write_out               ; cmp #$
+        lda num_val & $ffff
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        jsr emit_new_label
+        sta sw_case & $ffff         ; case body label
+        lda sw_case & $ffff
+        jsr emit_beq_id             ; beq Lc<case> (short: body label is close)
+        jsr emit_new_label
+        sta sw_t & $ffff            ; next test label
+        lda sw_t & $ffff
+        jsr emit_jmp
+        lda sw_case & $ffff
+        jsr emit_label_here         ; case body starts here (fall-through)
+        clc
+        rts
+psc_err:
+        sec
+        rts
+
+; ps_default: default ':'  -- chain block is a plain jump; body at sw_def
+ps_default:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_COLON
+        bne psd2_err
+        jsr lexer_next_token         ; past ':'
+        jsr sw_check
+        bcs psd2_err
+        lda sw_t & $ffff
+        jsr emit_label_here
+        jsr emit_new_label
+        sta sw_t & $ffff
+        lda sw_t & $ffff
+        jsr emit_jmp                ; continue chain
+        lda #1
+        sta sw_haved & $ffff
+        lda sw_def & $ffff
+        jsr emit_label_here         ; default body starts here
+        clc
+        rts
+psd2_err:
         sec
         rts
 
@@ -1236,17 +1766,18 @@ pac_cpd:
         jsr add_var_lookup
         bcs pac_err
         sta cur_slot & $ffff
-        jsr emit_load_var           ; A = var value
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
-        jsr lexer_next_token        ; past compound op
-        jsr parse_assign            ; A = rhs
-        jsr emit_plx                ; X = var value
+        jsr get_var_ty
+        sta lhs_ty & $ffff
         lda tmp_n & $ffff
         clc
         adc #TOK_PLUS
-        jsr emit_binop             ; A = var OP rhs
+        pha                         ; op (stack: [name32][op])
+        lda cur_slot & $ffff
+        jsr emit_load_var           ; A = var value (X = hi if 32-bit)
+        jsr push_lhs               ; stack: [name32][op][lhs]
+        jsr lexer_next_token        ; past compound op
+        jsr parse_assign            ; A = rhs
+        jsr emit_binop_lvl          ; A = var OP rhs
         ; scale for int pointers
         lda cur_slot & $ffff
         jsr get_var_ty
@@ -1359,12 +1890,14 @@ pl_l:   lda cur_tok & $ffff
         sta x_end & $ffff
         jsr emit_new_label
         sta x_else & $ffff
+        jsr emit_cond_pre
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
         lda x_else & $ffff
         jsr emit_bne_id
         jsr parse_land
+        jsr emit_cond_pre
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
@@ -1382,10 +1915,10 @@ pl_l:   lda cur_tok & $ffff
         jsr write_out
         lda x_end & $ffff
         jsr emit_label_here
+        lda #TY_INT               ; || yields int (D140)
+        sta expr_ty & $ffff
         jmp pl_l
 pl_done:
-        lda #TY_INT               ; any binary/logical op yields int
-        sta expr_ty & $ffff
         rts
 
 parse_land:
@@ -1398,12 +1931,14 @@ pla_l:  lda cur_tok & $ffff
         sta x_end & $ffff
         jsr emit_new_label
         sta x_else & $ffff
+        jsr emit_cond_pre
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
         lda x_else & $ffff
         jsr emit_beq_id
         jsr parse_bitor
+        jsr emit_cond_pre
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
@@ -1421,6 +1956,8 @@ pla_l:  lda cur_tok & $ffff
         jsr write_out
         lda x_end & $ffff
         jsr emit_label_here
+        lda #TY_INT               ; && yields int (D140)
+        sta expr_ty & $ffff
         jmp pla_l
 pla_done:
         rts
@@ -1430,18 +1967,14 @@ parse_bitor:
 pbo_l:  lda cur_tok & $ffff
         cmp #TOK_OR
         bne pbo_done
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+        lda #TOK_OR
+        pha
+        lda expr_ty & $ffff
+        sta lhs_ty & $ffff
+        jsr push_lhs
         jsr lexer_next_token
         jsr parse_bitxor
-        jsr emit_plx
-        ldx #(as_stx_tmp & $ffff)
-        ldy #as_stx_tmp_len
-        jsr write_out
-        ldx #(as_ora_mem & $ffff)
-        ldy #as_ora_mem_len
-        jsr write_out
+        jsr emit_binop_lvl
         jmp pbo_l
 pbo_done:
         rts
@@ -1451,18 +1984,14 @@ parse_bitxor:
 pbx_l:  lda cur_tok & $ffff
         cmp #TOK_XOR
         bne pbx_done
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+        lda #TOK_XOR
+        pha
+        lda expr_ty & $ffff
+        sta lhs_ty & $ffff
+        jsr push_lhs
         jsr lexer_next_token
         jsr parse_bitand
-        jsr emit_plx
-        ldx #(as_stx_tmp & $ffff)
-        ldy #as_stx_tmp_len
-        jsr write_out
-        ldx #(as_eor_mem & $ffff)
-        ldy #as_eor_mem_len
-        jsr write_out
+        jsr emit_binop_lvl
         jmp pbx_l
 pbx_done:
         rts
@@ -1472,18 +2001,14 @@ parse_bitand:
 pba_l:  lda cur_tok & $ffff
         cmp #TOK_AND
         bne pba_done
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+        lda #TOK_AND
+        pha
+        lda expr_ty & $ffff
+        sta lhs_ty & $ffff
+        jsr push_lhs
         jsr lexer_next_token
         jsr parse_eq
-        jsr emit_plx
-        ldx #(as_stx_tmp & $ffff)
-        ldy #as_stx_tmp_len
-        jsr write_out
-        ldx #(as_and_mem & $ffff)
-        ldy #as_and_mem_len
-        jsr write_out
+        jsr emit_binop_lvl
         jmp pba_l
 pba_done:
         rts
@@ -1496,14 +2021,12 @@ peq_l:  lda cur_tok & $ffff
         cmp #TOK_NE
         bne peq_done
 peq_op: pha
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+        lda expr_ty & $ffff
+        sta lhs_ty & $ffff
+        jsr push_lhs
         jsr lexer_next_token
         jsr parse_rel
-        jsr emit_plx
-        pla
-        jsr emit_rel_op
+        jsr emit_rel_op_lvl
         jmp peq_l
 peq_done:
         rts
@@ -1520,14 +2043,12 @@ prl_l:  lda cur_tok & $ffff
         cmp #TOK_GE
         bne prl_done
 prl_op: pha
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+        lda expr_ty & $ffff
+        sta lhs_ty & $ffff
+        jsr push_lhs
         jsr lexer_next_token
         jsr parse_shift
-        jsr emit_plx
-        pla
-        jsr emit_rel_op
+        jsr emit_rel_op_lvl
         jmp prl_l
 prl_done:
         rts
@@ -1541,23 +2062,12 @@ psh_l:  lda cur_tok & $ffff
         beq psh_op
         bne psh_done
 psh_op: pha
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+        lda expr_ty & $ffff
+        sta lhs_ty & $ffff
+        jsr push_lhs
         jsr lexer_next_token
         jsr parse_add
-        jsr emit_plx
-        pla
-        cmp #TOK_SHL
-        bne psh_shr
-        ldx #(as_jsr_shl & $ffff)
-        ldy #as_jsr_shl_len
-        jsr write_out
-        jmp psh_l
-psh_shr:
-        ldx #(as_jsr_shr & $ffff)
-        ldy #as_jsr_shr_len
-        jsr write_out
+        jsr emit_binop_lvl
         jmp psh_l
 psh_done:
         rts
@@ -1571,41 +2081,12 @@ pad_l:  lda cur_tok & $ffff
         beq pad_op
         bne pad_done
 pad_op: pha
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+        lda expr_ty & $ffff
+        sta lhs_ty & $ffff
+        jsr push_lhs
         jsr lexer_next_token
         jsr parse_mul
-        jsr emit_plx
-        pla
-        cmp #TOK_PLUS
-        bne pad_sub
-        ldx #(as_stx_tmp & $ffff)
-        ldy #as_stx_tmp_len
-        jsr write_out
-        ldx #(as_clc & $ffff)
-        ldy #as_clc_len
-        jsr write_out
-        ldx #(as_adc_mem & $ffff)
-        ldy #as_adc_mem_len
-        jsr write_out
-        jmp pad_l
-pad_sub:
-        ldx #(as_stx_tmp & $ffff)
-        ldy #as_stx_tmp_len
-        jsr write_out
-        ldx #(as_sec & $ffff)
-        ldy #as_sec_len
-        jsr write_out
-        ldx #(as_sbc_mem & $ffff)
-        ldy #as_sbc_mem_len
-        jsr write_out
-        ldx #(as_eor_ffff & $ffff)
-        ldy #as_eor_ffff_len
-        jsr write_out
-        ldx #(as_inc & $ffff)
-        ldy #as_inc_len
-        jsr write_out
+        jsr emit_binop_lvl
         jmp pad_l
 pad_done:
         rts
@@ -1620,33 +2101,12 @@ pmu_l:  lda cur_tok & $ffff
         cmp #TOK_PCT
         bne pmu_done
 pmu_op: pha
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+        lda expr_ty & $ffff
+        sta lhs_ty & $ffff
+        jsr push_lhs
         jsr lexer_next_token
         jsr parse_unary
-        jsr emit_plx
-        pla
-        cmp #TOK_STAR
-        bne pmu_nmul
-        ldx #(as_jsr_mul & $ffff)
-        ldy #as_jsr_mul_len
-        jsr write_out
-        jmp pmu_l
-pmu_nmul:
-        cmp #TOK_SLASH
-        bne pmu_pct
-        ldx #(as_jsr_div & $ffff)
-        ldy #as_jsr_div_len
-        jsr write_out
-        jmp pmu_l
-pmu_pct:
-        ldx #(as_jsr_div & $ffff)
-        ldy #as_jsr_div_len
-        jsr write_out
-        ldx #(as_lda_rem & $ffff)
-        ldy #as_lda_rem_len
-        jsr write_out
+        jsr emit_binop_lvl
         jmp pmu_l
 pmu_done:
         rts
@@ -1744,6 +2204,9 @@ pua_err:
         jmp fail_syntax
 pu_neg: jsr lexer_next_token
         jsr parse_unary
+        lda expr_ty & $ffff
+        jsr is32ty
+        bne pun_32
         ldx #(as_eor_ffff & $ffff)
         ldy #as_eor_ffff_len
         jsr write_out
@@ -1751,12 +2214,22 @@ pu_neg: jsr lexer_next_token
         ldy #as_inc_len
         jsr write_out
         rts
+pun_32: ldx #(as_jsr_neg32 & $ffff)
+        ldy #as_jsr_neg32_len
+        jmp write_out
 pu_not: jsr lexer_next_token
         jsr parse_unary
+        lda expr_ty & $ffff
+        jsr is32ty
+        bne punt_32
         ldx #(as_eor_ffff & $ffff)
         ldy #as_eor_ffff_len
         jsr write_out
         rts
+punt_32:
+        ldx #(as_jsr_not32 & $ffff)
+        ldy #as_jsr_not32_len
+        jmp write_out
 pu_bang:
         jsr lexer_next_token
         jsr parse_unary
@@ -1776,7 +2249,13 @@ puid_err:
 puid_1: sta cur_slot & $ffff
         jsr lexer_next_token
         lda cur_slot & $ffff
+        jsr get_var_ty
+        jsr is32ty
+        sta lhs32 & $ffff
+        lda cur_slot & $ffff
         jsr emit_load_var
+        lda lhs32 & $ffff
+        bne puid_32
         lda tmp_a & $ffff
         cmp #TOK_INC
         beq puid_inc
@@ -1792,6 +2271,31 @@ puid_st:
         ldx #(as_pha & $ffff)
         ldy #as_pha_len
         jsr write_out
+        lda cur_slot & $ffff
+        jsr emit_store_var
+        clc
+        rts
+puid_32:
+        lda tmp_a & $ffff
+        cmp #TOK_INC
+        beq puid32_inc
+        ldx #(as_jsr_dec32 & $ffff)
+        ldy #as_jsr_dec32_len
+        jsr write_out
+        bra puid32_st
+puid32_inc:
+        ldx #(as_jsr_inc32 & $ffff)
+        ldy #as_jsr_inc32_len
+        jsr write_out
+puid32_st:
+        ldx #(as_phx & $ffff)
+        ldy #as_phx_len
+        jsr write_out
+puid32_p32:
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+puid32_go:
         lda cur_slot & $ffff
         jsr emit_store_var
         clc
@@ -2100,18 +2604,94 @@ emit_addr_local:
         jsr write_out
         pla
         rts
-; emit_load_var: A=slot -> scalar value in A (no array decay)
+; emit_load_var: A=slot -> scalar value in A (X=hi for 32-bit) (no array decay)
 emit_load_var:
         sta tmp_r & $ffff
+        jsr get_var_ty
+        jsr is32ty
+        bne elv_32
+        lda tmp_r & $ffff
         jsr get_var_glob
         bne elv_g
         lda tmp_r & $ffff
         jmp emit_load_local
 elv_g:  lda tmp_r & $ffff
         jmp emit_lda_global
-; emit_store_var: A=slot; value on top of stack
+elv_32: lda tmp_r & $ffff
+        jsr get_var_glob
+        bne elv32_g
+        lda tmp_r & $ffff
+        jmp emit_load_local32
+elv32_g:
+        lda tmp_r & $ffff
+        jmp emit_lda_global32
+
+; emit_load_local32: A=slot -> A=lo, X=hi
+emit_load_local32:
+        jsr slot_off16             ; (slot also in tmp_r; stack must stay balanced)
+        pha
+        ldx #(as_load_fp & $ffff)
+        ldy #as_load_fp_len
+        jsr write_out
+        ldx #(as_clc & $ffff)
+        ldy #as_clc_len
+        jsr write_out
+        ldx #(as_adc & $ffff)
+        ldy #as_adc_len
+        jsr write_out
+        pla
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        ldx #(as_tax & $ffff)
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_lda_absx & $ffff)
+        ldy #as_lda_absx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        ldx #(as_lda_absx2 & $ffff)
+        ldy #as_lda_absx2_len
+        jsr write_out
+        ldx #(as_tax & $ffff)
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jmp write_out
+
+; emit_lda_global32: A=slot -> A=lo, X=hi
+emit_lda_global32:
+        pha
+        ldx #(as_lda_sym & $ffff)
+        ldy #as_lda_sym_len
+        jsr write_out
+        pla
+        pha
+        jsr emit_name_slot
+        ldx #(as_sym_post_abs & $ffff)
+        ldy #as_sym_post_abs_len
+        jsr write_out
+        pla
+        pha
+        ldx #(as_ldx_sym & $ffff)
+        ldy #as_ldx_sym_len
+        jsr write_out
+        pla
+        jsr emit_name_slot
+        ldx #(as_plus2_post & $ffff)
+        ldy #as_plus2_post_len
+        jmp write_out
+; emit_store_var: A=slot; value on top of stack ([hi][lo] for 32-bit)
 emit_store_var:
         sta tmp_r & $ffff
+        jsr get_var_ty
+        jsr is32ty
+        bne esv_32
+        lda tmp_r & $ffff
         jsr get_var_glob
         bne esv_g
         lda tmp_r & $ffff
@@ -2121,6 +2701,72 @@ esv_g:  ldx #(as_pla & $ffff)
         jsr write_out
         lda tmp_r & $ffff
         jmp emit_sta_global
+esv_32: lda tmp_r & $ffff
+        jsr get_var_glob
+        bne esv32_g
+        lda tmp_r & $ffff
+        jmp emit_store_local32
+esv32_g:
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        lda tmp_r & $ffff
+        jsr emit_sta_global
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        lda tmp_r & $ffff
+        pha
+        ldx #(as_sta_sym2 & $ffff)
+        ldy #as_sta_sym2_len
+        jsr write_out
+        pla
+        jsr emit_name_slot
+        ldx #(as_plus2_post & $ffff)
+        ldy #as_plus2_post_len
+        jmp write_out
+
+; emit_store_local32: A=slot; value on stack [hi][lo] (top=lo)
+emit_store_local32:
+        jsr slot_off16             ; (slot also in tmp_r; stack must stay balanced)
+        pha
+        ldx #(as_load_fp & $ffff)
+        ldy #as_load_fp_len
+        jsr write_out
+        ldx #(as_clc & $ffff)
+        ldy #as_clc_len
+        jsr write_out
+        ldx #(as_adc & $ffff)
+        ldy #as_adc_len
+        jsr write_out
+        pla
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        ldx #(as_tax & $ffff)
+        ldy #as_tax_len
+        jsr write_out
+        ; stack top is [hi][lo] (lo first): pla/sta, pla, inx2/sta — the old
+        ; phx/plx here stored the address instead of the value (D140)
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        ldx #(as_sta_absx & $ffff)
+        ldy #as_sta_absx_len
+        jsr write_out
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        ldx #(as_inx & $ffff)
+        ldy #as_inx_len
+        jsr write_out
+        ldx #(as_inx & $ffff)
+        ldy #as_inx_len
+        jsr write_out
+        ldx #(as_sta_absx & $ffff)
+        ldy #as_sta_absx_len
+        jmp write_out
 ; deref/store-at: A or X = address
 emit_deref_word:                ; A=addr -> A=word (DBR); clobbers X
         ldx #(as_tax & $ffff)
@@ -2263,21 +2909,26 @@ eb_sub: ldx #(as_stx_tmp & $ffff)
 eb_mul: ldx #(as_jsr_mul & $ffff)
         ldy #as_jsr_mul_len
         jmp write_out
-eb_div: pha
-        ldx #(as_txa & $ffff)
-        ldy #as_txa_len
-        jsr write_out
-        jsr emit_plx
+eb_div: lda uns16 & $ffff
+        bne eb_divu
         ldx #(as_jsr_div & $ffff)
         ldy #as_jsr_div_len
         jmp write_out
-eb_mod: pha
-        ldx #(as_txa & $ffff)
-        ldy #as_txa_len
-        jsr write_out
-        jsr emit_plx
+eb_divu:
+        ldx #(as_jsr_udiv16 & $ffff)
+        ldy #as_jsr_udiv16_len
+        jmp write_out
+eb_mod: lda uns16 & $ffff
+        bne eb_modu
         ldx #(as_jsr_div & $ffff)
         ldy #as_jsr_div_len
+        jsr write_out
+        ldx #(as_lda_rem & $ffff)
+        ldy #as_lda_rem_len
+        jmp write_out
+eb_modu:
+        ldx #(as_jsr_udiv16 & $ffff)
+        ldy #as_jsr_udiv16_len
         jsr write_out
         ldx #(as_lda_rem & $ffff)
         ldy #as_lda_rem_len
@@ -2300,19 +2951,11 @@ eb_xor: ldx #(as_stx_tmp & $ffff)
         ldx #(as_eor_mem & $ffff)
         ldy #as_eor_mem_len
         jmp write_out
-eb_shl: pha
-        ldx #(as_txa & $ffff)
-        ldy #as_txa_len
-        jsr write_out
-        jsr emit_plx
+eb_shl:
         ldx #(as_jsr_shl & $ffff)
         ldy #as_jsr_shl_len
         jmp write_out
-eb_shr: pha
-        ldx #(as_txa & $ffff)
-        ldy #as_txa_len
-        jsr write_out
-        jsr emit_plx
+eb_shr:
         ldx #(as_jsr_shr & $ffff)
         ldy #as_jsr_shr_len
         jmp write_out
@@ -2506,6 +3149,492 @@ emit_bpl_id:                    ; A = label id
         ldx #(as_crlf & $ffff)
         ldy #as_crlf_len
         jmp write_out
+
+; is32ty: A = type -> A = 1 if 32-bit (TY_LONG/TY_ULONG) else 0
+is32ty:
+        cmp #TY_LONG
+        beq i32_y
+        cmp #TY_ULONG
+        beq i32_y
+        lda #0
+        rts
+i32_y:  lda #1
+        rts
+
+; emit_sext: runtime A (16-bit) -> X = sign extension (for int->long promotion)
+emit_sext:
+        jsr emit_new_label
+        sta x_skip & $ffff
+        ldx #(as_cmpi_pre & $ffff)
+        ldy #as_cmpi_pre_len
+        jsr write_out
+        lda #$8000
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        lda x_skip & $ffff
+        jsr emit_bcc_id
+        ldx #(as_ldx_ffff & $ffff)
+        ldy #as_ldx_ffff_len
+        jsr write_out
+        jsr emit_new_label
+        sta x_no & $ffff
+        lda x_no & $ffff
+        jsr emit_jmp
+        lda x_skip & $ffff
+        jsr emit_label_here
+        ldx #(as_ldx0 & $ffff)
+        ldy #as_ldx0_len
+        jsr write_out
+        lda x_no & $ffff
+        jsr emit_label_here
+        rts
+
+; push_lhs: emit push of lhs value (A=lo, X=hi if lhs_ty 32-bit; else A only)
+push_lhs:
+        lda lhs_ty & $ffff
+        jsr is32ty
+        bne plh_32
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jmp write_out
+plh_32: ldx #(as_phx & $ffff)
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jmp write_out
+
+; emit_cond_pre: if expr_ty is 32-bit, fold hi into A (stx $42 / ora $42)
+emit_cond_pre:
+        lda expr_ty & $ffff
+        jsr is32ty
+        beq ecp_d
+        ldx #(as_stx_r32h & $ffff)
+        ldy #as_stx_r32h_len
+        jsr write_out
+        ldx #(as_ora_r32h & $ffff)
+        ldy #as_ora_r32h_len
+        jsr write_out
+ecp_d:  rts
+
+emit_bcc_id:                    ; A = label id
+        pha
+        ldx #(as_bcc_pre & $ffff)
+        ldy #as_bcc_pre_len
+        jsr write_out
+        pla
+        jsr emit_dec16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jmp write_out
+
+emit_bcs_id:                    ; A = label id
+        pha
+        ldx #(as_bcs_pre & $ffff)
+        ldy #as_bcs_pre_len
+        jsr write_out
+        pla
+        jsr emit_dec16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jmp write_out
+
+; emit_cmp_imm16: A = u16 -> "        cmp #$XXXX"
+emit_cmp_imm16:
+        pha
+        ldx #(as_cmpi_pre & $ffff)
+        ldy #as_cmpi_pre_len
+        jsr write_out
+        pla
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jmp write_out
+
+; emit_binop_lvl: after rhs parsed. stack: [op][lhs(2 or 4B)], A=rhs(lo),
+; X=rhs hi if 32-bit; expr_ty = rhs ty, lhs_ty cell. -> A=result (X=hi if 32)
+emit_binop_lvl:
+        lda lhs_ty & $ffff
+        jsr is32ty
+        sta lhs32 & $ffff
+        lda expr_ty & $ffff
+        jsr is32ty
+        ora lhs32 & $ffff
+        bne ebl_wide
+        ; ---- 16-bit path ----
+        lda lhs_ty & $ffff
+        cmp #TY_UINT
+        beq ebl_u16
+        lda expr_ty & $ffff
+        cmp #TY_UINT
+        beq ebl_u16
+        stz uns16 & $ffff
+        bra ebl_16
+ebl_u16:
+        lda #1
+        sta uns16 & $ffff
+ebl_16: jsr emit_plx
+        plx                     ; drop our own return addr (D137)
+        pla                     ; op (pushed by caller before the jsr)
+        phx                     ; restore return addr
+        jsr emit_binop
+        lda uns16 & $ffff
+        bne ebl_tyu
+        lda #TY_INT
+        bra ebl_tyd
+ebl_tyu:
+        lda #TY_UINT
+ebl_tyd:
+        sta expr_ty & $ffff
+        rts
+        ; ---- 32-bit path ----
+ebl_wide:
+        lda expr_ty & $ffff
+        jsr is32ty
+        bne ebl_r32
+        jsr emit_sext
+ebl_r32: ldx #(as_stx_r32h & $ffff)
+        ldy #as_stx_r32h_len
+        jsr write_out
+        ldx #(as_sta_r32 & $ffff)
+        ldy #as_sta_r32_len
+        jsr write_out
+        lda lhs32 & $ffff
+        bne ebl_l32
+        plx                     ; drop our own return addr (D137)
+        pla                     ; op
+        phx                     ; restore return addr
+        jsr emit_sext
+        ldx #(as_phx & $ffff)
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+ebl_l32: plx                     ; drop our own return addr (D137)
+        pla                     ; op
+        phx                     ; restore return addr
+        sta tmp_a & $ffff       ; write_out clobbers A; keep the op (D140)
+        ; move runtime lhs from the stack into $44/$46 (helpers are jsr'd,
+        ; so they cannot pop args themselves — D140)
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        ldx #(as_sta_dp44 & $ffff)
+        ldy #as_sta_dp44_len
+        jsr write_out
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        ldx #(as_sta_dp46 & $ffff)
+        ldy #as_sta_dp46_len
+        jsr write_out
+        lda tmp_a & $ffff
+        jsr emit_binop32
+        lda lhs_ty & $ffff
+        cmp #TY_ULONG
+        beq ebl_tul
+        lda expr_ty & $ffff
+        cmp #TY_ULONG
+        beq ebl_tul
+        lda #TY_LONG
+        bra ebl_tyd2
+ebl_tul: lda #TY_ULONG
+ebl_tyd2:
+        sta expr_ty & $ffff
+        rts
+
+; emit_binop32: A = op; stack [lhs32 lo,hi] (top=lo); rhs in $40/$42.
+; emits jsr _xxx32; result A=lo, X=hi
+emit_binop32:
+        cmp #TOK_PLUS
+        beq eb32_add
+        cmp #TOK_MINUS
+        beq eb32_sub
+        cmp #TOK_STAR
+        beq eb32_mul
+        cmp #TOK_SLASH
+        beq eb32_div
+        cmp #TOK_PCT
+        beq eb32_mod
+        cmp #TOK_AND
+        beq eb32_and
+        cmp #TOK_OR
+        beq eb32_or
+        cmp #TOK_XOR
+        beq eb32_xor
+        cmp #TOK_SHL
+        beq eb32_shl
+        cmp #TOK_SHR
+        beq eb32_shr
+        rts
+eb32_add: ldx #(as_jsr_add32 & $ffff)
+        ldy #as_jsr_add32_len
+        jmp write_out
+eb32_sub: ldx #(as_jsr_sub32 & $ffff)
+        ldy #as_jsr_sub32_len
+        jmp write_out
+eb32_mul: ldx #(as_jsr_mul32 & $ffff)
+        ldy #as_jsr_mul32_len
+        jmp write_out
+eb32_div:
+        jsr eb32_divsel
+        rts
+eb32_mod:
+        jsr eb32_divsel
+        ldx #(as_lda_dp50 & $ffff)
+        ldy #as_lda_dp50_len
+        jsr write_out
+        ldx #(as_ldx_dp52 & $ffff)
+        ldy #as_ldx_dp52_len
+        jmp write_out
+eb32_divsel:                    ; emit jsr _divmod32s or _udivmod32 by operand types
+        lda lhs_ty & $ffff
+        cmp #TY_ULONG
+        beq eb32_ud
+        lda expr_ty & $ffff
+        cmp #TY_ULONG
+        beq eb32_ud
+        ldx #(as_jsr_div32s & $ffff)
+        ldy #as_jsr_div32s_len
+        jmp write_out
+eb32_ud: ldx #(as_jsr_udiv32 & $ffff)
+        ldy #as_jsr_udiv32_len
+        jmp write_out
+eb32_and: ldx #(as_jsr_and32 & $ffff)
+        ldy #as_jsr_and32_len
+        jmp write_out
+eb32_or: ldx #(as_jsr_or32 & $ffff)
+        ldy #as_jsr_or32_len
+        jmp write_out
+eb32_xor: ldx #(as_jsr_xor32 & $ffff)
+        ldy #as_jsr_xor32_len
+        jmp write_out
+eb32_shl: ldx #(as_jsr_shl32 & $ffff)
+        ldy #as_jsr_shl32_len
+        jmp write_out
+eb32_shr: ldx #(as_jsr_shr32 & $ffff)
+        ldy #as_jsr_shr32_len
+        jmp write_out
+
+; emit_rel_op_lvl: like emit_binop_lvl but for EQ/NE/LT/LE/GT/GE -> result A = 0/1 (TY_INT)
+emit_rel_op_lvl:
+        lda lhs_ty & $ffff
+        jsr is32ty
+        sta lhs32 & $ffff
+        lda expr_ty & $ffff
+        jsr is32ty
+        ora lhs32 & $ffff
+        bne erl_wide
+        lda lhs_ty & $ffff
+        cmp #TY_UINT
+        beq erl_u
+        lda expr_ty & $ffff
+        cmp #TY_UINT
+        beq erl_u
+        jsr emit_plx
+        plx                     ; drop our own return addr (D137)
+        pla                     ; op
+        phx                     ; restore return addr
+        jsr emit_rel_op
+        bra erl_ty
+erl_u:  jsr emit_plx
+        plx
+        pla
+        phx
+        jsr emit_rel_op_u
+erl_ty: lda #TY_INT
+        sta expr_ty & $ffff
+        rts
+erl_wide:
+        lda expr_ty & $ffff
+        jsr is32ty
+        bne erl_r32
+        jsr emit_sext
+erl_r32: ldx #(as_stx_r32h & $ffff)
+        ldy #as_stx_r32h_len
+        jsr write_out
+        ldx #(as_sta_r32 & $ffff)
+        ldy #as_sta_r32_len
+        jsr write_out
+        lda lhs32 & $ffff
+        bne erl_l32
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        jsr emit_sext
+        ldx #(as_sta_dp44 & $ffff)
+        ldy #as_sta_dp44_len
+        jsr write_out
+        ldx #(as_stx_dp46 & $ffff)
+        ldy #as_stx_dp46_len
+        jsr write_out
+        bra erl_op
+erl_l32: ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        ldx #(as_sta_dp44 & $ffff)
+        ldy #as_sta_dp44_len
+        jsr write_out
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        ldx #(as_sta_dp46 & $ffff)
+        ldy #as_sta_dp46_len
+        jsr write_out
+erl_op: plx                     ; drop our own return addr (D137)
+        pla                     ; op
+        phx                     ; restore return addr
+        sta tmp_n & $ffff
+        lda lhs_ty & $ffff
+        cmp #TY_ULONG
+        beq erl_cu
+        lda expr_ty & $ffff
+        cmp #TY_ULONG
+        beq erl_cu
+        ldx #(as_jsr_cmp32s & $ffff)
+        ldy #as_jsr_cmp32s_len
+        jsr write_out
+        bra erl_br
+erl_cu: ldx #(as_jsr_cmp32u & $ffff)
+        ldy #as_jsr_cmp32u_len
+        jsr write_out
+erl_br: ; A = 0/1/2 (eq/lt/gt); branch per op to x_else (true)
+        jsr emit_new_label
+        sta x_end & $ffff
+        jsr emit_new_label
+        sta x_else & $ffff
+        jsr emit_new_label
+        sta x_no & $ffff
+        lda tmp_n & $ffff
+        cmp #TOK_EQ
+        beq erl_eq
+        cmp #TOK_NE
+        beq erl_ne
+        cmp #TOK_LT
+        beq erl_lt
+        cmp #TOK_LE
+        beq erl_le
+        cmp #TOK_GT
+        beq erl_gt
+        ; GE: code != 1
+        lda #1
+        jsr emit_cmp_imm16
+        lda x_else & $ffff
+        jsr emit_bne_id
+        jmp erl_tail
+erl_eq: lda #0
+        jsr emit_cmp_imm16
+        lda x_else & $ffff
+        jsr emit_beq_id
+        jmp erl_tail
+erl_ne: lda #0
+        jsr emit_cmp_imm16
+        lda x_else & $ffff
+        jsr emit_bne_id
+        jmp erl_tail
+erl_lt: lda #1
+        jsr emit_cmp_imm16
+        lda x_else & $ffff
+        jsr emit_beq_id
+        jmp erl_tail
+erl_le: lda #2
+        jsr emit_cmp_imm16
+        lda x_else & $ffff
+        jsr emit_bne_id
+        jmp erl_tail
+erl_gt: lda #2
+        jsr emit_cmp_imm16
+        lda x_else & $ffff
+        jsr emit_beq_id
+erl_tail:
+        lda x_no & $ffff
+        jsr emit_label_here
+        ldx #(as_lda0 & $ffff)
+        ldy #as_lda0_len
+        jsr write_out
+        lda x_end & $ffff
+        jsr emit_jmp
+        lda x_else & $ffff
+        jsr emit_label_here
+        ldx #(as_lda1 & $ffff)
+        ldy #as_lda1_len
+        jsr write_out
+        lda x_end & $ffff
+        jsr emit_label_here
+        lda #TY_INT
+        sta expr_ty & $ffff
+        rts
+
+; emit_rel_op_u: 16-bit unsigned rel op; runtime X=lhs, A=rhs (as emit_rel_op)
+emit_rel_op_u:
+        pha
+        ldx #(as_stx_tmp & $ffff)
+        ldy #as_stx_tmp_len
+        jsr write_out
+        ldx #(as_sec & $ffff)
+        ldy #as_sec_len
+        jsr write_out
+        ldx #(as_sbc_mem & $ffff)
+        ldy #as_sbc_mem_len
+        jsr write_out
+        jsr emit_new_label
+        sta x_end & $ffff
+        jsr emit_new_label
+        sta x_else & $ffff
+        jsr emit_new_label
+        sta x_no & $ffff
+        pla
+        ; A = rhs - lhs; unsigned: LT(lhs<rhs) <=> C=1 (no borrow)
+        cmp #TOK_EQ
+        beq erou_eq
+        cmp #TOK_NE
+        beq erou_ne
+        cmp #TOK_LT
+        beq erou_lt
+        cmp #TOK_LE
+        beq erou_le
+        cmp #TOK_GT
+        beq erou_gt
+        ; GE: C=1
+        lda x_else & $ffff
+        jsr emit_bcs_id
+        jmp erou_tail
+erou_eq: lda x_else & $ffff
+        jsr emit_beq_id
+        jmp erou_tail
+erou_ne: lda x_else & $ffff
+        jsr emit_bne_id
+        jmp erou_tail
+erou_lt: lda x_else & $ffff
+        jsr emit_bcs_id
+        jmp erou_tail
+erou_le: lda x_else & $ffff
+        jsr emit_bcs_id
+        lda x_else & $ffff
+        jsr emit_beq_id
+        jmp erou_tail
+erou_gt: lda x_else & $ffff
+        jsr emit_bcc_id
+        jmp erou_tail
+erou_tail:
+        lda x_no & $ffff
+        jsr emit_label_here
+        ldx #(as_lda0 & $ffff)
+        ldy #as_lda0_len
+        jsr write_out
+        lda x_end & $ffff
+        jsr emit_jmp
+        lda x_else & $ffff
+        jsr emit_label_here
+        ldx #(as_lda1 & $ffff)
+        ldy #as_lda1_len
+        jsr write_out
+        lda x_end & $ffff
+        jsr emit_label_here
+        rts
 
 ; emit_rel_op: A = op token (EQ/NE/LT/LE/GT/GE); runtime X=lhs, A=rhs
 emit_rel_op:
@@ -2748,8 +3877,12 @@ lnt_c5b: cmp #$005B             ; '['
         lda #TOK_LBRACKET
         jmp lnt_set
 lnt_c5d: cmp #$005D             ; ']'
-        bne lnt_c25
+        bne lnt_c3a
         lda #TOK_RBRACKET
+        jmp lnt_set
+lnt_c3a: cmp #$003A             ; ':'
+        bne lnt_c25
+        lda #TOK_COLON
         jmp lnt_set
 lnt_c25: cmp #$0025             ; '%'
         bne lnt_c7b
@@ -3365,36 +4498,83 @@ li_done: ldx cur_tok_len & $ffff
 kw_match:
         ldx #(kw_int & $ffff)
         jsr str_eq
-        bcs kw_i
-        ldx #(kw_void & $ffff)
+        bcc kwm1
+        jmp kw_i
+kwm1:   ldx #(kw_void & $ffff)
         jsr str_eq
-        bcs kw_v
-        ldx #(kw_return & $ffff)
+        bcc kwm2
+        jmp kw_v
+kwm2:   ldx #(kw_return & $ffff)
         jsr str_eq
-        bcs kw_r
-        ldx #(kw_if & $ffff)
+        bcc kwm3
+        jmp kw_r
+kwm3:   ldx #(kw_if & $ffff)
         jsr str_eq
-        bcs kwt_if
-        ldx #(kw_else & $ffff)
+        bcc kwm4
+        jmp kwt_if
+kwm4:   ldx #(kw_else & $ffff)
         jsr str_eq
-        bcs kw_e
-        ldx #(kw_while & $ffff)
+        bcc kwm5
+        jmp kw_e
+kwm5:   ldx #(kw_while & $ffff)
         jsr str_eq
-        bcs kw_w
-        ldx #(kw_for & $ffff)
+        bcc kwm6
+        jmp kw_w
+kwm6:   ldx #(kw_for & $ffff)
         jsr str_eq
-        bcs kw_f
-        ldx #(kw_char & $ffff)
+        bcc kwm7
+        jmp kw_f
+kwm7:   ldx #(kw_char & $ffff)
         jsr str_eq
-        bcs kw_c
-        ldx #(kw_break & $ffff)
+        bcc kwm8
+        jmp kw_c
+kwm8:   ldx #(kw_break & $ffff)
         jsr str_eq
-        bcs kw_b
-        ldx #(kw_cont & $ffff)
+        bcc kwm9
+        jmp kw_b
+kwm9:   ldx #(kw_cont & $ffff)
         jsr str_eq
-        bcs kw_cc
-        lda #TOK_IDENT
+        bcc kwmA
+        jmp kw_cc
+kwmA:   ldx #(kw_do & $ffff)
+        jsr str_eq
+        bcc kwmB
+        jmp kwt_do
+kwmB:   ldx #(kw_switch & $ffff)
+        jsr str_eq
+        bcc kwmC
+        jmp kwt_sw
+kwmC:   ldx #(kw_case & $ffff)
+        jsr str_eq
+        bcc kwmD
+        jmp kwt_ca
+kwmD:   ldx #(kw_default & $ffff)
+        jsr str_eq
+        bcc kwmE
+        jmp kwt_df
+kwmE:   ldx #(kw_goto & $ffff)
+        jsr str_eq
+        bcc kwmF
+        jmp kwt_gt
+kwmF:   ldx #(kw_long & $ffff)
+        jsr str_eq
+        bcc kwmG
+        jmp kwt_lng
+kwmG:   ldx #(kw_unsigned & $ffff)
+        jsr str_eq
+        bcc kwmH
+        jmp kwt_uns
+kwmH:   ldx #(kw_signed & $ffff)
+        jsr str_eq
+        bcc kwmI
+        jmp kwt_sgn
+kwmI:   ldx #(kw_short & $ffff)
+        jsr str_eq
+        bcc kwmZ
+        jmp kwt_sht
+kwmZ:   lda #TOK_IDENT
         rts
+
 kw_i:   lda #TOK_KW_INT
         rts
 kw_v:   lda #TOK_KW_VOID
@@ -3414,6 +4594,24 @@ kw_c:   lda #TOK_KW_CHAR
 kw_b:   lda #TOK_KW_BREAK
         rts
 kw_cc:  lda #TOK_KW_CONT
+        rts
+kwt_do: lda #TOK_KW_DO
+        rts
+kwt_sw: lda #TOK_KW_SWITCH
+        rts
+kwt_ca: lda #TOK_KW_CASE
+        rts
+kwt_df: lda #TOK_KW_DEFAULT
+        rts
+kwt_gt: lda #TOK_KW_GOTO
+        rts
+kwt_lng: lda #TOK_KW_LONG
+        rts
+kwt_uns: lda #TOK_KW_UNSIGNED
+        rts
+kwt_sgn: lda #TOK_KW_SIGNED
+        rts
+kwt_sht: lda #TOK_KW_SHORT
         rts
 
 str_eq:
@@ -3716,6 +4914,7 @@ emit_cond_false_jmp:            ; A = cond; emits cmp #0 / beq Lc<id> (id in A o
         ; emit_cond_false_jmp? Redefine: on entry A = cond value, label id in
         ; cond_lbl cell. Emits: pha? -- cond in A; cmp #0; beq Lc<cond_lbl>
         sta tmp_a & $ffff               ; save cond (cmp clobbers A)
+        jsr emit_cond_pre
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
@@ -3746,6 +4945,7 @@ ecf_taken:
         rts
 
 emit_logical_not:               ; runtime A = x -> A = (x==0)
+        jsr emit_cond_pre
         jsr emit_new_label
         sta x_end & $ffff
         jsr emit_new_label
@@ -3835,10 +5035,7 @@ emit_store_local:               ; A = slot; runtime value on top of stack
         pla
         rts
 
-emit_store_var_pb:              ; runtime value in A; store to var named in var_name_sv
-        ldx #(as_pha & $ffff)
-        ldy #as_pha_len
-        jsr write_out
+emit_store_var_pb:              ; runtime value in A (X=hi if 32-bit); store to var in var_name_sv
         ldy #0
 esvp_cp:
         lda var_name_sv & $ffff,y
@@ -3851,7 +5048,31 @@ esvp_cd:
         jsr add_var_lookup
         bcc esvp_1
         jmp fail_syntax
-esvp_1: jsr emit_store_var
+esvp_1: sta cur_slot & $ffff
+        jsr get_var_ty
+        sta lhs_ty & $ffff
+        jsr is32ty
+        bne esvp_32
+        ; 16-bit lhs: truncate if rhs was 32 (A=lo), push word
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        bra esvp_st
+esvp_32: ; 32-bit lhs: extend rhs if 16-bit
+        lda expr_ty & $ffff
+        jsr is32ty
+        bne esvp_p32
+        jsr emit_sext
+esvp_p32:
+        ldx #(as_phx & $ffff)
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+esvp_st:
+        lda cur_slot & $ffff
+        jsr emit_store_var
         clc
         rts
 
@@ -3860,7 +5081,13 @@ emit_helpers:                   ; runtime support routines + DATA cells
         ldy #hlp_text_len
         jsr write_out
         bcs eh_fail
-        clc
+        lda used_long & $ffff
+        beq eh32_ok
+        ldx #(hlp_text32 & $ffff)
+        ldy #hlp_text32_len
+        jsr write_out
+        bcs eh_fail
+eh32_ok: clc
         rts
 eh_fail:
         sec
@@ -3938,6 +5165,24 @@ decl_ty:      .word 0               ; base type across lexer calls (tmp_a is clo
 loop_depth:   .word 0
 loop_cont:    .res 16
 loop_brk:     .res 16
+loop_kind:    .res 8                 ; per frame: 1=loop, 2=switch
+loop_k:       .word 0               ; kind arg for loop_push
+sw_t:         .word 0               ; switch: pending test-chain label
+sw_end:       .word 0               ; switch: end/break label
+sw_def:       .word 0               ; switch: default body label
+sw_case:      .word 0               ; switch: current case body label
+sw_haved:     .word 0               ; switch: a default was seen
+lhs_ty:       .word 0               ; type of lhs operand at a binop level
+val_sv:       .word 0               ; compile-time save of runtime value lo
+val_svh:      .word 0               ; compile-time save of runtime value hi
+used_long:    .word 0               ; program uses 32-bit types -> emit 32-bit helpers
+lhs32:        .word 0               ; 1 if lhs is 32-bit
+uns16:        .word 0               ; 1 if a 16-bit binop is unsigned
+lbl_do:       .word 0               ; do-while: body-top label
+lab_cnt:      .word 0               ; user labels: count
+lab_i:        .word 0               ; user labels: scan index
+lab_names:    .res 16 * 32
+lab_ids:      .res 16 * 2
 sub_ty:       .word 0
 sub_glob:     .word 0
 lbl_incr:     .word 0
@@ -3963,6 +5208,15 @@ kw_for:       .byte "for", 0
 kw_char:      .byte "char", 0
 kw_break:     .byte "break", 0
 kw_cont:      .byte "continue", 0
+kw_do:        .byte "do", 0
+kw_switch:    .byte "switch", 0
+kw_case:      .byte "case", 0
+kw_default:   .byte "default", 0
+kw_goto:      .byte "goto", 0
+kw_long:      .byte "long", 0
+kw_unsigned:  .byte "unsigned", 0
+kw_signed:    .byte "signed", 0
+kw_short:     .byte "short", 0
 
 hdr1:   .byte "        .setcpu ", 34, "65816", 34, 13, 10
 hdr1_len = *-hdr1
@@ -4115,6 +5369,84 @@ as_jsr_shl_len = *-as_jsr_shl
 as_jsr_shr: .byte "        jsr _shr16", 13, 10
 as_jsr_shr_len = *-as_jsr_shr
 
+as_phx: .byte "        phx", 13, 10
+as_phx_len = *-as_phx
+as_inx: .byte "        inx", 13, 10
+as_inx_len = *-as_inx
+as_sta_r32: .byte "        sta $40", 13, 10
+as_sta_r32_len = *-as_sta_r32
+as_stx_r32h: .byte "        stx $42", 13, 10
+as_stx_r32h_len = *-as_stx_r32h
+as_ora_r32h: .byte "        ora $42", 13, 10
+as_ora_r32h_len = *-as_ora_r32h
+as_lda_absx2: .byte "        lda a:$0002,x", 13, 10
+as_lda_absx2_len = *-as_lda_absx2
+as_ldx0: .byte "        ldx #$0000", 13, 10
+as_ldx0_len = *-as_ldx0
+as_ldx_ffff: .byte "        ldx #$FFFF", 13, 10
+as_ldx_ffff_len = *-as_ldx_ffff
+as_bcc_pre: .byte "        bcc Lc"
+as_bcc_pre_len = *-as_bcc_pre
+as_bcs_pre: .byte "        bcs Lc"
+as_bcs_pre_len = *-as_bcs_pre
+as_dword0: .byte "        .dword 0", 13, 10
+as_dword0_len = *-as_dword0
+as_ldx_sym: .byte "        ldx _"
+as_ldx_sym_len = *-as_ldx_sym
+as_sta_sym2: .byte "        sta _"
+as_sta_sym2_len = *-as_sta_sym2
+as_plus2_post: .byte "+2 & $ffff", 13, 10
+as_plus2_post_len = *-as_plus2_post
+as_jsr_add32: .byte "        jsr _add32", 13, 10
+as_jsr_add32_len = *-as_jsr_add32
+as_jsr_sub32: .byte "        jsr _sub32", 13, 10
+as_jsr_sub32_len = *-as_jsr_sub32
+as_jsr_mul32: .byte "        jsr _mul32", 13, 10
+as_jsr_mul32_len = *-as_jsr_mul32
+as_jsr_div32s: .byte "        jsr _divmod32s", 13, 10
+as_jsr_div32s_len = *-as_jsr_div32s
+as_jsr_udiv32: .byte "        jsr _udivmod32", 13, 10
+as_jsr_udiv32_len = *-as_jsr_udiv32
+as_jsr_and32: .byte "        jsr _and32", 13, 10
+as_jsr_and32_len = *-as_jsr_and32
+as_jsr_or32: .byte "        jsr _or32", 13, 10
+as_jsr_or32_len = *-as_jsr_or32
+as_jsr_xor32: .byte "        jsr _xor32", 13, 10
+as_jsr_xor32_len = *-as_jsr_xor32
+as_jsr_shl32: .byte "        jsr _shl32", 13, 10
+as_jsr_shl32_len = *-as_jsr_shl32
+as_jsr_shr32: .byte "        jsr _shr32", 13, 10
+as_jsr_shr32_len = *-as_jsr_shr32
+as_jsr_neg32: .byte "        jsr _neg32", 13, 10
+as_jsr_neg32_len = *-as_jsr_neg32
+as_jsr_not32: .byte "        jsr _not32", 13, 10
+as_jsr_not32_len = *-as_jsr_not32
+as_jsr_cmp32s: .byte "        jsr _cmp32s", 13, 10
+as_jsr_cmp32s_len = *-as_jsr_cmp32s
+as_jsr_cmp32u: .byte "        jsr _cmp32u", 13, 10
+as_jsr_cmp32u_len = *-as_jsr_cmp32u
+as_jsr_udiv16: .byte "        jsr _udivmod", 13, 10
+as_jsr_udiv16_len = *-as_jsr_udiv16
+as_jsr_inc32: .byte "        jsr _inc32", 13, 10
+as_jsr_inc32_len = *-as_jsr_inc32
+as_jsr_dec32: .byte "        jsr _dec32", 13, 10
+as_jsr_dec32_len = *-as_jsr_dec32
+as_lda_dp50: .byte "        lda $50", 13, 10
+as_lda_dp50_len = *-as_lda_dp50
+as_ldx_dp52: .byte "        ldx $52", 13, 10
+as_ldx_dp52_len = *-as_ldx_dp52
+as_sta_dp44: .byte "        sta $44", 13, 10
+as_sta_dp44_len = *-as_sta_dp44
+as_sta_dp46: .byte "        sta $46", 13, 10
+as_sta_dp46_len = *-as_sta_dp46
+as_stx_dp46: .byte "        stx $46", 13, 10
+as_stx_dp46_len = *-as_stx_dp46
+as_lda_sw: .byte "        lda _sw_val & $ffff", 13, 10
+as_lda_sw_len = *-as_lda_sw
+as_sta_sw: .byte "        sta _sw_val & $ffff", 13, 10
+as_sta_sw_len = *-as_sta_sw
+as_cmpi_pre: .byte "        cmp #$"
+as_cmpi_pre_len = *-as_cmpi_pre
 as_lda_rem: .byte "        lda _tmp_rem & $ffff", 13, 10
 as_lda_rem_len = *-as_lda_rem
 as_lda_dbrx: .byte "        lda d:$0000,x", 13, 10   ; abs,X = DBR-relative
@@ -4152,8 +5484,16 @@ as_sym_post_len = *-as_sym_post
 as_sym_post_abs: .byte " & $ffff", 13, 10
 as_sym_post_abs_len = *-as_sym_post_abs
 
-hlp_text: .byte "        .segment ",34,"DATA",34,"", 13, 10, "_fp:    .word 0", 13, 10, "_tmp_rhs: .word 0", 13, 10, "_tmp_rem: .word 0", 13, 10, "        .segment ",34,"CODE",34,"", 13, 10, "_mul16:", 13, 10, "        stx $20", 13, 10, "        sta $22", 13, 10, "        stz $24", 13, 10, "        ldy #16", 13, 10, "m16_l:  lsr $22", 13, 10, "        bcc m16_s", 13, 10, "        lda $24", 13, 10, "        clc", 13, 10, "        adc $20", 13, 10, "        sta $24", 13, 10, "m16_s:  asl $20", 13, 10, "        dey", 13, 10, "        bne m16_l", 13, 10, "        lda $24", 13, 10, "        rts", 13, 10, "_udivmod:", 13, 10, "        sta $32", 13, 10, "        stx $30", 13, 10, "        stz $34", 13, 10, "        stz $36", 13, 10, "        stz $38", 13, 10, "        ldy #16", 13, 10, "ud_l:   asl $30", 13, 10, "        rol $34", 13, 10, "        rol $36", 13, 10, "        bcc ud_chk", 13, 10, "        bra ud_sub", 13, 10, "ud_chk: lda $36", 13, 10, "        bne ud_sub", 13, 10, "        lda $34", 13, 10, "        cmp $32", 13, 10, "        bcc ud_no", 13, 10, "ud_sub: lda $34", 13, 10, "        sec", 13, 10, "        sbc $32", 13, 10, "        sta $34", 13, 10, "        lda $36", 13, 10, "        sbc #$00", 13, 10, "        sta $36", 13, 10, "        sec", 13, 10, "        bra ud_q", 13, 10, "ud_no:  clc", 13, 10, "ud_q:   rol $38", 13, 10, "        dey", 13, 10, "        bne ud_l", 13, 10, "        lda $34", 13, 10, "        sta _tmp_rem & $ffff", 13, 10, "        lda $38", 13, 10, "        rts", 13, 10, "_divmod16s:", 13, 10, "        stx $20", 13, 10, "        sta $22", 13, 10, "        stz $24", 13, 10, "        lda $20", 13, 10, "        bpl ds1", 13, 10, "        inc $24", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $20", 13, 10, "ds1:    lda $22", 13, 10, "        bpl ds2", 13, 10, "        lda $24", 13, 10, "        ora #2", 13, 10, "        sta $24", 13, 10, "        lda $22", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $22", 13, 10, "ds2:    ldx $20", 13, 10, "        lda $22", 13, 10, "        jsr _udivmod", 13, 10, "        sta $26", 13, 10, "        lda $24", 13, 10, "        and #3", 13, 10, "        cmp #1", 13, 10, "        beq ds_qn", 13, 10, "        cmp #2", 13, 10, "        beq ds_qn", 13, 10, "        bra ds_qok", 13, 10, "ds_qn:  lda $26", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $26", 13, 10, "ds_qok: lda $24", 13, 10, "        and #1", 13, 10, "        beq ds_rok", 13, 10, "        lda _tmp_rem & $ffff", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta _tmp_rem & $ffff", 13, 10, "ds_rok: lda $26", 13, 10, "        rts", 13, 10, "_shl16:", 13, 10, "        stx $20", 13, 10, "        and #$000F", 13, 10, "        beq shl_d", 13, 10, "        tay", 13, 10, "shl_l:  asl $20", 13, 10, "        dey", 13, 10, "        bne shl_l", 13, 10, "        lda $20", 13, 10, "shl_d:  rts", 13, 10, "_shr16:", 13, 10, "        stx $20", 13, 10, "        and #$000F", 13, 10, "        beq shr_d", 13, 10, "        tay", 13, 10, "shr_l:  lsr $20", 13, 10, "        dey", 13, 10, "        bne shr_l", 13, 10, "        lda $20", 13, 10, "shr_d:  rts", 13, 10
+hlp_text: .byte "        .segment ",34,"DATA",34,"", 13, 10, "_fp:    .word 0", 13, 10, "_tmp_rhs: .word 0", 13, 10, "_tmp_rem: .word 0", 13, 10, "_sw_val: .word 0", 13, 10, "        .segment ",34,"CODE",34,"", 13, 10, "_mul16:", 13, 10, "        stx $20", 13, 10, "        sta $22", 13, 10, "        stz $24", 13, 10, "        ldy #16", 13, 10, "m16_l:  lsr $22", 13, 10, "        bcc m16_s", 13, 10, "        lda $24", 13, 10, "        clc", 13, 10, "        adc $20", 13, 10, "        sta $24", 13, 10, "m16_s:  asl $20", 13, 10, "        dey", 13, 10, "        bne m16_l", 13, 10, "        lda $24", 13, 10, "        rts", 13, 10, "_udivmod:", 13, 10, "        sta $32", 13, 10, "        stx $30", 13, 10, "        stz $34", 13, 10, "        stz $36", 13, 10, "        stz $38", 13, 10, "        ldy #16", 13, 10, "ud_l:   asl $30", 13, 10, "        rol $34", 13, 10, "        rol $36", 13, 10, "        bcc ud_chk", 13, 10, "        bra ud_sub", 13, 10, "ud_chk: lda $36", 13, 10, "        bne ud_sub", 13, 10, "        lda $34", 13, 10, "        cmp $32", 13, 10, "        bcc ud_no", 13, 10, "ud_sub: lda $34", 13, 10, "        sec", 13, 10, "        sbc $32", 13, 10, "        sta $34", 13, 10, "        lda $36", 13, 10, "        sbc #$00", 13, 10, "        sta $36", 13, 10, "        sec", 13, 10, "        bra ud_q", 13, 10, "ud_no:  clc", 13, 10, "ud_q:   rol $38", 13, 10, "        dey", 13, 10, "        bne ud_l", 13, 10, "        lda $34", 13, 10, "        sta _tmp_rem & $ffff", 13, 10, "        lda $38", 13, 10, "        rts", 13, 10, "_divmod16s:", 13, 10, "        stx $20", 13, 10, "        sta $22", 13, 10, "        stz $24", 13, 10, "        lda $20", 13, 10, "        bpl ds1", 13, 10, "        inc $24", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $20", 13, 10, "ds1:    lda $22", 13, 10, "        bpl ds2", 13, 10, "        lda $24", 13, 10, "        ora #2", 13, 10, "        sta $24", 13, 10, "        lda $22", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $22", 13, 10, "ds2:    ldx $20", 13, 10, "        lda $22", 13, 10, "        jsr _udivmod", 13, 10, "        sta $26", 13, 10, "        lda $24", 13, 10, "        and #3", 13, 10, "        cmp #1", 13, 10, "        beq ds_qn", 13, 10, "        cmp #2", 13, 10, "        beq ds_qn", 13, 10, "        bra ds_qok", 13, 10, "ds_qn:  lda $26", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $26", 13, 10, "ds_qok: lda $24", 13, 10, "        and #1", 13, 10, "        beq ds_rok", 13, 10, "        lda _tmp_rem & $ffff", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta _tmp_rem & $ffff", 13, 10, "ds_rok: lda $26", 13, 10, "        rts", 13, 10, "_shl16:", 13, 10, "        stx $20", 13, 10, "        and #$000F", 13, 10, "        beq shl_d", 13, 10, "        tay", 13, 10, "shl_l:  asl $20", 13, 10, "        dey", 13, 10, "        bne shl_l", 13, 10, "        lda $20", 13, 10, "shl_d:  rts", 13, 10, "_shr16:", 13, 10, "        stx $20", 13, 10, "        and #$000F", 13, 10, "        beq shr_d", 13, 10, "        tay", 13, 10, "shr_l:  lsr $20", 13, 10, "        dey", 13, 10, "        bne shr_l", 13, 10, "        lda $20", 13, 10, "shr_d:  rts", 13, 10
 hlp_text_len = *-hlp_text
+
+; 32-bit runtime helpers (DP scratch $40-$5F). Emitted only when the program
+; declares a long/unsigned long. ABI for _add32/_sub32/_and32/_or32/_xor32:
+; lhs on stack [lo][hi] (top=lo), rhs in $40(lo)/$42(hi) -> A=lo, X=hi.
+; _mul32/_udivmod32/_divmod32s: lhs on stack [lo][hi], rhs in A(lo)/X(hi).
+; _cmp32s/_cmp32u: lhs in $44(lo)/$46(hi), rhs in $40(lo)/$42(hi) -> A=0/1/2.
+hlp_text32: .byte "_add32:", 13, 10, "        lda $44", 13, 10, "        clc", 13, 10, "        adc $40", 13, 10, "        pha", 13, 10, "        lda $46", 13, 10, "        adc $42", 13, 10, "        tax", 13, 10, "        pla", 13, 10, "        rts", 13, 10, "_sub32:", 13, 10, "        lda $44", 13, 10, "        sec", 13, 10, "        sbc $40", 13, 10, "        pha", 13, 10, "        lda $46", 13, 10, "        sbc $42", 13, 10, "        tax", 13, 10, "        pla", 13, 10, "        rts", 13, 10, "_and32:", 13, 10, "        lda $44", 13, 10, "        and $40", 13, 10, "        pha", 13, 10, "        lda $46", 13, 10, "        and $42", 13, 10, "        tax", 13, 10, "        pla", 13, 10, "        rts", 13, 10, "_or32:", 13, 10, "        lda $44", 13, 10, "        ora $40", 13, 10, "        pha", 13, 10, "        lda $46", 13, 10, "        ora $42", 13, 10, "        tax", 13, 10, "        pla", 13, 10, "        rts", 13, 10, "_xor32:", 13, 10, "        lda $44", 13, 10, "        eor $40", 13, 10, "        pha", 13, 10, "        lda $46", 13, 10, "        eor $42", 13, 10, "        tax", 13, 10, "        pla", 13, 10, "        rts", 13, 10, "_neg32:", 13, 10, "        stx $42", 13, 10, "        sta $40", 13, 10, "        lda #$0000", 13, 10, "        sec", 13, 10, "        sbc $40", 13, 10, "        pha", 13, 10, "        lda #$0000", 13, 10, "        sbc $42", 13, 10, "        tax", 13, 10, "        pla", 13, 10, "        rts", 13, 10, "_not32:", 13, 10, "        eor #$FFFF", 13, 10, "        pha", 13, 10, "        txa", 13, 10, "        eor #$FFFF", 13, 10, "        tax", 13, 10, "        pla", 13, 10, "        rts", 13, 10, "_inc32:", 13, 10, "        stx $42", 13, 10, "        sta $40", 13, 10, "        lda $40", 13, 10, "        clc", 13, 10, "        adc #$0001", 13, 10, "        sta $40", 13, 10, "        bcc i32d", 13, 10, "        inc $42", 13, 10, "        i32d:   lda $40", 13, 10, "        ldx $42", 13, 10, "        rts", 13, 10, "_dec32:", 13, 10, "        stx $42", 13, 10, "        sta $40", 13, 10, "        lda $40", 13, 10, "        sec", 13, 10, "        sbc #$0001", 13, 10, "        sta $40", 13, 10, "        bcs d32d", 13, 10, "        dec $42", 13, 10, "        d32d:   lda $40", 13, 10, "        ldx $42", 13, 10, "        rts", 13, 10, "_mul32:", 13, 10, "        stz $48", 13, 10, "        stz $4A", 13, 10, "        ldy #32", 13, 10, "        m32_l:  lda $40", 13, 10, "        and #$0001", 13, 10, "        beq m32_s", 13, 10, "        clc", 13, 10, "        lda $48", 13, 10, "        adc $44", 13, 10, "        sta $48", 13, 10, "        lda $4A", 13, 10, "        adc $46", 13, 10, "        sta $4A", 13, 10, "        m32_s:  asl $44", 13, 10, "        rol $46", 13, 10, "        lsr $42", 13, 10, "        ror $40", 13, 10, "        dey", 13, 10, "        bne m32_l", 13, 10, "        lda $48", 13, 10, "        ldx $4A", 13, 10, "        rts", 13, 10, "_udivmod32:", 13, 10, "        stz $50", 13, 10, "        stz $52", 13, 10, "        stz $54", 13, 10, "        stz $56", 13, 10, "        stz $48", 13, 10, "        stz $4A", 13, 10, "        ldy #32", 13, 10, "        u32_l:  asl $44", 13, 10, "        rol $46", 13, 10, "        rol $50", 13, 10, "        rol $52", 13, 10, "        rol $54", 13, 10, "        rol $56", 13, 10, "        lda $54", 13, 10, "        ora $56", 13, 10, "        bne u32_sub", 13, 10, "        lda $50", 13, 10, "        cmp $40", 13, 10, "        lda $52", 13, 10, "        sbc $42", 13, 10, "        bcc u32_no", 13, 10, "        u32_sub:", 13, 10, "        lda $50", 13, 10, "        sec", 13, 10, "        sbc $40", 13, 10, "        sta $50", 13, 10, "        lda $52", 13, 10, "        sbc $42", 13, 10, "        sta $52", 13, 10, "        lda $54", 13, 10, "        sbc #$0000", 13, 10, "        sta $54", 13, 10, "        lda $56", 13, 10, "        sbc #$0000", 13, 10, "        sta $56", 13, 10, "        sec", 13, 10, "        bra u32_q", 13, 10, "        u32_no: clc", 13, 10, "        u32_q:  rol $48", 13, 10, "        rol $4A", 13, 10, "        dey", 13, 10, "        bne u32_l", 13, 10, "        lda $48", 13, 10, "        ldx $4A", 13, 10, "        rts", 13, 10, "_divmod32s:", 13, 10, "        stz $5C", 13, 10, "        lda $46", 13, 10, "        bpl d32s1", 13, 10, "        inc $5C", 13, 10, "        lda $44", 13, 10, "        eor #$FFFF", 13, 10, "        clc", 13, 10, "        adc #$0001", 13, 10, "        sta $44", 13, 10, "        lda $46", 13, 10, "        eor #$FFFF", 13, 10, "        adc #$0000", 13, 10, "        sta $46", 13, 10, "        d32s1:  lda $40", 13, 10, "        bpl d32s2", 13, 10, "        lda $5C", 13, 10, "        ora #$0002", 13, 10, "        sta $5C", 13, 10, "        lda $40", 13, 10, "        eor #$FFFF", 13, 10, "        clc", 13, 10, "        adc #$0001", 13, 10, "        sta $40", 13, 10, "        lda $42", 13, 10, "        eor #$FFFF", 13, 10, "        adc #$0000", 13, 10, "        sta $42", 13, 10, "        d32s2:  jsr _udivmod32", 13, 10, "        sta $48", 13, 10, "        stx $4A", 13, 10, "        lda $5C", 13, 10, "        and #$0003", 13, 10, "        cmp #$0001", 13, 10, "        beq d32qn", 13, 10, "        cmp #$0002", 13, 10, "        beq d32qn", 13, 10, "        bra d32qok", 13, 10, "        d32qn:  lda $48", 13, 10, "        ldx $4A", 13, 10, "        jsr _neg32", 13, 10, "        sta $48", 13, 10, "        stx $4A", 13, 10, "        d32qok: lda $5C", 13, 10, "        and #$0001", 13, 10, "        beq d32rok", 13, 10, "        lda $50", 13, 10, "        ldx $52", 13, 10, "        jsr _neg32", 13, 10, "        sta $50", 13, 10, "        stx $52", 13, 10, "        d32rok: lda $48", 13, 10, "        ldx $4A", 13, 10, "        rts", 13, 10, "_cmp32s:", 13, 10, "        lda $44", 13, 10, "        sec", 13, 10, "        sbc $40", 13, 10, "        sta $48", 13, 10, "        lda $46", 13, 10, "        sbc $42", 13, 10, "        sta $4A", 13, 10, "        lda $4A", 13, 10, "        ora $48", 13, 10, "        beq c32s_eq", 13, 10, "        lda $4A", 13, 10, "        bmi c32s_lt", 13, 10, "        lda #$0002", 13, 10, "        rts", 13, 10, "        c32s_eq: lda #$0000", 13, 10, "        rts", 13, 10, "        c32s_lt: lda #$0001", 13, 10, "        rts", 13, 10, "_cmp32u:", 13, 10, "        lda $44", 13, 10, "        sec", 13, 10, "        sbc $40", 13, 10, "        sta $48", 13, 10, "        lda $46", 13, 10, "        sbc $42", 13, 10, "        sta $4A", 13, 10, "        bcc c32u_lt", 13, 10, "        lda $4A", 13, 10, "        ora $48", 13, 10, "        beq c32u_eq", 13, 10, "        lda #$0002", 13, 10, "        rts", 13, 10, "        c32u_eq: lda #$0000", 13, 10, "        rts", 13, 10, "        c32u_lt: lda #$0001", 13, 10, "        rts", 13, 10, "_shl32:", 13, 10, "        lda $40", 13, 10, "        and #$001F", 13, 10, "        tay", 13, 10, "        beq sh32_d", 13, 10, "        sh32_l: asl $44", 13, 10, "        rol $46", 13, 10, "        dey", 13, 10, "        bne sh32_l", 13, 10, "        sh32_d: lda $44", 13, 10, "        ldx $46", 13, 10, "        rts", 13, 10, "_shr32:", 13, 10, "        lda $40", 13, 10, "        and #$001F", 13, 10, "        tay", 13, 10, "        beq sr32_d", 13, 10, "        sr32_l: lsr $46", 13, 10, "        ror $44", 13, 10, "        dey", 13, 10, "        bne sr32_l", 13, 10, "        sr32_d: lda $44", 13, 10, "        ldx $46", 13, 10, "        rts", 13, 10
+hlp_text32_len = *-hlp_text32
 
 ed_divs: .word 10000, 1000, 100, 10, 1
 
