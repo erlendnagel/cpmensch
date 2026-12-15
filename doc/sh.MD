@@ -1,60 +1,91 @@
-SH(1) -- CP/Mensch Phase 2 shell
+# SH(1) - CP/Mensch Command Shell
 
-NAME
-    sh - command interpreter (/bin/sh.x65, boot task)
+## NAME
 
-SYNOPSIS
-    sh            (started automatically at boot as /bin/sh.x65)
+**sh** — native command interpreter and scripting shell for CP/Mensch
 
-DESCRIPTION
-    sh reads command lines from the console (fd 0), prints a prompt
-    (`<cwd>> `, the current directory from IO_GETWD), and executes each
-    line. At boot it first runs /etc/rc.cmd once (each line as a
-    command). The line editor supports backspace (0x08/0x7F) and a
-    5-entry history ring: 0x11 recalls an older line, 0x12 a newer one;
-    accepted lines are pushed onto the ring.
+## SYNOPSIS
 
-    Word expansion (canvas 28): double/single quotes group words,
-    backslash escapes the next character, `$name`/`${name}` expand
-    shell variables, `$0..$9`/`$#`/`$?` expand positional parameters and
-    status, and a trailing path component containing `*`/`?` is globbed
-    against the directory (IO_CTL REWIND/READDIR + wildcard match,
-    sorted; a pattern with no match stays literal). Globbing is disabled
-    on `let` and `test` lines, where `*` is an operator.
+```sh
+sh
+```
 
-    Commands: a word with a `/` is a path; a bare word resolves to
-    /bin/<word>.rc first (script) then /bin/<word>.x65 (executable).
-    Scripts run with `$0` = path, `$1..` = arguments, `$#` = argc; the
-    caller's cwd and parameters are saved/restored around the call.
-    External commands run via PROC_NEW and are waited with PROC_WAIT;
-    `$?` is the last command's exit status. Pipes `a | b` (up to 4
-    stages) connect stages through IO_PIPE; `for name in w1 w2 ... {
-    body }` iterates with `$name` bound per iteration.
+## DESCRIPTION
 
-    Builtins:
-        true / false        exit status 0 / 1
-        unset NAME          remove a variable
-        return [n]          stop the current script line; `$?` = n
-        read NAME           read one console line into NAME
-        let NAME = expr     bind NAME to a u16 expression; expr supports
-                            + - * /, parentheses, variables and numbers
-        test ...            set `$?` only:
-                            test w            w non-empty
-                            test -z w / -n w  empty / non-empty
-                            test -e/-f/-d/-s p   exists / file / dir / non-empty
-                            test a OP b       OP in -eq -ne -lt -le -gt -ge
-                            (string compare for -eq/-ne, numeric otherwise)
-        if COND { then } [else { else }]   single-line if/else; COND is a
-                            pipeline whose `$?` picks the branch
+**sh** (`sh.x65`) is the native command shell for CP/Mensch. At startup, it duplicates standard output (`fd 1`) onto standard error (`fd 2`), executes `/etc/rc.cmd` once if present, and enters an interactive read-eval-print loop displaying the current working directory followed by `> ` (e.g., `/> `).
 
-    Errors are printed on fd 1 as `sh: not found`, `sh: syntax error`,
-    etc., and set `$?`.
+Commands are resolved in the following order:
+1. Built-in shell commands executed in-process.
+2. `.rc` shell scripts (if the command contains `/`, `<path>` then `<path>.rc`; otherwise `/bin/<word>.rc`), executed in-process with isolated `$0`–`$9` positional parameters and working directory (`cwd`) restoration on exit.
+3. External `.x65` executables spawned via `PROC_NEW` (which searches `/bin` when no `/` is present) and waited via `PROC_WAIT`.
 
-EXAMPLES
-    let x = 2 + 3 * 2      -> x = 14
-    test $x -gt 10         -> $? = 0
-    if true { echo yes } else { echo no }
-    ls /etc/*.cmd          -> lists /etc/rc.cmd
+## INTERACTIVE LINE EDITOR
 
-SEE ALSO
-    ls(1), cat(1), type(1), ps(1), mem(1)
+* **Editing:** Echoes printable characters (`>= $20`), supports Backspace (`$08`) and Delete (`$7F`), and executes on CR (`$0D`) or LF (`$0A`).
+* **History:** Maintains a 5-entry circular history ring (up to 255 characters per entry) for non-empty interactive lines, navigated with Up Arrow (`$11`) and Down Arrow (`$12`).
+
+## SYNTAX & EXPANSIONS
+
+### Comments, Quoting, and Escaping
+* **Comments:** `#` outside quotes begins a comment to end-of-line.
+* **Quoting:** Single quotes (`'...'`) preserve all characters literally (including `$`, `*`, `?`, and spaces). Double quotes (`"..."`) preserve spaces and glob characters literally while still allowing `$` parameter/variable expansion.
+* **Escapes:** Backslash (`\X`) escapes the following character as a literal.
+
+### Variables & Special Parameters
+* `$name` / `${name}` — Expands a shell variable (up to 8 active variables; 15-character names, 127-character values). Unset variables expand to empty string.
+* `$0`–`$9` — Positional parameters (`$0` is the script path; `$1`–`$9` are script arguments).
+* `$#` — Number of positional parameters (`argc`).
+* `$?` — Exit status of the most recently executed pipeline, external command, or built-in.
+
+### Filename Globbing
+Unquoted words containing `*` or `?` match directory entries in the target directory (last path component only), sorted lexicographically (up to 32 matches, 31-character names). If no entries match, the pattern passes through literally. Globbing is automatically suppressed for `let` and `test` commands.
+
+### Redirections & Pipelines
+* **`< file`** — Redirects standard input (`fd 0`) from `file`.
+* **`> file`** — Redirects standard output (`fd 1`) to `file` (created/truncated).
+* **`>> file`** — Redirects standard output (`fd 1`) to `file` in append mode (opens and reads to EOF).
+* **`cmd1 | cmd2 [| ...]`** — Connects stages with `IO_PIPE` (up to 4 stages / 3 pipes per line). Per-stage file redirections override pipe endpoints. `$?` is set to the exit status of the final stage.
+
+### Control Flow
+* **`for ( var in w1 w2 ... ) { stmt1; stmt2 }`** — Single-line loop binding `var` to each word in the list and executing semicolon-separated statements in `{ ... }` (non-nestable).
+* **`if <cond> { then_stmts } [else { else_stmts }]`** — Single-line conditional executing `<cond>` and running `{ then_stmts }` if `$? == 0`, or `{ else_stmts }` otherwise.
+
+## BUILT-IN COMMANDS
+
+* **`echo [arg ...]`** — Prints arguments separated by single spaces followed by CRLF.
+* **`cd <dir>`** — Changes the current working directory via `IO_CHDIR`.
+* **`pwd`** — Prints the current working directory (from DP `$60`) followed by CRLF.
+* **`exit`** — Terminates the shell with exit status `0`.
+* **`true`** — Sets `$? = 0`.
+* **`false`** — Sets `$? = 1`.
+* **`unset <name>`** — Removes variable `<name>` from the variable table.
+* **`return [status]`** — Exits the current `.rc` script (or top-level line), optionally setting `$?` to `status`.
+* **`read <var>`** — Reads a single echoed line from standard input (without history) into `<var>`.
+* **`let <var> = <expr>`** — Evaluates an unsigned 16-bit integer arithmetic expression supporting `+`, `-`, `*`, `/`, unary `-`, parentheses `( ... )`, decimal literals, and variable names (unset variables evaluate to `0`), storing the decimal result in `<var>`.
+* **`test <expr>`** — Evaluates conditional expressions and sets `$?` (`0` = true, `1` = false, `2` = syntax error):
+  * `test <word>` — True if `<word>` is non-empty.
+  * `test -z <word>` / `test -n <word>` — True if `<word>` is empty / non-empty.
+  * `test -e <path>` — True if `<path>` can be opened.
+  * `test -f <path>` / `test -d <path>` — True if `<path>` is a regular file / directory.
+  * `test -s <path>` — True if `<path>` is non-empty (at least 1 byte readable).
+  * `test <a> = <b>` / `test <a> != <b>` — String equality / inequality.
+  * `test <a> -eq|-ne|-lt|-le|-gt|-ge <b>` — Unsigned 16-bit integer comparisons.
+
+## LIMITS
+
+* **Input Line Length (`linebuf`):** 255 characters; post-expansion DP command buffer (`LINE_DP`) is capped at **61 bytes** (`$02`–`$3E`).
+* **Pipeline Stages:** Maximum **4** stages (3 pipes) per pipeline; maximum **4** redirections per stage.
+* **Shell Variables (`VAR_MAX`):** Maximum **8** variables (15-char names, 127-char values).
+* **Positional Parameters:** `$0`–`$9` (10 slots, 127 chars each).
+* **Script File Size (`filebuf`):** Maximum **4,096 bytes** per `.rc` script or `/etc/rc.cmd` (supports 1 level of nested `.rc` invocation).
+* **Glob Expansion (`globuf` / `matchbuf`):** Up to **32** matches per word (31 chars each), **4,096 bytes** total expanded line buffer before truncation to `LINE_DP`.
+* **Control Block Buffer (`forbuf`):** Maximum **191 bytes** for `for` / `if` body blocks.
+
+## FILES
+
+* `/etc/rc.cmd` — Startup script executed automatically once when the shell initializes.
+* `/bin/<cmd>.rc`, `/bin/<cmd>.x65` — Default search locations for scripts and external binaries.
+
+## SEE ALSO
+
+**cpp**(1), **cc816**(1), **asm816**(1), **ld816**(1)
