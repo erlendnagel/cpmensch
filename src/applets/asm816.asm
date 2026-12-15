@@ -452,16 +452,20 @@ dst_none:
 ds_dot_word:
         jsr skip_ws_inline
         jsr eval_expr
-        bcs dsw_fail
-        jsr record_rel
-        bcs dsw_fail
-        lda op_val & $ffff
+        bcc dww1
+        jmp dsw_fail
+dww1:   jsr record_rel
+        bcc dww2
+        jmp dsw_fail
+dww2:   lda op_val & $ffff
         jsr emit_byte_val
-        bcs dsw_fail
-        lda op_val+1 & $ffff
+        bcc dww3
+        jmp dsw_fail
+dww3:   lda op_val+1 & $ffff
         jsr emit_byte_val
-        bcs dsw_fail
-        jsr skip_ws_inline
+        bcc dww4
+        jmp dsw_fail
+dww4:   jsr skip_ws_inline
         jsr peek_byte
         bcs dsw_done
         cmp #$002C
@@ -471,6 +475,38 @@ ds_dot_word:
 dsw_done:
         clc
         rts
+
+ds_dot_dword:
+        jsr skip_ws_inline
+        jsr eval_expr
+        bcc dwd1
+        jmp dsw_fail
+dwd1:   jsr record_rel
+        bcc dwd2
+        jmp dsw_fail
+dwd2:   lda op_val & $ffff
+        jsr emit_byte_val
+        bcc dwd3
+        jmp dsw_fail
+dwd3:   lda op_val+1 & $ffff
+        jsr emit_byte_val
+        bcc dwd4
+        jmp dsw_fail
+dwd4:   lda #0
+        jsr emit_byte_val
+        bcc dwd5
+        jmp dsw_fail
+dwd5:   lda #0
+        jsr emit_byte_val
+        bcc dwd6
+        jmp dsw_fail
+dwd6:   jsr skip_ws_inline
+        jsr peek_byte
+        bcs dsw_done
+        cmp #$002C
+        bne dsw_done
+        inc src_pos & $ffff
+        jmp ds_dot_dword
 
 ds_dot_res:
         jsr skip_ws_inline
@@ -3537,17 +3573,28 @@ eoo_trel_l:
         sta eoo_cur & $ffff
         sec
         sbc eoo_prev & $ffff
-        bne NY3
-        jmp eo_err
-NY3:              ; delta 0 illegal inside a table
-        cmp #255
-        bcc NY4
-        jmp eo_err
-NY4:              ; dialect: single-byte delta, no escape
+        bne NZ5
+        jmp fail_err           ; delta 0 illegal inside a table (D136)
+NZ5:
         sta eoo_delta & $ffff
         lda eoo_cur & $ffff
         sta eoo_prev & $ffff
+        ; dialect: single-byte delta, no escape. Deltas > 255 are split into
+        ; 0x00-type gap entries (advance-only; ld816 skips the write).
+NZ6:    lda eoo_delta & $ffff
+        cmp #256
+        bcc NZ7
+        lda #255
+        jsr eoo_tw8            ; gap delta
+        lda #0
+        jsr eoo_tw8            ; gap type 0x00 = no-op
+        jsr eoo_tw16           ; gap symref 0 (A=0)
         lda eoo_delta & $ffff
+        sec
+        sbc #255
+        sta eoo_delta & $ffff
+        jmp NZ6
+NZ7:    lda eoo_delta & $ffff
         jsr eoo_tw8
         lda eoo_i & $ffff
         clc
@@ -4052,6 +4099,7 @@ nm_bvc:      .byte "BVC",0
 nm_bvs:      .byte "BVS",0
 nm_dot_byte:      .byte ".BYTE",0
 nm_dot_word:      .byte ".WORD",0
+nm_dot_dword:     .byte ".DWORD",0
 nm_dot_res:      .byte ".RES",0
 nm_dot_ascii:      .byte ".ASCII",0
 nm_nop:      .byte "NOP",0
@@ -4109,6 +4157,7 @@ mnem_tab:
         .word nm_dot_import & $ffff, ds_dot_import & $ffff
         .word nm_dot_byte & $ffff, ds_dot_byte & $ffff
         .word nm_dot_word & $ffff, ds_dot_word & $ffff
+        .word nm_dot_dword & $ffff, ds_dot_dword & $ffff
         .word nm_dot_res & $ffff, ds_dot_res & $ffff
         .word nm_dot_ascii & $ffff, ds_dot_ascii & $ffff
         .word nm_nop & $ffff, ds_nop & $ffff

@@ -11,11 +11,14 @@ single-bank 'simple' layout the PROC_NEW loader uses):
   text segment (tlen bytes), data segment (dlen bytes)
   undefined refs: u16 count, then per ref: u8 namelen + name
   text reloc table: entries [delta u8][type u8][symref u16], delta 0 ends the table
-                  (deltas must be < 255: single-byte encoding, no escape)
+                  (single-byte delta, no escape; deltas > 255 are split by the
+                  producer into type $00 gap entries: advance-only, no write)
                   type $80 = WORD external (symref = undef index),
                        $82 = WORD text-local (symref = text offset),
                        $83 = WORD data-local (symref = data offset)
-  data reloc table: same encoding
+  data reloc table: same encoding, but offsets are module-FLAT (tlen+dataoff),
+                  matching asm816's record_rel (avoids delta-0 at dataoff 0);
+                  this script adds tlen to the csv offsets itself
   exports: u16 count, then per export: u8 namelen + name + segid u8 (2=text,3=data) + off u16
 
 Usage: mkldobj.py <out.o65> <tlen> <dlen> <text hex> <data hex> <undefs csv> <textrelocs csv> <datarelocs csv> <exports csv>
@@ -41,13 +44,18 @@ def build(tlen, dlen, text_hex, data_hex, undefs, trelocs, drelocs, exports):
     for name in u:
         nb = name.encode()
         out += bytes([len(nb)]) + nb
-    for relocs in (trelocs, drelocs):
+    for is_drel, relocs in ((False, trelocs), (True, drelocs)):
         items = [tuple(int(x, 16) if i == 1 else int(x) for i, x in enumerate(it.split(":"))) for it in relocs.split(",")] if relocs else []
         prev = 0
         for off, typ, sym in items:
+            if is_drel:
+                off += tlen          # csv offsets are data-relative; wire format is module-flat
             delta = off - prev
             prev = off
-            assert 0 < delta < 255, "delta encoding: single byte, no escape (dialect)"
+            assert 0 < delta <= 0xFFFF, "delta encoding: single byte chunks (dialect)"
+            while delta > 255:
+                out += bytes([255, 0x00]) + struct.pack("<H", 0)  # gap entry
+                delta -= 255
             out += bytes([delta, typ]) + struct.pack("<H", sym)
         out += b"\x00"                           # end of table
     e = [tuple(x.split(":")) for x in exports.split(",")] if exports else []

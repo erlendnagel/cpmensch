@@ -266,7 +266,11 @@ p3_trel_ok:
         clc
         adc m_dbase,x
         sta rbase
-        lda #0
+        ; asm816 encodes data-reloc deltas module-flat (tlen+dataoff), so
+        ; start roff at -tlen: accumulated deltas then land data-relative (D139)
+        lda m_tlen,x
+        eor #$FFFF
+        inc a
         sta roff
         jsr apply_relocs
         bcc p3_drel_ok
@@ -655,7 +659,9 @@ ar_e:   sta ar_delta
         lda roff
         clc
         adc ar_delta
-        bcs ar_bad_off
+        ; no bcs here: the data-reloc path starts roff at -tlen (D139), so the
+        ; first flat delta (tlen+dataoff) wraps to dataoff by design; the real
+        ; bound is checked on the final rbase+roff target below
         sta roff
         ; ensure 16-bit write at rbase + roff fits within linked image
         clc
@@ -669,6 +675,11 @@ ar_e:   sta ar_delta
 ar_bad_off:
         jmp fatal_fmt
 ar_off_ok:
+        ; type 0x00 = gap entry (asm816 delta-splitting, D136): advance only
+        lda ar_type
+        bne ar_tchk
+        jmp ar_l
+ar_tchk:
         ; resolve value
         lda ar_type
         cmp #RT_WORD_TXT
