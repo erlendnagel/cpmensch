@@ -40,7 +40,7 @@ __sopen:
         tax
         lda a:$0000,x
         tax
-        lda #$0001              ; O_RDONLY (literal: asm816 #sym bug w/ .global)
+        lda #O_RDONLY
         cop #IO_OPEN
         bcc sopen_ok
         lda #$FFFF
@@ -221,7 +221,7 @@ __sreaddir:
         adc #$0007
         tax
         lda a:$0000,x           ; A = fd (@ fp+7)
-        ldy #$0003              ; CTL_READDIR (literal: asm816 #sym bug w/ .global)
+        ldy #CTL_READDIR
         cop #IO_CTL
         bcs srd_err
         pha                     ; save ino

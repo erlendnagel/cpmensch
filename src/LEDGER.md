@@ -2429,16 +2429,16 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   `ls` end-to-end on-target (cc816 -> asm816 -> ld816 -> run), printing the cwd
   listing and exiting 0; full rebuild.sh green.
 
-## D144 — asm816 known limitation: `#symbol` immediate degrades to an external reloc when a .global is present (2026-12-15)
+## D144 — asm816: `#symbol` immediate degraded to a bogus reloc for equates (2026-12-15; fixed by D146)
 
 - Symptom: in a module containing any `.global` directive, `lda #CONST`
   (where CONST is a `=` equate) assembled to immediate $0000 plus a text
   reloc referencing an undef symref, instead of the constant's value. `cop
   #SYM` (8-bit operand) was unaffected. Workaround used in
   tests/input/sys816.asm: numeric literals at the affected sites.
-- Root cause: not fully isolated (lookup of the equate fails in pass 2 once a
-  DECL-flagged symbol exists); recorded as a known limitation.
-- Regression: none (workaround only); t06lsc + full rebuild.sh green.
+- Root cause: ef_try_num set last_sym for equates too, so record_rel emitted a
+  text reloc (symref = the equate's value) and subtracted the value from
+  op_val. Fixed in D146 (equates carry sym_flags bit3 $08 and skip relocs).
 
 ## D145 — cpp known limitation: input past the first ~1 KB buffer is mishandled (2026-12-15)
 
@@ -2448,3 +2448,21 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   Small files (<~250 B) preprocess correctly, so cpp is usable for tiny
   include/define files but not for whole applet-sized sources yet.
 - Regression: none; full rebuild.sh green.
+
+## D146 — asm816: equates flagged (sym_flags bit3 $08), no reloc for #EQUATE (2026-12-15)
+
+- Symptom (was D144): in a module containing a `.global`, `lda #CONST` (a `=`
+  equate) assembled to immediate $0000 plus a text reloc whose symref was the
+  equate's VALUE, so ld816 wrote base+value into the immediate (e.g. `lda
+  #O_RDONLY` became `lda #$0012` in a linked image). Without any `.global`
+  the same source assembled correctly only because obj_mode stayed 0.
+- Root cause: ef_try_num set last_sym for ANY resolved symbol, including
+  equates, so record_rel emitted a reloc and (obj mode, D141) subtracted the
+  symbol value from op_val — but an equate is a compile-time constant and must
+  keep its value in the immediate bytes with no relocation.
+- Fix: add_sym_val now sets sym_flags bit3 ($08 = EQUATE); ef_try_num clears
+  last_sym when the referenced symbol has $08 set, so record_rel is a no-op and
+  op_val stays intact. Labels/externals keep last_sym and reloc emission.
+- Regression: minimal repro (`.global foo` + `lda #O_RDONLY` + `ldy
+  #CTL_READDIR`) now assembles to `a9 01 00 a0 03 00` with no reloc entries;
+  tests/input/sys816.asm uses equates again; t06lsc and full rebuild.sh green.

@@ -2313,7 +2313,8 @@ LBR632:
         ldx sym_cnt & $ffff
         sep #$20
         stz sym_seg & $ffff,x   ; equates are constants, not segment-relative
-        stz sym_flags & $ffff,x
+        lda #$08
+        sta sym_flags & $ffff,x ; bit3 = EQUATE: constant, never a reloc target (D146)
         rep #$30
         lda sym_cnt & $ffff
         asl a
@@ -2786,8 +2787,19 @@ LBR833:
         bcs ef_fwd
         sta num_acc & $ffff
         lda sym_idx & $ffff
+        tax
+        sep #$20
+        lda sym_flags & $ffff,x
+        rep #$30
+        and #$08
+        bne LBR833_equ          ; equate (D146): keep op_val, emit no reloc
+        lda sym_idx & $ffff
         inc a
         sta last_sym & $ffff
+        bra LBR833_done
+LBR833_equ:
+        stz last_sym & $ffff
+LBR833_done:
         stz plain_num & $ffff
         clc
         rts
