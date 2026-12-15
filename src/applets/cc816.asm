@@ -1260,6 +1260,7 @@ ps_while:
         rts
 psw_1:  jsr emit_new_label
         sta lbl_top & $ffff
+        sta w_top & $ffff       ; save: body may clobber lbl_top (D142)
         jsr emit_label_here
         jsr emit_new_label
         sta lbl_end & $ffff
@@ -1279,9 +1280,9 @@ psw_2:  lda lbl_end & $ffff
         jsr lexer_next_token
         jsr parse_stmt
         bcs psw_err
-        lda lbl_top & $ffff
+        lda w_top & $ffff
         jsr emit_jmp
-        lda lbl_end & $ffff
+        jsr loop_peek_brk
         jsr emit_label_here
         jsr loop_pop
         clc
@@ -1315,6 +1316,19 @@ lp_err: sec
 loop_pop:
         dec loop_depth & $ffff
         clc
+        rts
+; loop_peek_brk: A = innermost frame's brk label (survives body clobbering
+; of the shared lbl_end cell — D142)
+loop_peek_brk:
+        lda loop_depth & $ffff
+        beq lpb_err
+        sec
+        sbc #1
+        asl a
+        tax
+        lda loop_brk & $ffff,x
+        rts
+lpb_err: lda #0
         rts
 ; loop_jmp_brk: jmp to innermost frame's brk label (loop or switch)
 loop_jmp_brk:
@@ -1373,6 +1387,7 @@ psf_init_done:
         jsr lexer_next_token       ; past first ';'
         jsr emit_new_label
         sta lbl_top & $ffff
+        sta w_top & $ffff       ; save: body may clobber lbl_top (D142)
         jsr emit_label_here
         ; cond (empty cond = always true)
         jsr emit_new_label
@@ -1441,9 +1456,9 @@ psf_rcp: lda save_str & $ffff,y
         iny
         bra psf_rcp
 psf_rdn:
-        lda lbl_top & $ffff
+        lda w_top & $ffff
         jsr emit_jmp
-        lda lbl_end & $ffff
+        jsr loop_peek_brk
         jsr emit_label_here
         jsr loop_pop
         clc
@@ -1500,7 +1515,7 @@ ps_do:  jsr lexer_next_token
         jsr emit_jmp
         lda x_skip & $ffff
         jsr emit_label_here
-        lda lbl_end & $ffff
+        jsr loop_peek_brk
         jsr emit_label_here
         jsr loop_pop
         clc
@@ -5135,6 +5150,7 @@ lbl_seq:      .word 0
 lbl_else:     .word 0
 lbl_end:      .word 0
 lbl_top:      .word 0
+w_top:        .word 0               ; saved loop-top label across the body (D142)
 cond_lbl:     .word 0
 x_end:       .word 0
 x_else:      .word 0

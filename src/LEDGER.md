@@ -2403,3 +2403,13 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Known limitation (unchanged): long literals are 16-bit hex only, so a
   literal like 120000 sign-extends negative; ld816 OBJ_CAP=2048 bounds
   single-module size (~2 KB object).
+
+## D142 — emulator: add TXS/PHK/TSB/TRB opcodes (BRK already existed) (2026-12-15)
+
+- Symptom: on-target code using `txs` crashed the emulator with
+  "unimplemented opcode $9a"; TSB/TRB/PHK were likewise missing.
+- Fix: emu/mensch.js now implements 0x9A TXS (width per XF), 0x4B PHK,
+  0x04/0x0C TSB and 0x14/0x1C TRB (dp/abs, width per M, Z := (A&M)==0 only,
+  memory read-modify-write). BRK (0x00) already vectored via VEC_BRK.
+- Regression: host-assembled unit test (txs/phk/tsb/trb/brk) passes;
+  full rebuild.sh green.
