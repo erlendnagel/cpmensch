@@ -38,11 +38,11 @@ MAX_MAC      = 64
 MAX_INC_DIRS = 8
 MAX_DEPTH    = 16
 NAME_CAP     = 32
-VAL_CAP      = 128
-LINE_CAP     = 256
+VAL_CAP      = 256
+LINE_CAP     = 512
 PATH_CAP     = 128
-IN_CAP       = 512
-OUT_CAP      = 512
+IN_CAP       = 1024
+OUT_CAP      = 1024
 
 INC_STRIDE  = 10
 COND_STRIDE = 2
@@ -527,6 +527,7 @@ stpd_d: rep #$30
 ; apply_define_arg: A = "NAME" or "NAME=VALUE"
 ; -------------------------------------------------------------------
 apply_define_arg:
+        rep #$30                ; 16-bit (D147)
         sta def_arg_p
         lda mac_count
         cmp #MAX_MAC
@@ -1317,6 +1318,7 @@ ud32_sh:
 
 ; set_predefined_macro: A = name ptr, X = body ptr
 set_predefined_macro:
+        rep #$30                ; 16-bit (D147)
         sta scan_ptr
         stx val_ptr
 
@@ -1552,6 +1554,7 @@ rnl_loop:
         beq rnl_eol
         cmp #$0D
         beq rnl_loop
+        rep #$30                ; ldx llen must load both bytes (D147)
         ldx llen
         cpx #LINE_CAP-1
         bcs rnl_loop
@@ -1561,8 +1564,9 @@ rnl_loop:
         inc llen
         bra rnl_loop
 rnl_eol:
-        sep #$20
+        rep #$30                ; 16-bit X for the index (D147)
         ldx llen
+        sep #$20
         lda #0
         sta linebuf,x
         rep #$30
@@ -1575,6 +1579,7 @@ rnl_eof:
         rts
 
 read_next_char:
+        rep #$30                ; 16-bit indices/pointers from here on (D147)
         lda ridx
         cmp rlen
         bcc rnc_buf
@@ -1621,6 +1626,7 @@ ie_yes:
         rts
 
 trim_leading_ws:
+        rep #$30                ; ldx #0 must clear both bytes of X (D147)
         ldx #0
 tlw_l:
         cpx llen
@@ -2148,6 +2154,7 @@ crt_empty:
         rts
 
 store_macro_tok_name:
+        rep #$30                ; 16-bit (D147)
         jsr find_macro_index
         bcc smtn_have
         lda mac_count
@@ -2437,6 +2444,7 @@ toi_fail:
 ; Macro Lookup & Expansion
 ; -------------------------------------------------------------------
 find_macro_index:
+        rep #$30                ; 16-bit mac_idx/indices (D147)
         stz mac_idx
 fmi_l:
         lda mac_idx
@@ -2475,18 +2483,21 @@ fmi_nf:
         rts
 
 mac_name_addr:
+        rep #$30                ; 16-bit index math (D147)
         jsr mul_name_cap
         clc
         adc #(mac_names & $ffff)
         rts
 
 mac_body_addr:
+        rep #$30                ; 16-bit index math (D147)
         jsr mul_val_cap
         clc
         adc #(mac_bodies & $ffff)
         rts
 
 mul_name_cap:
+        rep #$30                ; 16-bit (D147)
         cmp #0
         beq mnc_z
         tay
@@ -2502,6 +2513,7 @@ mnc_z:
         rts
 
 mul_val_cap:
+        rep #$30                ; 16-bit (D147)
         cmp #0
         beq mvc_z
         tay
@@ -2757,6 +2769,7 @@ eud_err:
         rts
 
 emit_byte_a:
+        rep #$30                ; ldx outpos must load both bytes (D147)
         and #$00FF
         ldx outpos
         sep #$20
@@ -2773,10 +2786,18 @@ eba_ok:
         rts
 
 flush_outbuf:
+        rep #$30                ; 16-bit outpos/tay/ldx (D147)
         lda outpos
         beq fob_ok
-        tay
-        ldx #(outbuf & $ffff)
+        sta fob_left
+        stz fob_done
+fob_l:  lda fob_left
+        beq fob_fin
+        tay                     ; Y = bytes remaining this round
+        lda #(outbuf & $ffff)
+        clc
+        adc fob_done
+        tax                     ; X = outbuf + already written
         lda out_is_stdout
         bne fob_std
         lda out_fd
@@ -2784,9 +2805,21 @@ flush_outbuf:
 fob_std:
         lda #FD_STDOUT
 fob_wr:
-        cop #IO_WRITE
+        cop #IO_WRITE           ; A = bytes written, C = err (may partial-write)
         bcs fob_err
-        stz outpos
+        cmp #0
+        beq fob_err             ; no progress: avoid an infinite loop
+        sta t1                  ; t1 = written this round
+        clc
+        adc fob_done
+        sta fob_done
+        lda fob_left
+        sec
+        sbc t1
+        sta fob_left
+        bra fob_l
+fob_fin:
+        stz outpos             ; reset only after ALL bytes are out (D147)
 fob_ok:
         clc
         rts
@@ -2892,6 +2925,8 @@ llen:           .res 2
 rlen:           .res 2
 ridx:           .res 2
 outpos:         .res 2
+fob_left:       .res 2
+fob_done:       .res 2
 inc_sp:         .res 2
 cond_sp:        .res 2
 mac_count:      .res 2

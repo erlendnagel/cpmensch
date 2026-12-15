@@ -2466,3 +2466,25 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Regression: minimal repro (`.global foo` + `lda #O_RDONLY` + `ldy
   #CTL_READDIR`) now assembles to `a9 01 00 a0 03 00` with no reloc entries;
   tests/input/sys816.asm uses equates again; t06lsc and full rebuild.sh green.
+
+## D147 — cpp: 16-bit index discipline, partial-write-safe flush, bigger buffers (2026-12-15)
+
+- Symptom: buffer indexing used X/Y loads that could run in 8-bit index mode
+  (ldx ridx, ldx outpos, ldx llen, ldy #0 in macro helpers), leaving stale
+  non-zero upper bytes when indexing inbuf/outbuf/linebuf/mac_names/mac_bodies
+  (all over 256 B); flush_outbuf did a single cop #IO_WRITE and reset outpos
+  even if the kernel wrote fewer bytes than requested.
+- Fix: rep #$30 (or rep #$10 where A stays 8-bit) is now enforced before every
+  16-bit index load in read_next_char, read_next_line, emit_byte_a,
+  trim_leading_ws, and the macro helpers (find_macro_index, mac_name_addr,
+  mac_body_addr, mul_name_cap, mul_val_cap, apply_define_arg,
+  set_predefined_macro, store_macro_tok_name). flush_outbuf now loops until all
+  outpos bytes are written (kernel IO_WRITE may partial-write on pipes), errors
+  on carry or zero progress, and resets outpos only after a complete flush.
+  Caps raised: LINE_CAP 256->512, IN_CAP 512->1024, OUT_CAP 512->1024,
+  VAL_CAP 128->256 (cpp.x65 19065 -> 28740 B, well under the 67072 B cap).
+- Regression: t05cpp byte-exact; full rebuild.sh green. Remaining known
+  limitation (pre-existing, D145 class): output still truncates when emitted
+  bytes approach LINE_CAP on inputs with very long lines (main capped at 268 B
+  for a 536 B input; now 512 B) — read-side chunking for long lines needs a
+  follow-up.
