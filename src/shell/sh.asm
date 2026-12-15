@@ -167,6 +167,8 @@ rl_hc:  lda linebuf & $ffff,y
         sta (PTR),y
         beq rl_hd
         iny
+        cpy #255                ; histbuf entries are 256 B
+        bcs rl_hd
         bra rl_hc
 rl_hd:  rep #$30
         lda histhead & $ffff
@@ -308,6 +310,8 @@ rl_rl:  lda (PTR),y
         sta linebuf & $ffff,y
         beq rl_rd
         iny
+        cpy #255                ; linebuf is 256 B
+        bcs rl_rd
         bra rl_rl
 rl_rd:  nop                     ; Y = line length already (8-bit)
 rl_redraw:
@@ -622,7 +626,9 @@ rw_cp:  tya
         lda #1
         sta has_slash & $ffff
         lda #'/'                ; restore char clobbered by the flag store
-rw_ns:  sta wbuf & $ffff,y
+rw_ns:  cpy #255                ; wbuf is 256 B
+        bcs rw_cpd
+        sta wbuf & $ffff,y
         iny
         bra rw_cp
 rw_cpd: lda #0
@@ -1069,6 +1075,8 @@ ep_bl:  lda LINE_DP,x
         beq ep_bend
         jsr is_namech
         bcc ep_nend
+        cpy #15                 ; vartmp is 16 B: keep room for the NUL
+        bcs ep_bend
         sta vartmp & $ffff,y
         iny
         inx
@@ -1087,6 +1095,8 @@ ep_nl:  lda LINE_DP,x
         beq ep_nend
         jsr is_namech
         bcc ep_nend
+        cpy #15                 ; vartmp is 16 B: keep room for the NUL
+        bcs ep_nend
         sta vartmp & $ffff,y
         iny
         inx
@@ -1249,6 +1259,8 @@ vsn_l:  lda vartmp & $ffff,y
         sta (PTR),y
         beq vsn_d
         iny
+        cpy #15                 ; slot name field is 16 B
+        bcs vsn_d
         bra vsn_l
 vsn_d:  rep #$30
         lda PTR & $ffff
@@ -1733,6 +1745,8 @@ df_nl:  lda LINE_DP,x
         beq df_nend
         cmp #')'
         beq df_nend
+        cpy #15                 ; vartmp is 16 B: keep room for the NUL
+        bcs df_nend
         sta vartmp & $ffff,y
         iny
         inx
@@ -2068,6 +2082,8 @@ di_cc:  ; copy cond [liststart, closep) into linebuf (exec_line stages it to LIN
         ldy #0
 di_cp:  cpx closep & $ffff
         beq di_cpd
+        cpy #255                ; linebuf is 256 B
+        bcs di_cpd
         lda LINE_DP,x           ; dp,X: bank-0 line
         sta linebuf & $ffff,y   ; abs,Y: image bank
         inx
@@ -2136,6 +2152,8 @@ arg_to_buf:
         tax                     ; X = source cursor
 atb_l:  lda $00,x
         ldy nlen & $ffff
+        cpy #15                 ; callers point PTR2 at vartmp (16 B)
+        bcs atb_nul
         sta (PTR2),y
         cmp #0                  ; A = byte just stored (sta does not set flags)
         beq atb_d
@@ -2143,6 +2161,8 @@ atb_l:  lda $00,x
         sty nlen & $ffff
         inx
         bra atb_l
+atb_nul: lda #0
+        sta (PTR2),y           ; truncated: force NUL within the buffer
 atb_d:  rts
 
 ; dec_parse: decimal string at (PTR) -> A = u16. 16-bit in/out.
@@ -2577,6 +2597,8 @@ evf_nc: lda expi & $ffff
         jsr is_namech
         bcc evf_nd2
         ldy nlen & $ffff
+        cpy #15                 ; vartmp is 16 B: keep room for the NUL
+        bcs evf_nd2
         sta (PTR),y
         iny
         sty nlen & $ffff
@@ -3617,6 +3639,8 @@ rfl_l:  cpy flen & $ffff
         sep #$20                ; 8-bit A only: Y stays 16-bit for file offsets > 255
 rfl_c:  cpy flen & $ffff
         bcs rfl_endl
+        cpx #255                ; linebuf is 256 B: cap line length
+        bcs rfl_nl
         lda filebuf & $ffff,y
         cmp #10
         beq rfl_nl

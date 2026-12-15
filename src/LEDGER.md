@@ -2231,3 +2231,19 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   (b) emit_m_or_x_arg's immediate path calls record_rel after the opcode byte.
 - Regression: `char g[4]; g[1]=66; return g[1]` still exits 66; tcc.cmd golden
   unchanged (48/42/42).
+
+## D131 — shell: bound all writes to vartmp, wbuf, linebuf (2026-12-15)
+
+- Symptom: potential memory corruption — several copy loops wrote these
+  buffers without a bound (vartmp is only 16 B, linebuf/wbuf 256 B).
+- Root cause: unbounded `iny`/`inx` loops at expand_param (ep_bl/ep_nl),
+  df_nl, evf_nc, arg_to_buf (atb_l), var_set (vsn_l), read_line's history
+  push (rl_hc), history recall (rl_rl), if-cond copy (di_cp), run_file_lines
+  (rfl_c), and run_word's wbuf copy (rw_cp). A long `$name`/`${...}`, script
+  line, or argv word could walk past the buffer into adjacent DATA.
+  (wput already had the WBUF_MAX cap from D119; line_edit's le_cap and the
+  62-byte copies df_al/bf_sv were already bounded.)
+- Fix: every remaining write loop now caps its index (vartmp at 15 keeping
+  room for the NUL, linebuf/wbuf/histbuf entries at 255) and forces a NUL
+  terminator when the cap hits.
+- Regression: full rebuild.sh green, all 25 tests byte-exact.
