@@ -3058,6 +3058,13 @@ NX2:
         lda obj_mode & $ffff
         beq rr_noadj
         lda rr_idx & $ffff
+        tax
+        sep #$20
+        lda sym_flags & $ffff,x
+        rep #$30
+        and #$0001
+        bne rr_noadj            ; external syms have no pass-2 value; site = addend as-is
+        lda rr_idx & $ffff
         asl a
         tax
         lda op_val & $ffff

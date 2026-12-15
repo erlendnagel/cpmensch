@@ -217,6 +217,26 @@ tc6
 echo $?
 echo DONE
 CMDEOF
+# Phase 3 step 6g script (tests/t06lsc.js): compile a small C tool (ls) with
+# the on-target cc816, shim syscalls via asm816'd sys816.asm, link with ld816
+# + crt0, run it: it must list the cwd and exit 0.
+cat > build/t06lsc.cmd <<'CMDEOF'
+cc816 < /tmp/lsc.c > /tmp/ls.s
+echo C$?
+asm816 < /tmp/ls.s > /tmp/ls.o65
+echo A$?
+asm816 < /tmp/sys816.asm > /tmp/sys.o65
+echo S$?
+asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
+echo R$?
+ld816 /tmp/crt0.o65 /tmp/sys.o65 /tmp/ls.o65 > /o
+echo L$?
+cp /o /bin/lsc.x65
+echo K$?
+lsc
+echo E$?
+echo DONE
+CMDEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
 # Phase 2 step 6 acceptance)
 printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
@@ -245,5 +265,5 @@ python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" $LIBC $DOCS
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

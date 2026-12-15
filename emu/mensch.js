@@ -354,6 +354,14 @@ class Machine {
       case 0x2F: this.alu("and", this.load(this.ea("long"), wA)); break;
       case 0x31: this.alu("and", this.load(this.ea("dpIndY"), wA)); break;   // ca65 emits $31 for and (dp),y
       case 0x32: this.alu("and", this.load(this.ea("dpInd"), wA)); break;
+      case 0x04: { const e = this.ea("dp");  const m = this.load(e, wA); const mask = wA === 1 ? 0xFF : 0xFFFF;
+        this.p = (this.p & ~Z) | (((this.getA() & m) & mask) === 0 ? Z : 0); this.store(e, (m | this.getA()) & mask, wA); break; }   // TSB dp
+      case 0x0C: { const e = this.ea("abs"); const m = this.load(e, wA); const mask = wA === 1 ? 0xFF : 0xFFFF;
+        this.p = (this.p & ~Z) | (((this.getA() & m) & mask) === 0 ? Z : 0); this.store(e, (m | this.getA()) & mask, wA); break; }   // TSB abs
+      case 0x14: { const e = this.ea("dp");  const m = this.load(e, wA); const mask = wA === 1 ? 0xFF : 0xFFFF;
+        this.p = (this.p & ~Z) | (((this.getA() & m) & mask) === 0 ? Z : 0); this.store(e, (m & ~this.getA()) & mask, wA); break; }   // TRB dp
+      case 0x1C: { const e = this.ea("abs"); const m = this.load(e, wA); const mask = wA === 1 ? 0xFF : 0xFFFF;
+        this.p = (this.p & ~Z) | (((this.getA() & m) & mask) === 0 ? Z : 0); this.store(e, (m & ~this.getA()) & mask, wA); break; }   // TRB abs
       case 0x09: this.alu("ora", this.load(this.ea("imm"), wA)); break;
       case 0x05: this.alu("ora", this.load(this.ea("dp"), wA)); break;
       case 0x0D: this.alu("ora", this.load(this.ea("abs"), wA)); break;
@@ -444,6 +452,7 @@ class Machine {
       case 0x9B: this.setXY("y", this.getXY("x")); break;
       case 0xBB: this.setXY("x", this.getXY("y")); break;
       case 0x1B: this.s = this.getA(); break;
+      case 0x9A: this.s = this.getXY("x"); break;          // TXS (width per XF)
       case 0x3B: this.setA(this.s); break;
       case 0x5B: this.d = this.getA(); break;
       case 0x7B: this.setA(this.d); break;
@@ -453,6 +462,7 @@ class Machine {
       case 0x48: if (M & this.p) this.push8(this.a & 0xFF); else this.push16(this.a & 0xFFFF); break;
       case 0x08: this.push8(this.p); break;
       case 0x8B: this.push8(this.dbr); break;
+      case 0x4B: this.push8(this.pbr); break;              // PHK
       case 0x0B: this.push16(this.d); break;
       case 0xDA: if (XF & this.p) this.push8(this.x & 0xFF); else this.push16(this.x & 0xFFFF); break;
       case 0x5A: if (XF & this.p) this.push8(this.y & 0xFF); else this.push16(this.y & 0xFFFF); break;
