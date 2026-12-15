@@ -208,6 +208,13 @@ ld816 /tmp/crt0.o65 /tmp/t4.o65 > /o
 cp /o /bin/tc4.x65
 tc4
 echo $?
+cc816 < /tmp/t05cf.c > /tmp/t6.s
+crc32 /tmp/t6.s
+asm816 < /tmp/t6.s > /tmp/t6.o65
+ld816 /tmp/crt0.o65 /tmp/t6.o65 > /o
+cp /o /bin/tc6.x65
+tc6
+echo $?
 echo DONE
 CMDEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
@@ -238,5 +245,5 @@ python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" $LIBC $DOCS
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

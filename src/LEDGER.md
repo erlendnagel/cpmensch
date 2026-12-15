@@ -2284,3 +2284,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   parsers; tmp_a no longer crosses lexer calls there.
 - Regression: `*p == 65` on "AB" now true; full t05ce sample exits 29
   (26 + strlen("Hi!")); t05cc golden extended with tc4 (48/42/42/29).
+
+## D135 — cc816 stage 6e: do-while, switch/case/default, goto/labels (2026-12-15)
+
+- Symptom: none (new features); verified by t05cf.c end-to-end on-target (exit 49).
+- Work: new keywords do/switch/case/default/goto + ':' token; ps_do (body top,
+  cond label as continue target, range-safe cond-true jump), ps_switch as a
+  single-pass test chain (expr stashed in new target cell _sw_val; each case
+  emits `T_k: lda _sw_val; cmp #v; beq C_k; jmp T_{k+1}` plus body label C_k, so
+  fall-through re-tests correctly; chain end jumps to default or switch end),
+  ps_case/ps_default (reject outside a switch via new loop_kind frame stack),
+  ps_goto + user-label table (lab_names/lab_ids, forward refs OK because the id
+  is allocated at first mention and asm816 resolves it in pass 2).
+- Bugs found while testing: (a) ps_switch consumed the body '{' so only the
+  first case was inside the switch; (b) the default label was emitted twice
+  (at `default:` and at switch end) -> duplicate Lc labels; (c) the last body
+  fell through into the chain-end `jmp default` -> infinite loop. Fixed with
+  a sw_haved flag and an explicit `jmp sw_end` after the body.
+- loop_push now records a frame kind (1=loop, 2=switch) in loop_kind; break exits
+  the innermost loop OR switch, continue skips switch frames.
+- Regression: t05cc golden now 48/42/42/29/49, byte-exact; full rebuild.sh green.

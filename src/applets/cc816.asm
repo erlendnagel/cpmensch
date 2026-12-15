@@ -89,6 +89,12 @@ TOK_KW_BREAK= 52
 TOK_KW_CONT = 53
 TOK_LBRACKET= 54
 TOK_RBRACKET= 55
+TOK_COLON   = 56
+TOK_KW_DO   = 57
+TOK_KW_SWITCH=58
+TOK_KW_CASE = 59
+TOK_KW_DEFAULT=60
+TOK_KW_GOTO = 61
 
 ; var types
 TY_INT   = 1                     ; 2 bytes
@@ -796,27 +802,147 @@ pd_err: jmp fail_syntax
 parse_stmt:
         lda cur_tok & $ffff
         cmp #TOK_LBRACE
-        beq ps_blk
-        cmp #TOK_KW_IF
-        bne s332
+        bne psd_t0
+        jmp ps_blk
+psd_t0: cmp #TOK_KW_IF
+        bne psd_t1
         jmp ps_if
-s332:   cmp #TOK_KW_WHILE
-        bne s333
+psd_t1: cmp #TOK_KW_WHILE
+        bne psd_t2
         jmp ps_while
-s333:
-        cmp #TOK_KW_FOR
-        bne s335
+psd_t2: cmp #TOK_KW_FOR
+        bne psd_t3
         jmp ps_for
-s335:
-        cmp #TOK_KW_RET
-        beq ps_ret
-        cmp #TOK_KW_BREAK
-        beq ps_break
-        cmp #TOK_KW_CONT
-        beq ps_cont
-        cmp #TOK_SEMI
-        beq ps_empty
+psd_t3: cmp #TOK_KW_RET
+        bne psd_t4
+        jmp ps_ret
+psd_t4: cmp #TOK_KW_BREAK
+        bne psd_t5
+        jmp ps_break
+psd_t5: cmp #TOK_KW_CONT
+        bne psd_t6
+        jmp ps_cont
+psd_t6: cmp #TOK_KW_DO
+        bne psd_t7
+        jmp ps_do
+psd_t7: cmp #TOK_KW_SWITCH
+        bne psd_t8
+        jmp ps_switch
+psd_t8: cmp #TOK_KW_CASE
+        bne psd_t9
+        jmp ps_case
+psd_t9: cmp #TOK_KW_DEFAULT
+        bne psd_ta
+        jmp ps_default
+psd_ta: cmp #TOK_KW_GOTO
+        bne psd_tb
+        jmp ps_goto
+psd_tb: cmp #TOK_IDENT
+        bne psd_tc
+        jmp ps_maybe_label
+psd_tc: cmp #TOK_SEMI
+        bne psd_td
+        jmp ps_empty
+psd_td: jmp ps_expr
+; ps_maybe_label: IDENT ':' stmt  => define user label; else plain expr stmt
+ps_maybe_label:
+        jsr lexer_save
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_COLON
+        bne psml_no
+        ; label definition: name is in pb_str
+        ldy #0
+psml_cp: lda pb_str & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq psml_cd
+        iny
+        cpy #31
+        bcc psml_cp
+psml_cd: jsr lab_lookup            ; A = label id (created if new)
+        jsr emit_label_here
+        jsr lexer_next_token      ; past ':'
+        jsr parse_stmt            ; the labeled statement
+        rts
+psml_no:
+        jsr lexer_restore
         jmp ps_expr
+ps_goto:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        bne psg_err
+        jsr lab_lookup            ; A = label id (forward refs OK: id allocated now)
+        jsr emit_jmp
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne psg_err
+        jsr lexer_next_token
+        clc
+        rts
+psg_err:
+        sec
+        rts
+; lab_lookup: name in cur_tok_str -> A = label id (creates entry if new)
+lab_lookup:
+        lda #0
+        sta lab_i & $ffff
+ll_l:   lda lab_i & $ffff
+        cmp lab_cnt & $ffff
+        bcs ll_new
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                   ; *32
+        clc
+        adc #(lab_names & $ffff)
+        tax
+        jsr str_eq              ; compares cur_tok_str with (X)
+        bcs ll_found
+        inc lab_i & $ffff
+        bra ll_l
+ll_found:
+        lda lab_i & $ffff
+        asl a
+        tax
+        lda lab_ids & $ffff,x
+        clc
+        rts
+ll_new: lda lab_cnt & $ffff
+        cmp #16
+        bcs ll_err
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(lab_names & $ffff)
+        tax                     ; X = &lab_names[lab_cnt]
+        ldy #0
+ll_cp:  lda cur_tok_str & $ffff,y
+        sep #$20
+        sta a:$0000,x
+        rep #$30
+        beq ll_cd
+        inx
+        iny
+        cpy #31
+        bcc ll_cp
+ll_cd:  jsr emit_new_label      ; A = new id
+        pha
+        lda lab_cnt & $ffff
+        asl a
+        tax
+        pla
+        sta lab_ids & $ffff,x
+        inc lab_cnt & $ffff
+        clc
+        rts                      ; A = id
+ll_err: sec
+        rts
 ps_break:
         jsr lexer_next_token
         lda cur_tok & $ffff
@@ -951,6 +1077,8 @@ psw_1:  jsr emit_new_label
         jsr emit_label_here
         jsr emit_new_label
         sta lbl_end & $ffff
+        lda #1
+        sta loop_k & $ffff
         jsr loop_push             ; (cont=lbl_top, brk=lbl_end)
         jsr lexer_next_token
         jsr parse_expr              ; A = cond
@@ -976,7 +1104,7 @@ psw_err:
         sec
         rts
 
-; loop_push: push (cont=lbl_top, brk=lbl_end) onto loop stacks
+; loop_push: push (cont=lbl_top, brk=lbl_end, kind=loop_k) onto loop stacks
 loop_push:
         lda loop_depth & $ffff
         cmp #8
@@ -987,6 +1115,12 @@ loop_push:
         sta loop_cont & $ffff,x
         lda lbl_end & $ffff
         sta loop_brk & $ffff,x
+        lda loop_depth & $ffff
+        tax
+        lda loop_k & $ffff
+        sep #$20
+        sta loop_kind & $ffff,x
+        rep #$30
         inc loop_depth & $ffff
         clc
         rts
@@ -996,7 +1130,7 @@ loop_pop:
         dec loop_depth & $ffff
         clc
         rts
-; loop_jmp_brk / loop_jmp_cont: jmp to innermost loop's brk/cont label
+; loop_jmp_brk: jmp to innermost frame's brk label (loop or switch)
 loop_jmp_brk:
         lda loop_depth & $ffff
         beq ljb_err
@@ -1009,11 +1143,21 @@ loop_jmp_brk:
 ljb_err:
         sec
         rts
+; loop_jmp_cont: jmp to innermost LOOP's cont label (skips switch frames)
 loop_jmp_cont:
         lda loop_depth & $ffff
         beq ljc_err
-        sec
+ljc_l:  sec
         sbc #1
+        tax
+        lda loop_kind & $ffff,x
+        cmp #1
+        beq ljc_f
+        cpx #0
+        beq ljc_err
+        txa
+        bra ljc_l
+ljc_f:  txa
         asl a
         tax
         lda loop_cont & $ffff,x
@@ -1062,6 +1206,8 @@ psf_cond_done:
         sta tmp_a & $ffff          ; loop_push expects cont in lbl_top
         lda lbl_incr & $ffff
         sta lbl_top & $ffff
+        lda #1
+        sta loop_k & $ffff
         jsr loop_push               ; cont=lbl_incr, brk=lbl_end
         lda tmp_a & $ffff
         sta lbl_top & $ffff
@@ -1117,6 +1263,204 @@ psf_rdn:
         clc
         rts
 psf_err:
+        sec
+        rts
+
+; ps_do: do stmt while (expr);
+ps_do:  jsr lexer_next_token
+        jsr emit_new_label
+        sta lbl_do & $ffff          ; body top
+        jsr emit_new_label
+        sta sw_t & $ffff            ; cond label (continue target)
+        jsr emit_new_label
+        sta lbl_end & $ffff         ; break target
+        lda #1
+        sta loop_k & $ffff
+        lda sw_t & $ffff
+        sta lbl_top & $ffff         ; loop_push cont = cond label
+        jsr loop_push
+        bcs psd_err
+        lda lbl_do & $ffff
+        jsr emit_label_here
+        jsr parse_stmt              ; body
+        bcs psd_err
+        lda cur_tok & $ffff
+        cmp #TOK_KW_WHILE
+        bne psd_err
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_LPAREN
+        bne psd_err
+        jsr lexer_next_token
+        jsr parse_expr              ; A = cond
+        lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        bne psd_err
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne psd_err
+        jsr lexer_next_token
+        lda sw_t & $ffff
+        jsr emit_label_here         ; continue lands here
+        jsr emit_new_label
+        sta x_skip & $ffff
+        ldx #(as_cmp0 & $ffff)
+        ldy #as_cmp0_len
+        jsr write_out
+        lda x_skip & $ffff
+        jsr emit_beq_id
+        lda lbl_do & $ffff
+        jsr emit_jmp
+        lda x_skip & $ffff
+        jsr emit_label_here
+        lda lbl_end & $ffff
+        jsr emit_label_here
+        jsr loop_pop
+        clc
+        rts
+psd_err:
+        sec
+        rts
+
+; ps_switch: switch (expr) stmt  -- test chain, fall-through, break via loop_brk
+ps_switch:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_LPAREN
+        bne psx_err
+        jsr lexer_next_token
+        jsr parse_expr              ; A = value
+        lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        bne psx_err
+        jsr lexer_next_token
+        ldx #(as_sta_sw & $ffff)
+        ldy #as_sta_sw_len
+        jsr write_out               ; sta _sw_val
+        jsr emit_new_label
+        sta sw_end & $ffff
+        jsr emit_new_label
+        sta sw_def & $ffff
+        stz sw_haved & $ffff
+        jsr emit_new_label
+        sta sw_t & $ffff            ; first test-chain label
+        lda #2
+        sta loop_k & $ffff
+        lda #0
+        sta lbl_top & $ffff         ; cont unused for switch
+        lda sw_end & $ffff
+        sta lbl_end & $ffff
+        jsr loop_push               ; brk = sw_end, kind = 2
+        bcs psx_err
+        lda sw_t & $ffff
+        jsr emit_jmp                ; enter test chain
+        jsr parse_stmt              ; body (usually a block)
+        bcs psx_err
+        lda sw_end & $ffff
+        jsr emit_jmp                ; last body falls out here (avoid re-entering chain end)
+        lda sw_t & $ffff
+        jsr emit_label_here         ; final pending test label
+        lda sw_haved & $ffff
+        beq psx_nodef
+        lda sw_def & $ffff
+        jsr emit_jmp               ; no match -> default body
+        bra psx_end
+psx_nodef:
+        lda sw_end & $ffff
+        jsr emit_jmp               ; no default: no match -> end
+psx_end:
+        lda sw_end & $ffff
+        jsr emit_label_here
+        jsr loop_pop
+        clc
+        rts
+psx_err:
+        sec
+        rts
+
+; sw_check: innermost loop frame must be a switch (kind 2)
+sw_check:
+        lda loop_depth & $ffff
+        beq swc_err
+        sec
+        sbc #1
+        tax
+        lda loop_kind & $ffff,x
+        cmp #2
+        beq swc_ok
+swc_err:
+        sec
+        rts
+swc_ok: clc
+        rts
+
+; ps_case: case <intlit> ':'  -- emits one test-chain block + case body label
+ps_case:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_INT
+        beq psc_v
+        cmp #TOK_CHARLIT
+        bne psc_err
+psc_v:  jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_COLON
+        bne psc_err
+        jsr lexer_next_token         ; past ':'
+        jsr sw_check
+        bcs psc_err
+        lda sw_t & $ffff
+        jsr emit_label_here         ; pending test label
+        ldx #(as_lda_sw & $ffff)
+        ldy #as_lda_sw_len
+        jsr write_out               ; lda _sw_val
+        ldx #(as_cmpi_pre & $ffff)
+        ldy #as_cmpi_pre_len
+        jsr write_out               ; cmp #$
+        lda num_val & $ffff
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        jsr emit_new_label
+        sta sw_case & $ffff         ; case body label
+        lda sw_case & $ffff
+        jsr emit_beq_id             ; beq Lc<case> (short: body label is close)
+        jsr emit_new_label
+        sta sw_t & $ffff            ; next test label
+        lda sw_t & $ffff
+        jsr emit_jmp
+        lda sw_case & $ffff
+        jsr emit_label_here         ; case body starts here (fall-through)
+        clc
+        rts
+psc_err:
+        sec
+        rts
+
+; ps_default: default ':'  -- chain block is a plain jump; body at sw_def
+ps_default:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_COLON
+        bne psd2_err
+        jsr lexer_next_token         ; past ':'
+        jsr sw_check
+        bcs psd2_err
+        lda sw_t & $ffff
+        jsr emit_label_here
+        jsr emit_new_label
+        sta sw_t & $ffff
+        lda sw_t & $ffff
+        jsr emit_jmp                ; continue chain
+        lda #1
+        sta sw_haved & $ffff
+        lda sw_def & $ffff
+        jsr emit_label_here         ; default body starts here
+        clc
+        rts
+psd2_err:
         sec
         rts
 
@@ -2748,8 +3092,12 @@ lnt_c5b: cmp #$005B             ; '['
         lda #TOK_LBRACKET
         jmp lnt_set
 lnt_c5d: cmp #$005D             ; ']'
-        bne lnt_c25
+        bne lnt_c3a
         lda #TOK_RBRACKET
+        jmp lnt_set
+lnt_c3a: cmp #$003A             ; ':'
+        bne lnt_c25
+        lda #TOK_COLON
         jmp lnt_set
 lnt_c25: cmp #$0025             ; '%'
         bne lnt_c7b
@@ -3393,6 +3741,21 @@ kw_match:
         ldx #(kw_cont & $ffff)
         jsr str_eq
         bcs kw_cc
+        ldx #(kw_do & $ffff)
+        jsr str_eq
+        bcs kwt_do
+        ldx #(kw_switch & $ffff)
+        jsr str_eq
+        bcs kwt_sw
+        ldx #(kw_case & $ffff)
+        jsr str_eq
+        bcs kwt_ca
+        ldx #(kw_default & $ffff)
+        jsr str_eq
+        bcs kwt_df
+        ldx #(kw_goto & $ffff)
+        jsr str_eq
+        bcs kwt_gt
         lda #TOK_IDENT
         rts
 kw_i:   lda #TOK_KW_INT
@@ -3414,6 +3777,16 @@ kw_c:   lda #TOK_KW_CHAR
 kw_b:   lda #TOK_KW_BREAK
         rts
 kw_cc:  lda #TOK_KW_CONT
+        rts
+kwt_do: lda #TOK_KW_DO
+        rts
+kwt_sw: lda #TOK_KW_SWITCH
+        rts
+kwt_ca: lda #TOK_KW_CASE
+        rts
+kwt_df: lda #TOK_KW_DEFAULT
+        rts
+kwt_gt: lda #TOK_KW_GOTO
         rts
 
 str_eq:
@@ -3938,6 +4311,18 @@ decl_ty:      .word 0               ; base type across lexer calls (tmp_a is clo
 loop_depth:   .word 0
 loop_cont:    .res 16
 loop_brk:     .res 16
+loop_kind:    .res 8                 ; per frame: 1=loop, 2=switch
+loop_k:       .word 0               ; kind arg for loop_push
+sw_t:         .word 0               ; switch: pending test-chain label
+sw_end:       .word 0               ; switch: end/break label
+sw_def:       .word 0               ; switch: default body label
+sw_case:      .word 0               ; switch: current case body label
+sw_haved:     .word 0               ; switch: a default was seen
+lbl_do:       .word 0               ; do-while: body-top label
+lab_cnt:      .word 0               ; user labels: count
+lab_i:        .word 0               ; user labels: scan index
+lab_names:    .res 16 * 32
+lab_ids:      .res 16 * 2
 sub_ty:       .word 0
 sub_glob:     .word 0
 lbl_incr:     .word 0
@@ -3963,6 +4348,11 @@ kw_for:       .byte "for", 0
 kw_char:      .byte "char", 0
 kw_break:     .byte "break", 0
 kw_cont:      .byte "continue", 0
+kw_do:        .byte "do", 0
+kw_switch:    .byte "switch", 0
+kw_case:      .byte "case", 0
+kw_default:   .byte "default", 0
+kw_goto:      .byte "goto", 0
 
 hdr1:   .byte "        .setcpu ", 34, "65816", 34, 13, 10
 hdr1_len = *-hdr1
@@ -4115,6 +4505,12 @@ as_jsr_shl_len = *-as_jsr_shl
 as_jsr_shr: .byte "        jsr _shr16", 13, 10
 as_jsr_shr_len = *-as_jsr_shr
 
+as_lda_sw: .byte "        lda _sw_val & $ffff", 13, 10
+as_lda_sw_len = *-as_lda_sw
+as_sta_sw: .byte "        sta _sw_val & $ffff", 13, 10
+as_sta_sw_len = *-as_sta_sw
+as_cmpi_pre: .byte "        cmp #$"
+as_cmpi_pre_len = *-as_cmpi_pre
 as_lda_rem: .byte "        lda _tmp_rem & $ffff", 13, 10
 as_lda_rem_len = *-as_lda_rem
 as_lda_dbrx: .byte "        lda d:$0000,x", 13, 10   ; abs,X = DBR-relative
@@ -4152,7 +4548,7 @@ as_sym_post_len = *-as_sym_post
 as_sym_post_abs: .byte " & $ffff", 13, 10
 as_sym_post_abs_len = *-as_sym_post_abs
 
-hlp_text: .byte "        .segment ",34,"DATA",34,"", 13, 10, "_fp:    .word 0", 13, 10, "_tmp_rhs: .word 0", 13, 10, "_tmp_rem: .word 0", 13, 10, "        .segment ",34,"CODE",34,"", 13, 10, "_mul16:", 13, 10, "        stx $20", 13, 10, "        sta $22", 13, 10, "        stz $24", 13, 10, "        ldy #16", 13, 10, "m16_l:  lsr $22", 13, 10, "        bcc m16_s", 13, 10, "        lda $24", 13, 10, "        clc", 13, 10, "        adc $20", 13, 10, "        sta $24", 13, 10, "m16_s:  asl $20", 13, 10, "        dey", 13, 10, "        bne m16_l", 13, 10, "        lda $24", 13, 10, "        rts", 13, 10, "_udivmod:", 13, 10, "        sta $32", 13, 10, "        stx $30", 13, 10, "        stz $34", 13, 10, "        stz $36", 13, 10, "        stz $38", 13, 10, "        ldy #16", 13, 10, "ud_l:   asl $30", 13, 10, "        rol $34", 13, 10, "        rol $36", 13, 10, "        bcc ud_chk", 13, 10, "        bra ud_sub", 13, 10, "ud_chk: lda $36", 13, 10, "        bne ud_sub", 13, 10, "        lda $34", 13, 10, "        cmp $32", 13, 10, "        bcc ud_no", 13, 10, "ud_sub: lda $34", 13, 10, "        sec", 13, 10, "        sbc $32", 13, 10, "        sta $34", 13, 10, "        lda $36", 13, 10, "        sbc #$00", 13, 10, "        sta $36", 13, 10, "        sec", 13, 10, "        bra ud_q", 13, 10, "ud_no:  clc", 13, 10, "ud_q:   rol $38", 13, 10, "        dey", 13, 10, "        bne ud_l", 13, 10, "        lda $34", 13, 10, "        sta _tmp_rem & $ffff", 13, 10, "        lda $38", 13, 10, "        rts", 13, 10, "_divmod16s:", 13, 10, "        stx $20", 13, 10, "        sta $22", 13, 10, "        stz $24", 13, 10, "        lda $20", 13, 10, "        bpl ds1", 13, 10, "        inc $24", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $20", 13, 10, "ds1:    lda $22", 13, 10, "        bpl ds2", 13, 10, "        lda $24", 13, 10, "        ora #2", 13, 10, "        sta $24", 13, 10, "        lda $22", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $22", 13, 10, "ds2:    ldx $20", 13, 10, "        lda $22", 13, 10, "        jsr _udivmod", 13, 10, "        sta $26", 13, 10, "        lda $24", 13, 10, "        and #3", 13, 10, "        cmp #1", 13, 10, "        beq ds_qn", 13, 10, "        cmp #2", 13, 10, "        beq ds_qn", 13, 10, "        bra ds_qok", 13, 10, "ds_qn:  lda $26", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $26", 13, 10, "ds_qok: lda $24", 13, 10, "        and #1", 13, 10, "        beq ds_rok", 13, 10, "        lda _tmp_rem & $ffff", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta _tmp_rem & $ffff", 13, 10, "ds_rok: lda $26", 13, 10, "        rts", 13, 10, "_shl16:", 13, 10, "        stx $20", 13, 10, "        and #$000F", 13, 10, "        beq shl_d", 13, 10, "        tay", 13, 10, "shl_l:  asl $20", 13, 10, "        dey", 13, 10, "        bne shl_l", 13, 10, "        lda $20", 13, 10, "shl_d:  rts", 13, 10, "_shr16:", 13, 10, "        stx $20", 13, 10, "        and #$000F", 13, 10, "        beq shr_d", 13, 10, "        tay", 13, 10, "shr_l:  lsr $20", 13, 10, "        dey", 13, 10, "        bne shr_l", 13, 10, "        lda $20", 13, 10, "shr_d:  rts", 13, 10
+hlp_text: .byte "        .segment ",34,"DATA",34,"", 13, 10, "_fp:    .word 0", 13, 10, "_tmp_rhs: .word 0", 13, 10, "_tmp_rem: .word 0", 13, 10, "_sw_val: .word 0", 13, 10, "        .segment ",34,"CODE",34,"", 13, 10, "_mul16:", 13, 10, "        stx $20", 13, 10, "        sta $22", 13, 10, "        stz $24", 13, 10, "        ldy #16", 13, 10, "m16_l:  lsr $22", 13, 10, "        bcc m16_s", 13, 10, "        lda $24", 13, 10, "        clc", 13, 10, "        adc $20", 13, 10, "        sta $24", 13, 10, "m16_s:  asl $20", 13, 10, "        dey", 13, 10, "        bne m16_l", 13, 10, "        lda $24", 13, 10, "        rts", 13, 10, "_udivmod:", 13, 10, "        sta $32", 13, 10, "        stx $30", 13, 10, "        stz $34", 13, 10, "        stz $36", 13, 10, "        stz $38", 13, 10, "        ldy #16", 13, 10, "ud_l:   asl $30", 13, 10, "        rol $34", 13, 10, "        rol $36", 13, 10, "        bcc ud_chk", 13, 10, "        bra ud_sub", 13, 10, "ud_chk: lda $36", 13, 10, "        bne ud_sub", 13, 10, "        lda $34", 13, 10, "        cmp $32", 13, 10, "        bcc ud_no", 13, 10, "ud_sub: lda $34", 13, 10, "        sec", 13, 10, "        sbc $32", 13, 10, "        sta $34", 13, 10, "        lda $36", 13, 10, "        sbc #$00", 13, 10, "        sta $36", 13, 10, "        sec", 13, 10, "        bra ud_q", 13, 10, "ud_no:  clc", 13, 10, "ud_q:   rol $38", 13, 10, "        dey", 13, 10, "        bne ud_l", 13, 10, "        lda $34", 13, 10, "        sta _tmp_rem & $ffff", 13, 10, "        lda $38", 13, 10, "        rts", 13, 10, "_divmod16s:", 13, 10, "        stx $20", 13, 10, "        sta $22", 13, 10, "        stz $24", 13, 10, "        lda $20", 13, 10, "        bpl ds1", 13, 10, "        inc $24", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $20", 13, 10, "ds1:    lda $22", 13, 10, "        bpl ds2", 13, 10, "        lda $24", 13, 10, "        ora #2", 13, 10, "        sta $24", 13, 10, "        lda $22", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $22", 13, 10, "ds2:    ldx $20", 13, 10, "        lda $22", 13, 10, "        jsr _udivmod", 13, 10, "        sta $26", 13, 10, "        lda $24", 13, 10, "        and #3", 13, 10, "        cmp #1", 13, 10, "        beq ds_qn", 13, 10, "        cmp #2", 13, 10, "        beq ds_qn", 13, 10, "        bra ds_qok", 13, 10, "ds_qn:  lda $26", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta $26", 13, 10, "ds_qok: lda $24", 13, 10, "        and #1", 13, 10, "        beq ds_rok", 13, 10, "        lda _tmp_rem & $ffff", 13, 10, "        eor #$FFFF", 13, 10, "        inc a", 13, 10, "        sta _tmp_rem & $ffff", 13, 10, "ds_rok: lda $26", 13, 10, "        rts", 13, 10, "_shl16:", 13, 10, "        stx $20", 13, 10, "        and #$000F", 13, 10, "        beq shl_d", 13, 10, "        tay", 13, 10, "shl_l:  asl $20", 13, 10, "        dey", 13, 10, "        bne shl_l", 13, 10, "        lda $20", 13, 10, "shl_d:  rts", 13, 10, "_shr16:", 13, 10, "        stx $20", 13, 10, "        and #$000F", 13, 10, "        beq shr_d", 13, 10, "        tay", 13, 10, "shr_l:  lsr $20", 13, 10, "        dey", 13, 10, "        bne shr_l", 13, 10, "        lda $20", 13, 10, "shr_d:  rts", 13, 10
 hlp_text_len = *-hlp_text
 
 ed_divs: .word 10000, 1000, 100, 10, 1
