@@ -689,6 +689,9 @@ ar_tchk:
         cmp #RT_WORD_EXT
         beq ar_ve
         jmp fatal_fmt
+; Reloc value = base + symref + addend, where the addend is the word the
+; producer already emitted at the site (asm816 pass 2 stores op_val minus the
+; symbol value there; bare symbols => addend 0 — D141).
 ar_vt:  lda mb_t
         clc
         adc ar_sym
@@ -740,19 +743,21 @@ ldb_614:
         sta cur
         pla
 ar_wr:  sta ar_val
-        ; write u16 at outbuf + rbase + roff
+        ; write u16 (base + site addend) at outbuf + rbase + roff
         lda rbase
         clc
         adc roff
         clc
         adc #(outbuf & $ffff)
         tax
-        lda ar_val
+        lda a:$0000,x           ; 16-bit: existing word = addend (M=1)
+        clc
+        adc ar_val
         sep #$20
-        sta a:$0000,x
+        sta a:$0000,x           ; lo
+        xba
         inx
-        lda ar_val+1
-        sta a:$0000,x
+        sta a:$0000,x           ; hi
         rep #$30
         jmp ar_l
 

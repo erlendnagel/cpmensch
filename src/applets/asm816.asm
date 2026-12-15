@@ -3051,6 +3051,21 @@ NX1:
 NX2:
         dec a
         sta rr_idx & $ffff
+        ; object mode, pass 2: emit addend-only at the reloc site
+        ; (op_val -= sym value), so ld816 can use classic base+symref+addend
+        ; semantics (D141). In exec mode (obj_mode=0) there is no linker, so
+        ; the site must keep the full resolved value.
+        lda obj_mode & $ffff
+        beq rr_noadj
+        lda rr_idx & $ffff
+        asl a
+        tax
+        lda op_val & $ffff
+        sec
+        sbc sym_vals & $ffff,x
+        sta op_val & $ffff
+rr_noadj:
+        lda rr_idx & $ffff
         lda seg_mode & $ffff
         bne rr_data
         lda trel_cnt & $ffff

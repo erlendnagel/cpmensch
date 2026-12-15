@@ -2364,3 +2364,42 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Regression: `.dword $1234, $FF, sym1` in CODE and `.dword sym1` in DATA
   assemble byte-exact (lo,hi,0,0) and link with correct absolute values;
   t05ld still passes byte-exact.
+
+## D140 — cc816 6f: expr_ty stomp + 32-bit helper ABI + local32 store order (2026-12-15)
+
+- Symptom: 6f test t8 hung / exited 100 instead of 81; the `g = a+b` store
+  sign-extended a 32-bit sum, and larger programs crashed into garbage PCs.
+- Root causes: (a) parse_lor's pl_done reset expr_ty to TY_INT after EVERY
+  expression, stomping the TY_LONG that emit_binop_lvl had just set (harmless
+  for 16-bit, fatal for 32-bit stores); (b) the hlp_text32 helpers fetched
+  their lhs operand with `plx/pla` at entry — but they are jsr'd, so the stack
+  top is the return address and rts then popped a data word as the return PC;
+  (c) emit_store_local32 emitted `tax / phx / pla / sta a:$0000,x ...` which
+  stored the frame ADDRESS instead of the value (the phx/pla roundtrip left
+  A=addr); (d) _shl32/_shr32 took the shift count from A and _divmod32s the
+  divisor from A/X, but the caller's lhs pops leave A/X = lhs hi.
+- Fix: pl_done no longer resets expr_ty (the ||/&& loops set TY_INT explicitly
+  when a logical op actually ran); 32-bit binop callers now pop lhs into
+  $44/$46 (pla/sta $44/pla/sta $46) before the helper jsr and all helpers are
+  stack-neutral with lhs=$44/$46, rhs=$40/$42 (count=$40 for shifts, divisor
+  $40/$42 for _divmod32s); emit_store_local32 emits pla/sta, pla, inx2/sta.
+- Regression: t8 (long add/mod/cmp/if) exits 81 on-target; extended 6f test
+  (add/sub/mul/div/mod/shl/shr/and/or/xor/eq) exits 103; t05cc E48, t05ce E29,
+  mp E3 unchanged; full rebuild.sh green.
+
+## D141 — asm816/ld816: reloc sites carry the addend, linker uses base+symref+addend (2026-12-15)
+
+- Symptom: `sta _g+2 & $ffff` linked to the address of `_g` (the +2 was lost),
+  so 32-bit global hi-word stores clobbered the lo word.
+- Root cause: asm816 pass 2 emitted the FULL expression value at reloc sites
+  while ld816 overwrote the site with base+symref (D120 semantics, consistent
+  only for bare symbols). mkldobj.py fixtures use site=0, i.e. classic
+  base+symref+site semantics — the two producers were incompatible for `sym+N`.
+- Fix: in object mode, asm816 record_rel now subtracts the symbol's pass-2
+  value from op_val (addend-only at the site; exec mode keeps the full value),
+  and ld816 ar_wr writes base+symref+site_word instead of overwriting.
+- Regression: t05ld/t05ar byte-exact against host ca65/ld65 references,
+  t05asm byte-exact, t8/t9 link with correct _g+2; full rebuild.sh green.
+- Known limitation (unchanged): long literals are 16-bit hex only, so a
+  literal like 120000 sign-extends negative; ld816 OBJ_CAP=2048 bounds
+  single-module size (~2 KB object).
