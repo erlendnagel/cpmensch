@@ -675,15 +675,21 @@ LBR412:
         jmp ds_inc_acc
 LBR60:
         cmp #$0041              ; 'A'
-        beq ds_inc_a
+        beq ds_inc_chk
         cmp #$0061              ; 'a'
-        beq ds_inc_a
+        beq ds_inc_chk
         jmp emit_m_or_x_arg
+ds_inc_chk:
+        jsr peek_next_ident     ; 'A' followed by an ident char is a symbol (D148)
+        bcs ds_inc_sym
+        jmp ds_inc_a
 ds_inc_a:
         inc src_pos & $ffff
 ds_inc_acc:
         lda acc_op & $ffff      ; INC A (impl)
         jmp emit_byte_val
+ds_inc_sym:
+        jmp emit_m_or_x_arg
 ds_inc_err:
         sec
         rts
@@ -1115,13 +1121,18 @@ acc_or_abs:
         jsr peek_byte
         bcs aoa_acc
         cmp #$0041              ; 'A'
-        beq aoa_acc
+        beq aoa_chk
         cmp #$0061              ; 'a'
-        beq aoa_acc
+        beq aoa_chk
         jmp emit_m_or_x_arg
+aoa_chk:
+        jsr peek_next_ident     ; 'A' followed by an ident char is a symbol (D148)
+        bcs aoa_sym
 aoa_acc:
         lda acc_op & $ffff
         jmp emit_byte_val
+aoa_sym:
+        jmp emit_m_or_x_arg
 aoa_err:
         sec
         rts
@@ -3030,6 +3041,9 @@ mark_external:
         pla
         asl a
         tax
+        stz sym_vals & $ffff,x  ; external refs carry no value: zero it, else later
+                                ; pass-2 refs load the stale code_len as op_val and the
+                                ; site word becomes a bogus addend (D148)
         lda undef_cnt & $ffff
         inc a                   ; 1-based undef index (0 = none)
         sta sym_und & $ffff,x
@@ -3766,6 +3780,48 @@ LBR265:
         rts
 pb_eof:
         sec
+        rts
+
+; is_ident_char: A = byte (low 8), C=1 if [A-Za-z0-9_.] (D148)
+is_ident_char:
+        cmp #$002E              ; '.'
+        beq iic_yes
+        cmp #$005F              ; '_'
+        beq iic_yes
+        cmp #$0030              ; '0'
+        bcc iic_no
+        cmp #$003A              ; '9'+1
+        bcc iic_yes
+        cmp #$0041              ; 'A'
+        bcc iic_no
+        cmp #$005B              ; 'Z'+1
+        bcc iic_yes
+        cmp #$0061              ; 'a'
+        bcc iic_no
+        cmp #$007B              ; 'z'+1
+        bcc iic_yes
+iic_no: clc
+        rts
+iic_yes: sec
+        rts
+
+; peek_next_ident: C=1 if the byte AFTER src_pos is an identifier char, i.e. a
+; leading 'A'/'a' is really the first char of a symbol (D148). src_pos preserved.
+peek_next_ident:
+        lda src_pos & $ffff
+        clc
+        adc #1
+        cmp src_len & $ffff
+        bcs pni_no
+        sep #$20
+        ldx src_pos & $ffff
+        inx
+        lda src_buf & $ffff,x
+        rep #$30
+        and #$00FF
+        jsr is_ident_char
+        rts
+pni_no: clc
         rts
 
 write_err:

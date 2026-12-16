@@ -237,6 +237,28 @@ lsc
 echo E$?
 echo DONE
 CMDEOF
+# Phase 3 step 6h script (tests/t06arg.js): compile a C tool that reads
+# argc/argv (crt0 relocates the argv strings into the image bank, string.asm
+# provides _strlen), run `argt alpha beta`: must print argc=3/alpha/beta, exit 0.
+cat > build/t06arg.cmd <<'CMDEOF'
+cc816 < /tmp/argt.c > /tmp/a.s
+echo C$?
+asm816 < /tmp/a.s > /tmp/a.o65
+echo A$?
+asm816 < /tmp/sys816.asm > /tmp/s.o65
+echo S$?
+asm816 < /src/libc_string.asm > /tmp/t.o65
+echo T$?
+asm816 < /src/libc_crt0.asm > /tmp/c.o65
+echo R$?
+ld816 /tmp/c.o65 /tmp/s.o65 /tmp/t.o65 /tmp/a.o65 > /o
+echo L$?
+cp /o /bin/argt.x65
+echo K$?
+argt alpha beta
+echo E$?
+echo DONE
+CMDEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
 # Phase 2 step 6 acceptance)
 printf 'echo CP/MENSCH READY\npwd\necho SHELL UP\necho RC LINE 4\necho RC LINE 5\n' > build/rc.cmd
@@ -265,5 +287,5 @@ python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" $LIBC $DOCS
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img

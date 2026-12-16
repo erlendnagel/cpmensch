@@ -110,7 +110,11 @@ for f in \
   tests/input/t06lsc.txt \
   tests/input/lsc.c \
   tests/input/sys816.asm \
-  tests/golden/t06lsc.console.txt
+  tests/golden/t06lsc.console.txt \
+  tests/t06arg.js \
+  tests/input/t06arg.txt \
+  tests/input/argt.c \
+  tests/golden/t06arg.console.txt
 do
   [ -f "$f" ] || { echo "rebuild: missing $f"; exit 1; }
 done

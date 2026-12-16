@@ -2488,3 +2488,42 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   bytes approach LINE_CAP on inputs with very long lines (main capped at 268 B
   for a 536 B input; now 512 B) — read-side chunking for long lines needs a
   follow-up.
+
+## D148 — argv in crt0 (option 2) + asm816/cc816 fixes found on the way (2026-12-15)
+
+- Goal: a C program compiled with cc816 can read argc/argv. crt0 now relocates
+  the kernel's argv strings (bank-0 DP page, table at DP $E0) into _argbuf
+  in the image bank, builds the word-pointer table _argvt, and calls
+  main(argc, _argvt) with the cc816 word-arg ABI; libc/string.asm adds
+  __strlen (C _strlen). Golden test t06arg: `argt alpha beta` prints
+  argc=3 / alpha / beta, exit 0.
+- Symptom: linked program crashed with unimplemented opcode 0x63 inside its
+  own text; bank image was found clobbered with repeated "lsc\0".
+- Root cause 1 (asm816): `inc argvi & $ffff` assembled as INC A (0x1A):
+  ds_inc and acc_or_abs (dec/asl/lsr/rol/ror) decide accumulator mode by
+  testing only the FIRST operand byte for 'A'/'a', so any symbol starting
+  with a/A (argvi, apple, ...) was misparsed. crt0's `inc argvi` then never
+  incremented, so build_argv looped forever copying argv[0] over its own
+  code. Fix: new helpers is_ident_char/peek_next_ident; 'A' is accumulator
+  only when NOT followed by an identifier char. Probe: `inc argvi & $ffff`
+  -> ee 00 00, `dec apple` -> ce 00 00, `inc a`/`asl a` still -> 1a/0a.
+- Root cause 2 (asm816): add_symbol initializes a new symbol's value to the
+  current code_len; mark_external (pass-2 external ref) never zeroed it, so the
+  FIRST reference emitted addend 0 but every LATER reference to the same
+  external loaded the stale code_len as op_val, and record_rel skips the
+  value-subtraction for externals -> site word = bogus addend. ld816's
+  base+symref+addend then produced jsr targets in the middle of unrelated code
+  (e.g. 5x jsr __swrite: one correct $133, four at $18e = $133+$5b, landing
+  on opcode 0x00 = BRK). Fix: mark_external now stores 0 into sym_vals[idx].
+- Root cause 3 (cc816): parse_params set only var_off_in before add_var, so a
+  global declared before main left var_glob_in=1 and the params were registered
+  as globals -> `return ac` emitted `lda #(_ac)` (undefined external) and
+  ld816 failed with fatal_undef. Fix: parse_params now sets var_glob_in=0,
+  var_ty_in=TY_INT, var_aux_in=0. Params load from the frame (ac @ fp+7).
+- Related trap (D111 class, verified by probe): `lda $0000,x` assembles as
+  dp,X (0xB5) while `sta $0000,y` assembles as abs,Y (0x99) — dp,Y exists
+  only for the XY group — so libc/string.asm uses `lda d:$0000,x` and crt0's
+  `_argvt[i]` store uses `sta _argvt & $ffff,x`.
+- Kernel ABI note: syscall buffer pointers are caller-DBR-relative, so C locals
+  (bank-0 stack) must not be passed to _swrite etc.; use globals (image bank).
+- Regression: t06arg + t06lsc byte-exact; full rebuild.sh green (26 tests).

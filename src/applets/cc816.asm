@@ -297,6 +297,10 @@ ppv_l:  lda cur_tok & $ffff
         cmp #TOK_IDENT
         bne ppv_err
         stz var_off_in & $ffff
+        stz var_glob_in & $ffff ; params are frame slots, not globals (D148):
+        lda #TY_INT             ; a stale var_glob_in from a preceding global
+        sta var_ty_in & $ffff   ; made the param emit as an external symbol
+        stz var_aux_in & $ffff
         jsr add_var
         bcs ppv_err
         inc param_cnt & $ffff
