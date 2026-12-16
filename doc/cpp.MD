@@ -1,96 +1,102 @@
-# CPP(1) - Native 65816 Preprocessor for CP/Mensch
+# CPP(1) — CP/Mensch General & Language Preprocessor
 
 ## NAME
-
-**cpp** — native multi-dialect preprocessor supporting C, assembly, and generic source files
+**cpp** — macro and file preprocessor for C, assembly, and general text files on CP/Mensch
 
 ## SYNOPSIS
-
-```sh
-cpp [-x c|asm|gen] [-o file|-] [-D name[=val]] [-U name] [-I dir] [-i] [-m] [-k] <file>
-```
+`cpp` [`-x` `c`|`asm`|`gen`] [`-o` *file*|`-`] [`-D` *name*[`=`*val*]] [`-U` *name*] [`-I` *dir*] [`-i`] [`-m`] [`-k`] *file*
 
 ## DESCRIPTION
+**cpp** (`cpp.x65`) is a multi-dialect macro preprocessor written for the 65816-based CP/Mensch operating system. It performs lexical macro substitution, conditional compilation/inclusion, and recursive file inclusion prior to compilation, assembly, or general text processing.
 
-**cpp** is a native macro and conditional preprocessor written in 65816 assembly for CP/Mensch. It processes an input source file, expands object-like macros, evaluates `#ifdef`/`#ifndef` conditionals, includes files recursively, and writes the preprocessed output to `<file>.i`, a specified output path, or standard output (`-o -`).
+By default, if an output path is not explicitly provided via `-o`, **cpp** strips the file extension from the input *file* (if present) and writes the preprocessed output to `<basename>.i`. To prevent accidental data loss, **cpp** aborts if the resolved output path matches the input path.
 
-Unlike `cc816`, `asm816`, and `ld816`, **cpp** takes the input source filename as a positional command-line argument rather than reading from standard input (`fd 0`).
+## PURPOSE & DIALECTS
+Unlike standard C-only preprocessors, **cpp** supports three distinct processing dialects to accommodate different toolchains and text workflows without colliding with language-specific syntax (such as `#` immediate addressing in 6502/65816 assembly):
+
+* **`c` (C Dialect):** Recognizes `#` as the sole directive prefix. Automatically inferred for input files ending in `.c` or `.h`.
+* **`asm` (Assembly Dialect):** Recognizes both `%` and `#` as directive prefixes, allowing NASM-style `%define`/`%include` directives alongside C-style `#define`/`#include` directives. Automatically inferred for input files ending in `.a` or `.s` (e.g., `.asm`, `.s`).
+* **`gen` (General Dialect):** Recognizes `%` as the sole directive prefix. Used as the default fallback when no `-x` flag is supplied and the input file extension does not match C or assembly extensions.
 
 ## OPTIONS
+Options may be passed with an attached argument (e.g., `-DFOO=1`) or separated by whitespace (e.g., `-D FOO=1`).
 
-* **`-x c|asm|gen`** — Explicitly sets the directive prefix dialect:
-  * `c` — Recognizes `#` directives (e.g., `#include`, `#define`).
-  * `asm` — Recognizes both `%` and `#` directives.
-  * `gen` — Recognizes `%` directives only (default when file extension is unrecognized).
-  * If `-x` is omitted, the dialect is inferred from the input file extension: `.c`/`.h` select `c`, `.s`/`.a` select `asm`, and all others (including `.asm`) select `gen`.
-* **`-o <file|->`** — Writes output to `<file>`, or to standard output (`fd 1`) when `-` is given. If omitted, output defaults to the input filename with its extension replaced by `.i` (or `.i` appended if no extension is present).
-* **`-D name[=val]`** — Predefines macro `name` with value `val` (or `1` if `=val` is omitted). Supports both `-DFOO=1` and `-D FOO=1` forms.
-* **`-U name`** — Undefines macro `name` if defined.
-* **`-I dir`** — Appends `dir` to the include search directory list (up to 8 directories).
-* **`-i`** — Parsed for case-insensitive macro mode (currently accepted without altering macro lookup).
-* **`-m`** — Emits `# <line> "<file>" <flag>` line markers at file boundaries when operating in `gen` dialect mode (`DIAL_GEN`).
-* **`-k`** — Accepted for command-line compatibility (no-op).
+* **`-x` `c`|`asm`|`gen`**
+  Explicitly set the preprocessing dialect, overriding automatic file extension inference.
+* **`-o` *file*|`-`**
+  Write preprocessed output to *file*. If `-` is specified, output is written directly to standard output (`stdout`).
+* **`-D` *name*[`=`*val*]**
+  Predefine *name* as a macro with value *val*. If `=`*val* is omitted, the macro defaults to `1`.
+* **`-U` *name***
+  Undefine a previously defined macro *name* (including predefined date/time macros).
+* **`-I` *dir***
+  Append *dir* to the search path list used when resolving included files. Up to 8 search directories may be specified.
+* **`-i`**
+  Enable case-insensitive macro matching mode.
+* **`-m`**
+  Emit line synchronization markers (e.g., `# 1 "filename.ext" 1`) at file boundaries and include transitions when operating in `gen` dialect mode.
+* **`-k`**
+  Accepted for command-line compatibility (no-op).
 
-## DIRECTIVES & PREDEFINED MACROS
+## DIRECTIVES
+Directives must appear as the first non-whitespace token on a line, prefixed by `#` and/or `%` according to the active dialect:
 
-### Supported Directives
-Depending on the active dialect (`#` for `c`, `%` for `gen`, `%` or `#` for `asm`), **cpp** recognizes:
+* **`define` *name* [*value*]**
+  Define an object-like macro *name* that expands to *value* (or `1` if *value* is omitted). Subsequent occurrences of the identifier *name* in active text lines are replaced with *value*.
+* **`undef` *name***
+  Remove the macro definition for *name*.
+* **`include` `"file"` | `<file>`**
+  Read and preprocess the specified file inline. **cpp** first attempts to open the path directly, then searches each directory registered via `-I` in order. Supports up to 16 levels of nested inclusion.
+* **`ifdef` *name***
+  Conditionally emit subsequent lines only if *name* is currently defined.
+* **`ifndef` *name***
+  Conditionally emit subsequent lines only if *name* is not currently defined.
+* **`else`**
+  Invert the emission state of the innermost active `ifdef` or `ifndef` block.
+* **`endif`**
+  Close the innermost conditional block. Conditional blocks may be nested up to 16 levels deep.
+* **`error` [*message*]**
+  Immediately halt preprocessing and exit with a directive error status.
+* **`pragma` [*tokens*]**
+  Accepted and silently ignored without error.
 
-* **`include "file"` / `include <file>`** — Includes a file up to 16 levels deep. Searches the path as specified first, then searches each `-I` directory in order.
-* **`define NAME [VALUE]`** — Defines or redefines an object-like macro. If `VALUE` is omitted, defaults to `1`.
-* **`undef NAME`** — Removes a macro definition.
-* **`ifdef NAME`** / **`ifndef NAME`** — Begins a conditional compilation block based on whether `NAME` is defined (nestable up to 16 levels).
-* **`else`** — Toggles emission for the innermost conditional block if its enclosing scope is active.
-* **`endif`** — Closes the innermost conditional block.
-* **`error`** — Immediately aborts preprocessing and exits with status `1` (`cpp: preprocessor directive error`).
-* **`pragma`** — Accepted and ignored.
+## PREDEFINED MACROS
+At startup, **cpp** queries `/dev/rtc` (32-bit Unix epoch timestamp) to populate standard date and time macros. If `/dev/rtc` is unavailable, timestamps default to the Unix epoch (`Jan  1 1970`).
 
-### Predefined Macros
-At startup, **cpp** reads 32-bit Unix epoch seconds from `/dev/rtc` (defaulting to `0` if unavailable) and defines:
+* **`__DATE__`** — Current date formatted as `"Mmm DD YYYY"` (e.g., `"Dec 16 2026"`).
+* **`__TIME__`** — Current time formatted as `"HH:MM:SS"` (e.g., `"12:06:00"`).
+* **`__TIMESTAMP__`** — Full timestamp formatted as `"Www Mmm DD HH:MM:SS YYYY"` (e.g., `"Wed Dec 16 12:06:00 2026"`).
 
-* **`__DATE__`** — Formatted as `Mmm DD YYYY` (e.g., `Jan  1 1970`).
-* **`__TIME__`** — Formatted as `HH:MM:SS` (e.g., `00:00:00`).
-* **`__TIMESTAMP__`** — Formatted as `Www Mmm DD HH:MM:SS YYYY` (e.g., `Thu Jan  1 00:00:00 1970`).
+## SYSTEM LIMITS & CONSTRAINTS
+Due to static buffer allocation in the 65816 memory model, the following architectural limits apply:
 
-### Macro Expansion Semantics
-* Only object-like macros are supported (no function-like parameters, `#` stringification, or `##` token pasting).
-* Macro replacement bodies are emitted verbatim without recursive rescanning, though `exp_depth` is tracked up to 16 levels.
-* Expansion occurs across all non-directive lines without distinguishing string literals or comments.
-
-## LIMITS
-
-* **Maximum Macros (`MAX_MAC`):** 64 active macro definitions.
-* **Maximum Macro Name Length (`NAME_CAP`):** 32 bytes (31 characters + NUL).
-* **Maximum Macro Value Length (`VAL_CAP`):** 128 bytes (127 characters + NUL).
-* **Maximum Line Length (`LINE_CAP`):** 256 bytes (255 characters + NUL; excess characters on a line are truncated).
-* **Maximum Include Depth (`MAX_INC`):** 16 nested files.
-* **Maximum Conditional Depth (`MAX_COND`):** 16 nested `#ifdef`/`#ifndef` blocks.
-* **Maximum Include Directories (`MAX_INC_DIRS`):** 8 `-I` paths.
-* **Maximum Kernel Path Staging (`PATH_DP`):** 43 characters (staged into bank-0 direct page `$14..$3F` prior to `IO_OPEN`).
+* **Maximum Defined Macros:** 64 simultaneous macros
+* **Maximum Macro Name Length:** 31 characters
+* **Maximum Macro Body Length:** 255 characters
+* **Maximum Recursive Macro Expansion Depth:** 16 levels
+* **Maximum Include Nesting Depth:** 16 levels
+* **Maximum Conditional Nesting Depth:** 16 levels
+* **Maximum `-I` Include Directories:** 8 directories
+* **Maximum Line Length:** 511 characters (characters beyond this limit on a single line are truncated)
+* **Maximum Path Length:** 127 characters
 
 ## EXIT STATUS
+* **`0`** — Preprocessing completed successfully.
+* **`1`** — Preprocessor directive error (e.g., `%error` / `#error` triggered, malformed directive, unmatched `%else`/`%endif`, or missing include file).
+* **`2`** — Command-line usage error, input/output path collision, or file I/O failure.
 
-* `0` — Preprocessing completed successfully.
-* `1` — Directive error (e.g., malformed directive, unmatched `else`/`endif`, include/macro overflow, or `error` directive).
-* `2` — Usage error, matching input and output paths (`cpp: input and output paths match`), file open failure, or I/O error.
-
-## EXAMPLE
-
-Preprocess a C source file with a macro definition and pipe into `cc816`, `asm816`, and `ld816`:
-
+## EXAMPLES
+Preprocess an assembly source file using `%` or `#` directives and output to stdout:
 ```sh
-cpp -x c -D DEBUG=1 -I include -o main.i main.c
-cc816 < main.i > main.s
-asm816 < main.s > main.o65
-ld816 main.o65 > main.x65
+cpp -x asm -I ./inc -D DEBUG=1 -o - main.s
 ```
 
-Preprocess an assembly file with `%` or `#` directives directly to stdout:
-
+Preprocess a C source file into a specific output file:
 ```sh
-cpp -x asm -o - boot.asm | asm816 > boot.o65
+cpp -D PLATFORM_65816 -o build/kernel.i src/kernel.c
 ```
 
-## SEE ALSO
-
-**cc816**(1), **asm816**(1), **ld816**(1)
+Preprocess a general configuration template with line markers enabled:
+```sh
+cpp -m -D VERSION=2 config.tpl
+```
