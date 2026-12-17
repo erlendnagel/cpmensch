@@ -49,8 +49,8 @@ for a in src/applets/*.asm src/shell/*.asm; do
   "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
   APPLETS="$APPLETS $n=build/$n.x65"
-  # ship the source on /src for on-target assembly, unless it exceeds the
-  # hd6fs single-indirect file cap ((3+128)*512 = 67072 B)
+  # Keep large source blobs out of the fixed 8 MiB development image; hd6fs
+  # itself supports up to 8455680 B per file, but allocates in 4 KiB chunks.
   if [ "$(wc -c < "$a")" -le 67072 ]; then
     SRCS="$SRCS src/$n.asm=$a"
   else

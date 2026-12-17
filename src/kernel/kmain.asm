@@ -2177,7 +2177,7 @@ load_image:
         sta K_P6
         lda #STAGE
         sta K_P7
-        jsr fs_read             ; returns bytes read in K_L2 (no carry signaling)
+        jsr fs_read16           ; returns bytes read in K_L2 (no carry signaling)
 brfix0_5:
         sep #$20                ; header fields are bytes (ledger D11)
         ; validate magic $01,$00,"o65"
@@ -2317,7 +2317,7 @@ brfix0_18:
         rep #$30
         lda K_L8
         sta K_P3
-        jsr fs_read             ; no carry signaling
+        jsr fs_read16           ; no carry signaling
 brfix0_19:
         ; zero heap tail [tlen, tlen+heap) from ZEROBUF; re-read tlen/heap from
         ; STAGE because fs_read clobbered K_L1/K_L2 (ledger D12)
@@ -3808,8 +3808,37 @@ fs_size:
         jsr fs_inode_read
         lda a:INOBUF+4
         sta K_P4
-        lda a:INOBUF+5
+        lda a:INOBUF+6
         sta K_P5
+        rts
+
+; fs_offset_fb: K_P11:K_L1 = byte offset -> A = 512-byte file block index
+fs_offset_fb:
+        lda K_P11
+        cmp #130
+        bcc fsfb_ok
+        lda #$FFFF
+        rts
+fsfb_ok:
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_P0
+        lda K_L1
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        ora K_P0
         rts
 
 ; fs_get_ptr: INOBUF loaded, A = file block -> K_P6 = fs block (0 = hole)
@@ -3817,6 +3846,7 @@ fs_get_ptr:
         sta K_P7
         cmp #3
         bcs fgp_ind
+fgp_dir:
         lda K_P7
         asl a
         asl a
@@ -3835,10 +3865,20 @@ fgp_hole:
         stz K_P6
         rts
 fgp_ind:
+        lda K_P7
+        sec
+        sbc #3
+        cmp #128
+        bcc fgp_single
+        jmp fgp_dind
+fgp_single:
+        sta K_P7
         ; single indirect: iptr at INOBUF+20
         lda a:INOBUF+20
         sta K_P0
-        beq fgp_hole2
+        bne fgp_single_ptr
+        jmp fgp_hole2
+fgp_single_ptr:
         ; ind block = iptr-1
         sec
         lda K_P0
@@ -3847,8 +3887,6 @@ fgp_ind:
         stz K_LBA+2
         jsr cache_get
         lda K_P7
-        sec
-        sbc #3
         asl a
         asl a
         clc
@@ -3860,6 +3898,55 @@ fgp_ind:
         beq fgp_hole2
 fgp_d2: sec
         lda K_P6
+        sbc #1
+        sta K_P6
+        rts
+fgp_dind:
+        sec
+        sbc #128
+        cmp #16384
+        bcs fgp_hole2
+        sta K_P7                ; index within double-indirect range
+        lda a:INOBUF+24
+        beq fgp_hole2
+        sec
+        sbc #1
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get           ; root table
+        lda K_P7
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        beq fgp_hole2
+        sec
+        sbc #1
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get           ; leaf table
+        lda K_P7
+        and #$007F
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        sta K_P6
+        beq fgp_hole2
+        sec
         sbc #1
         sta K_P6
         rts
@@ -4093,51 +4180,39 @@ fai_full:
         sec
         rts
 
-; ---- fs_read: K_P3=ino, K_P4=off, K_P5=len, K_P6=dst bank, K_P7=dst off ----
+; ---- fs_read: K_P3=ino, K_P11:K_P4=u32 off, K_P5=len, K_P6=dst bank, K_P7=dst off ----
 fs_read:
-        ; save off on the stack: fs_inode_read clobbers K_P3/K_P4 (ledger D12);
-        ; K_P5/K_P6/K_P7 survive it, so no K_L8/K_L9/K_P8 use here (callers own those)
+        ; fs_inode_read clobbers K_P3/K_P4 (ledger D12); K_P11 holds offset high.
         lda K_P4
         pha                     ; off (16-bit)
         jsr fs_inode_read
         pla
         sta K_L1                ; cur off
-        lda a:INOBUF+4
-        sta K_L9                ; size in K_L9: K_L0 is clobbered by cache_get/copy24
-        lda K_L1
-        cmp K_L9
-        bcc brfix0_20
-        jmp fr_eof
-brfix0_20:
-        ; loop
         lda K_P5
         sta K_L7                ; orig len
-        lda K_P5
         sta K_L2                ; remaining
         lda K_P7
         sta K_L3                ; cur dst off
         lda K_P6
         sta K_L4                ; dst bank
-fr_l:   lda K_L2
-        bne brfix0_21
-        jmp fr_done
-brfix0_21:
+fr_check:
+        lda K_P11
+        cmp a:INOBUF+6
+        bcc fr_inrange
+        beq fr_same_hi_eof
+        jmp fr_eof
+fr_same_hi_eof:
         lda K_L1
-        cmp K_L9
-        bcc brfix0_22
+        cmp a:INOBUF+4
+        bcc fr_inrange
+        jmp fr_eof
+fr_inrange:
+        lda K_L2
+        bne fr_loop
         jmp fr_done
-brfix0_22:
-        ; fb = cur>>9, boff = cur&511
-        lda K_L1
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
+fr_loop:
+        ; fb = (offset >> 9), including the high offset word.
+        jsr fs_offset_fb
         jsr fs_get_ptr
         lda K_P6                ; fs block
         sta K_L5
@@ -4154,14 +4229,23 @@ brfix0_22:
         bcc fr_n1
         lda K_P7
 fr_n1:  sta K_P7                ; n
-        lda K_L9
+        ; Cap n at EOF only when fewer than 512 bytes remain.  If the high
+        ; word differs by more than one, at least 64 KB remain.
+        lda a:INOBUF+6
+        sec
+        sbc K_P11
+        beq fr_same_hi
+        cmp #1
+        bne fr_n2
+        lda a:INOBUF+4
+        cmp K_L1
+        bcs fr_n2
+fr_same_hi:
+        lda a:INOBUF+4
         sec
         sbc K_L1
         cmp K_P7
         bcs fr_n2
-        lda K_L9
-        sec
-        sbc K_L1
         sta K_P7
 fr_n2:  lda K_L5
         beq fr_zero
@@ -4200,6 +4284,9 @@ fr_adv: lda K_P7
         clc
         adc K_L1
         sta K_L1
+        bcc fr_no_carry
+        inc K_P11
+fr_no_carry:
         lda K_L2
         sec
         sbc K_P7
@@ -4208,21 +4295,30 @@ fr_adv: lda K_P7
         clc
         adc K_L3
         sta K_L3
-        jmp fr_l
-fr_eof: lda K_L7
-        sta K_L2                ; remaining = orig -> bytes read = 0 (was lda #0,
-fr_done: ; K_L2 = bytes read = orig len - remaining  which returned the full len, ledger D19)
+        jmp fr_check
+fr_eof: ; Preserve any bytes already read; an initial EOF has remaining = orig.
+fr_done: ; K_L2 = bytes read = orig len - remaining
         lda K_L7
         sec
         sbc K_L2
         sta K_L2
         rts
 
-; ---- fs_write: K_P3=ino, K_P4=off, K_P5=len, K_P6=src bank, K_P7=src off ----
+; fs_read16: legacy low-word offset caller; preserve its K_P11 scratch cell.
+fs_read16:
+        lda K_P11
+        pha
+        stz K_P11
+        jsr fs_read
+        pla
+        sta K_P11
+        rts
+
+; ---- fs_write: K_P3=ino, K_P11:K_P4=u32 off, K_P5=len, K_P6=src bank, K_P7=src off ----
 ; -> K_L2 = bytes written
 fs_write:
         ; fs_inode_read clobbers K_P3/K_P4 (ledger D12): keep ino on the stack
-        ; until fw_upd, save off across the call
+        ; until fw_upd, save low offset across the call
         lda K_P3
         sta K_P8                ; ino: callees clobber K_P3 (ledger D16c)
         pha                     ; ino (pulled at fw_upd/fw_nospc)
@@ -4243,16 +4339,16 @@ fw_l:   lda K_L2
         bne brfix0_24
         jmp fw_upd
 brfix0_24:
-        lda K_L1
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a                   ; fb
+        lda K_P11
+        cmp #130
+        bcc fw_off_ok
+        jmp fw_nospc
+fw_off_ok:
+        jsr fs_offset_fb
+        cmp #16515
+        bcc fw_fb_ok
+        jmp fw_nospc
+fw_fb_ok:
         jsr fs_get_ptr          ; K_P6 = fs block (0 = hole)
         lda K_P6
         beq brfix0_25
@@ -4277,16 +4373,7 @@ fw_bm:  lda K_L5
         bne fw_bm
         pla
         ; link ptr for fb (INOBUF loaded)
-        lda K_L1
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a                   ; fb
+        jsr fs_offset_fb
         sta K_P7
         lda K_P7
         cmp #3
@@ -4316,50 +4403,22 @@ fw_ind:
         sec
         sbc #7
         sta K_L6                ; datbase+1
+        lda K_P7
+        cmp #131
+        bcc fw_single
+        jmp fw_dind
+fw_single:
         ; single indirect
         lda a:INOBUF+20
         ora a:INOBUF+22
         bne fw_ind2
-        jsr fs_alloc_chunk
-        bcc brfix0_28
+        jsr fw_alloc_table
+        bcc fw_si_allocated
         jmp fw_nospc
-brfix0_28:
-        sta K_L5
-        lda #8
-        pha                     ; stack counter: fs_bm_set clobbers Y (ledger D15)
-fw_ib:  lda K_L5
-        jsr fs_bm_set
-        inc K_L5
-        pla
-        dec a
-        pha
-        bne fw_ib
-        pla
-        lda K_L5
-        sec
-        sbc #8                  ; ind chunk base
-        sta K_LBA
-        stz K_LBA+2
-        clc
+fw_si_allocated:
         adc #1
         sta a:INOBUF+20         ; stored ptr = indbase+1
         stz a:INOBUF+22
-        ; zero the indirect block (indbase, not indbase+1 -- ledger D35)
-        jsr cache_get
-        lda #512
-        sta K_P0
-        lda #0
-        sta K_P1
-        lda #ZEROBUF
-        sta K_P2
-        lda #0
-        sta K_P3
-        lda K_CADDR
-        sta K_P4
-        jsr copy24
-        lda K_CADDR
-        sta K_DST
-        jsr sd_write_block
         lda K_P8
         sta K_P3
         jsr fs_inode_write
@@ -4394,7 +4453,37 @@ fw_ind2:
         lda K_P8
         sta K_P3                ; cache_get above clobbered K_P3 (ledger D16d)
         jsr fs_inode_read
-fw_re:  lda K_L1
+        jmp fw_re
+fw_dind:
+        ; double-indirect indexes begin at file block 131.
+        lda K_P7
+        sec
+        sbc #131
+        sta K_P7
+        ; Allocate the double-indirect root table on first use.
+        lda a:INOBUF+24
+        ora a:INOBUF+26
+        beq fw_di_newroot
+        jmp fw_di_root
+fw_di_newroot:
+        jsr fw_alloc_table
+        bcc fw_di_root_allocated
+        jmp fw_nospc
+fw_di_root_allocated:
+        adc #1
+        sta a:INOBUF+24
+        stz a:INOBUF+26
+        lda K_P8
+        sta K_P3
+        jsr fs_inode_write
+fw_di_root:
+        lda a:INOBUF+24
+        sec
+        sbc #1
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda K_P7
         lsr a
         lsr a
         lsr a
@@ -4402,8 +4491,103 @@ fw_re:  lda K_L1
         lsr a
         lsr a
         lsr a
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        bne fw_di_leaf
+        ; Allocate and zero a leaf table, then link it in the root.
+        jsr fw_alloc_table
+        bcc fw_di_child_allocated
+        jmp fw_nospc
+fw_di_child_allocated:
+        pha                     ; leaf table base
+        lda a:INOBUF+24
+        sec
+        sbc #1
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda K_P7
         lsr a
         lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        pla
+        clc
+        adc #1
+        sta (K_TMP),y
+        iny
+        iny
+        lda #0
+        sta (K_TMP),y
+        lda K_CADDR
+        sta K_DST
+        jsr sd_write_block
+fw_di_leaf:
+        lda a:INOBUF+24
+        sec
+        sbc #1
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda K_P7
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        bne fw_di_child_found
+        jmp fw_nospc           ; root/leaf pointer must have been linked
+fw_di_child_found:
+        sec
+        sbc #1
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda K_P7
+        and #$007F
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        lda K_L6
+        sta (K_TMP),y
+        iny
+        iny
+        lda #0
+        sta (K_TMP),y
+        lda K_CADDR
+        sta K_DST
+        jsr sd_write_block
+        lda K_P8
+        sta K_P3
+        jsr fs_inode_read
+        jmp fw_re
+fw_re:  jsr fs_offset_fb
         jsr fs_get_ptr
 fw_have:lda K_P6
         sta K_LBA
@@ -4444,6 +4628,9 @@ fw_n1:  sta K_P7
         clc
         adc K_L1
         sta K_L1
+        bcc fw_no_carry
+        inc K_P11
+fw_no_carry:
         lda K_L2
         sec
         sbc K_P7
@@ -4456,20 +4643,26 @@ fw_n1:  sta K_P7
 fw_upd: ; update size/mtime if grew (size re-read from inode; cur on stack:
         ; K_L* die inside the write loop, D46)
         pla                     ; drop stacked ino
+        lda K_P11
+        pha                     ; current high offset
         lda K_L1
-        pha                     ; cur
+        pha                     ; current low offset
         lda K_P8
         sta K_P3                ; ino (K_P8 survives the loop, ledger D16c)
         jsr fs_inode_read
-        lda a:INOBUF+4          ; size (16-bit, ledger D13)
-        sta K_P9                ; fs_inode_read clobbers K_L*, keep size in K_P9
-        lds 1                   ; A = cur
-        sec
-        sbc K_P9                ; cur - size
-        bcc fw_noupd            ; cur < size: no growth
-        beq fw_noupd            ; cur == size: no growth
-        lds 1                   ; A = cur
-        sta a:INOBUF+4          ; 16-bit store covers +4/+5; a following stz +5
+        lds 3                   ; current high word
+        cmp a:INOBUF+6
+        bcc fw_noupd
+        bne fw_setsize
+        lds 1                   ; current low word
+        cmp a:INOBUF+4
+        bcc fw_noupd
+        beq fw_noupd
+fw_setsize:
+        lds 1
+        sta a:INOBUF+4
+        lds 3
+        sta a:INOBUF+6
         lda K_P8                ; would drop the size high byte (ledger D17)
         sta K_P3
         lda K_TICKS
@@ -4478,11 +4671,22 @@ fw_upd: ; update size/mtime if grew (size re-read from inode; cur on stack:
         sta a:INOBUF+34
         jsr fs_inode_write
 fw_noupd:
-        pla                     ; drop cur
+        pla                     ; drop current low offset
+        pla                     ; drop current high offset
         lda K_L7
         sec
         sbc K_L2
         sta K_L2
+        rts
+
+; fs_write16: legacy low-word offset caller; preserve its K_P11 scratch cell.
+fs_write16:
+        lda K_P11
+        pha
+        stz K_P11
+        jsr fs_write
+        pla
+        sta K_P11
         rts
 fw_nospc:
         pla                     ; balance ino push
@@ -4490,6 +4694,48 @@ fw_nospc:
         sec
         sbc K_L2
         sta K_L2
+        rts
+
+; fw_alloc_table: allocate and zero one indirect-table chunk; A = base block.
+fw_alloc_table:
+        jsr fs_alloc_chunk
+        bcs fw_at_fail
+        sta K_L5
+        lda #8
+        pha
+fw_at_mark:
+        lda K_L5
+        jsr fs_bm_set
+        inc K_L5
+        pla
+        dec a
+        pha
+        bne fw_at_mark
+        pla
+        lda K_L5
+        sec
+        sbc #8
+        sta K_L5
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda #512
+        sta K_P0
+        stz K_P1
+        lda #ZEROBUF
+        sta K_P2
+        stz K_P3
+        lda K_CADDR
+        sta K_P4
+        jsr copy24
+        lda K_CADDR
+        sta K_DST
+        jsr sd_write_block
+        lda K_L5
+        clc
+        rts
+fw_at_fail:
+        sec
         rts
 
 ; ---- directory ops ----
@@ -4520,7 +4766,7 @@ fd_l:   lds 1                   ; A = size
         sta K_P6
         lda #DIRBUF
         sta K_P7
-        jsr fs_read
+        jsr fs_read16
         sep #$30                ; dirent fields are bytes (ledger D11)
         lda a:DIRBUF
         beq fd_next8
@@ -4824,7 +5070,7 @@ fci_nd: rep #$30
         sta K_P7
         lda K_L9
         pha                     ; new ino: fs_write clobbers K_L* (ledger D16b)
-        jsr fs_write
+        jsr fs_write16
         pla
         sta K_P3
         clc
@@ -4923,7 +5169,7 @@ fde_l:  lda K_P10
         sta K_P6
         lda #DIRBUF
         sta K_P7
-        jsr fs_read
+        jsr fs_read16
         lda a:DIRBUF
         bne fde_no
         lda K_P10
@@ -4981,15 +5227,29 @@ fuc_x:  pla
         pla
         rts
 
-; fs_free_inode: K_P3 = ino -> frees data + indirect blocks, zeroes inode. (D43)
-fs_free_inode:
-        sta K_L9
-        jsr fs_inode_read
+; fs_size_blocks: INOBUF size -> A = ceil(size/512), capped to addressable blocks.
+fs_size_blocks:
+        lda a:INOBUF+6
+        cmp #130
+        bcc fsb_calc
+        lda #16515
+        rts
+fsb_calc:
         lda a:INOBUF+4
-        sta K_L6
-        lda K_L6
         clc
         adc #511
+        sta K_P0
+        lda a:INOBUF+6
+        adc #0
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_P1
+        lda K_P0
         lsr a
         lsr a
         lsr a
@@ -4999,35 +5259,26 @@ fs_free_inode:
         lsr a
         lsr a
         lsr a
-        sta K_L7
-        lda #0
-        sta K_P7
-ffi_fb: lda K_P7
-        cmp K_L7
-        bcs ffi_fi
-        lda K_P7
-        jsr fs_get_ptr
-        lda K_P6
-        beq ffi_fn
-        lda K_P6
-        jsr fs_bm_clear
-ffi_fn: inc K_P7
-        bra ffi_fb
-ffi_fi: lda K_L7
-        cmp #3
-        bcc ffi_ni
-        lda a:INOBUF+20
-        beq ffi_ni
-        sec
-        sbc #1
-        jsr fs_bm_clear
-ffi_ni: lda K_L9
+        ora K_P1
+        cmp #16515
+        bcc fsb_done
+        lda #16515
+fsb_done:
+        rts
+
+; fs_free_inode: K_P3 = ino -> frees data + indirect blocks, zeroes inode. (D43)
+fs_free_inode:
+        pha
+        sta K_P3
+        jsr fs_truncate
+        pla
+        pha
         sta K_P3
         jsr fs_inode_read
-        lda K_L9
-        sta K_P3                ; fs_inode_read clobbers K_P3 (ledger D16)
+        pla
         stz a:INOBUF
         stz a:INOBUF+1
+        sta K_P3
         jsr fs_inode_write
         rts
 
@@ -5090,7 +5341,7 @@ fu_zero:
         sta K_P6
         lda #ZEROBUF
         sta K_P7
-        jsr fs_write
+        jsr fs_write16
         ; free child blocks + inode (incl. indirect block, D43). Open-fd
         ; writes on the freed inode are rejected in kw_file (type == 0).
         lda K_L9
@@ -5114,46 +5365,64 @@ fu_notdir:
 ; fs_truncate: K_P3 = ino -> size = 0, all data blocks + indirect freed (ledger D20)
 fs_truncate:
         lda K_P3
-        sta K_L9                ; ino (fs_get_ptr/fs_bm_clear clobber K_P3)
+        pha                     ; fs_get_ptr/fs_bm_clear clobber inode registers
         jsr fs_inode_read
-        lda a:INOBUF+4
-        sta K_L6                ; size (16-bit)
-        lda K_L6
-        clc
-        adc #511
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a                   ; nblocks
+        jsr fs_size_blocks
         sta K_L7
-        lda #0
-        sta K_P7
-ft_fb:  lda K_P7
+        stz K_L8
+ft_fb:  lda K_L8
         cmp K_L7
         bcs ft_fi
-        lda K_P7
+        lda K_L8
         jsr fs_get_ptr          ; K_P6 = fs block (INOBUF stays loaded)
         lda K_P6
         beq ft_fn
         jsr fs_bm_clear
-ft_fn:  inc K_P7
+ft_fn:  inc K_L8
         bra ft_fb
-ft_fi:  ; free the indirect block itself if used
-        lda K_L7
-        cmp #3
-        bcc ft_ni
+ft_fi:  ; release the single-indirect table if allocated
         lda a:INOBUF+20
-        beq ft_ni
+        beq ft_double
         sec
         sbc #1
         jsr fs_bm_clear
-ft_ni:  ; zero size + ptrs, write inode back
-        lda K_L9
+ft_double:
+        lda a:INOBUF+24
+        beq ft_zero
+        stz K_L8
+ft_di_l:
+        lda K_L8
+        cmp #128
+        bcs ft_di_root
+        lda a:INOBUF+24
+        sec
+        sbc #1
+        sta K_LBA
+        stz K_LBA+2
+        jsr cache_get
+        lda K_L8
+        asl a
+        asl a
+        clc
+        adc K_CADDR
+        sta K_TMP
+        ldy #0
+        lda (K_TMP),y
+        beq ft_di_next
+        sec
+        sbc #1
+        jsr fs_bm_clear
+ft_di_next:
+        inc K_L8
+        bra ft_di_l
+ft_di_root:
+        lda a:INOBUF+24
+        sec
+        sbc #1
+        jsr fs_bm_clear
+ft_zero: ; zero size + pointers through double-indirect, then write inode back
+        pla
+        pha
         sta K_P3
         jsr fs_inode_read
         sep #$20
@@ -5161,10 +5430,10 @@ ft_ni:  ; zero size + ptrs, write inode back
         ldy #4
 ft_z:   sta a:INOBUF,y
         iny
-        cpy #24
+        cpy #28
         bne ft_z
         rep #$30
-        lda K_L9
+        pla
         sta K_P3
         jsr fs_inode_write
         rts
@@ -5607,6 +5876,8 @@ kr_file:
         sta K_P3
         lda a:OFT_POOL+O_POS,x
         sta K_P4
+        lda a:OFT_POOL+O_POS+2,x
+        sta K_P11
         lda K_L2
         sta K_P5
         jsr get_dbr
@@ -6015,6 +6286,8 @@ kw_go:  pla
         sta K_P3
         lda a:OFT_POOL+O_POS,x
         sta K_P4
+        lda a:OFT_POOL+O_POS+2,x
+        sta K_P11
         lda K_L2
         sta K_P5
         jsr get_dbr
@@ -6364,15 +6637,24 @@ kc_readdir:
         sta K_P3
         lda a:OFT_POOL+O_POS,x
         sta K_L4                ; pos for the end check (fs_size clobbers K_P4)
+        lda a:OFT_POOL+O_POS+2,x
+        pha
         jsr fs_size             ; K_P4/K_P5 = size
+        pla
+        cmp K_P5
+        bcc kc_rd_has
+        bne kc_rd_end
         lda K_L4
         cmp K_P4
         bcs kc_rd_end           ; pos >= size -> end
+kc_rd_has:
         ldx K_L3
         lda a:OFT_POOL+O_INO,x
         sta K_P3
         lda a:OFT_POOL+O_POS,x
         sta K_P4
+        lda a:OFT_POOL+O_POS+2,x
+        sta K_P11
         lda #32
         sta K_P5
         lda #0
@@ -6400,6 +6682,9 @@ kc_rdc:lda a:DIRBUF,y
         clc
         adc #32
         sta a:OFT_POOL+O_POS,x
+        lda a:OFT_POOL+O_POS+2,x
+        adc #0
+        sta a:OFT_POOL+O_POS+2,x
         ; A = ino (DIRBUF+2)
         lda a:DIRBUF+2
         sts 7
