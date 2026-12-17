@@ -288,23 +288,107 @@ parse_params:
         stz param_cnt & $ffff
         lda cur_tok & $ffff
         cmp #TOK_KW_VOID
-        beq ppv_void
-ppv_l:  lda cur_tok & $ffff
-        cmp #TOK_KW_INT
-        bne ppv_err
+        bne ppv_notvoid
+        jmp ppv_void
+ppv_notvoid:
+ppv_l:  jsr parse_type_spec
+        bcc ppv_tyok
+        jmp ppv_err
+ppv_tyok:
+        sta decl_ty & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        bne ppv_name
         jsr lexer_next_token
+        lda decl_ty & $ffff
+        cmp #TY_LONG
+        bne ppv_pt1
+        jmp ppv_err
+ppv_pt1:
+        cmp #TY_ULONG
+        bne ppv_pt2
+        jmp ppv_err
+ppv_pt2:
+        cmp #TY_CHAR
+        bne ppv_pti
+        lda #TY_PCHAR
+        bra ppv_ptd
+ppv_pti:
+        lda #TY_PINT
+ppv_ptd:
+        sta decl_ty & $ffff
+ppv_name:
         lda cur_tok & $ffff
         cmp #TOK_IDENT
-        bne ppv_err
+        beq ppv_idok
+        jmp ppv_err
+ppv_idok:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        beq ppv_post
+        jmp ppv_arr
+ppv_post:
+        jsr lexer_next_token
+        lda decl_ty & $ffff
+        cmp #TY_CHAR
+        bne ppv_psti
+        lda #TY_PCHAR
+        bra ppv_pstd
+ppv_psti:
+        lda #TY_PINT
+ppv_pstd:
+        sta decl_ty & $ffff
+        bra ppv_reg
+ppv_arr:
+        lda cur_tok & $ffff
+        cmp #TOK_LBRACKET
+        beq ppv_arrgo
+        jmp ppv_reg
+ppv_arrgo:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_RBRACKET
+        beq ppv_arr_done
+        cmp #TOK_INT
+        beq ppv_arrsize
+        jmp ppv_err
+ppv_arrsize:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_RBRACKET
+        beq ppv_arrdone2
+        jmp ppv_err
+ppv_arrdone2:
+ppv_arr_done:
+        jsr lexer_next_token
+        lda decl_ty & $ffff
+        cmp #TY_CHAR
+        bne ppv_arr_i
+        lda #TY_PCHAR
+        bra ppv_arr_t
+ppv_arr_i:
+        lda #TY_PINT
+ppv_arr_t:
+        sta decl_ty & $ffff
+ppv_reg:
         stz var_off_in & $ffff
         stz var_glob_in & $ffff ; params are frame slots, not globals (D148):
-        lda #TY_INT             ; a stale var_glob_in from a preceding global
-        sta var_ty_in & $ffff   ; made the param emit as an external symbol
+        lda decl_ty & $ffff
+        sta var_ty_in & $ffff
         stz var_aux_in & $ffff
+        lda var_ty_in & $ffff
+        cmp #TY_LONG
+        beq ppv_used
+        cmp #TY_ULONG
+        bne ppv_add
+ppv_used:
+        lda #1
+        sta used_long & $ffff
+ppv_add:
         jsr add_var
         bcs ppv_err
         inc param_cnt & $ffff
-        jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_COMMA
         beq ppv_c
@@ -314,29 +398,54 @@ ppv_err:
         sec
         rts
 ppv_c:  jsr lexer_next_token
-        bra ppv_l
+        jmp ppv_l
 ppv_void:
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_RPAREN
-        bne ppv_err
+        beq ppv_voidok
+        jmp ppv_err
+ppv_voidok:
 ppv_done:                       ; leave cur = ')'
         stz var_idx & $ffff
 ppv_fx: lda var_idx & $ffff
         cmp param_cnt & $ffff
         bcs ppv_fxd
+        lda #5
+        sta tmp_a & $ffff
+        lda var_idx & $ffff
+        inc a
+        sta tmp_b & $ffff
+ppv_sz:
+        lda tmp_b & $ffff
+        cmp param_cnt & $ffff
+        bcs ppv_so
+        lda fn_var_base & $ffff
+        clc
+        adc tmp_b & $ffff
+        jsr get_var_ty
+        jsr is32ty
+        bne ppv_s32
+        lda tmp_a & $ffff
+        clc
+        adc #2
+        bra ppv_sn
+ppv_s32:
+        lda tmp_a & $ffff
+        clc
+        adc #4
+ppv_sn:
+        sta tmp_a & $ffff
+        inc tmp_b & $ffff
+        bra ppv_sz
+ppv_so:
+        lda tmp_a & $ffff
         lda fn_var_base & $ffff
         clc
         adc var_idx & $ffff
-        sta tmp_r & $ffff         ; param k's slot = fn_var_base + k
-        lda param_cnt & $ffff
-        sec
-        sbc var_idx & $ffff
-        dec a
-        asl a
-        clc
-        adc #5              ; args pushed left-to-right: param k at
-        jsr set_var_off     ; fp + 5 + 2*(n-1-k)  (emulator push16 layout)
+        sta tmp_r & $ffff
+        lda tmp_a & $ffff
+        jsr set_var_off
         inc var_idx & $ffff
         bra ppv_fx
 ppv_fxd:
@@ -385,10 +494,12 @@ pts_short:
         cmp #TOK_KW_INT
         beq pts_int2
         lda #TY_INT
+        clc
         rts
 pts_int2:
         jsr lexer_next_token
         lda #TY_INT
+        clc
         rts
 pts_signed:
         jsr lexer_next_token
@@ -399,6 +510,7 @@ pts_signed:
         cmp #TOK_KW_LONG
         beq pts_long
         lda #TY_INT
+        clc
         rts
 pts_long:
         jsr lexer_next_token
@@ -406,10 +518,12 @@ pts_long:
         cmp #TOK_KW_INT
         beq pts_long2
         lda #TY_LONG
+        clc
         rts
 pts_long2:
         jsr lexer_next_token
         lda #TY_LONG
+        clc
         rts
 pts_uns:
         jsr lexer_next_token
@@ -419,6 +533,7 @@ pts_uns:
         cmp #TOK_KW_INT
         beq pts_uint
         lda #TY_UINT
+        clc
         rts
 pts_ulong:
         jsr lexer_next_token
@@ -426,14 +541,17 @@ pts_ulong:
         cmp #TOK_KW_INT
         beq pts_ulong2
         lda #TY_ULONG
+        clc
         rts
 pts_ulong2:
         jsr lexer_next_token
         lda #TY_ULONG
+        clc
         rts
 pts_uint:
         jsr lexer_next_token
         lda #TY_UINT
+        clc
         rts
 pts_done:
         pha                     ; keep the type in A across the lexer call (D138)
@@ -2509,7 +2627,7 @@ ppc_cpd:
         ldx #(as_crlf & $ffff)
         ldy #as_crlf_len
         jsr write_out
-        ; caller cleans args: tax / tsc / clc / adc #(2*nargs) / tcs / txa
+        ; caller cleans args: tax / tsc / clc / adc #(arg_bytes) / tcs / txa
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
         jsr write_out
@@ -2522,8 +2640,7 @@ ppc_cpd:
         ldx #(as_adc & $ffff)
         ldy #as_adc_len
         jsr write_out
-        lda nargs & $ffff
-        asl a
+        lda arg_bytes & $ffff
         jsr emit_hex16
         ldx #(as_crlf & $ffff)
         ldy #as_crlf_len
@@ -2539,18 +2656,39 @@ ppc_cpd:
 ppc_err:
         jmp fail_syntax
 
-; parse_call_args: cur = '(' ; evaluates args left-to-right, pha each,
-; sets nargs, leaves cur past ')'
+; parse_call_args: cur = '(' ; evaluates args left-to-right and pushes 16/32-bit
+; values, sets nargs/arg_bytes, leaves cur past ')'
 parse_call_args:
         jsr lexer_next_token
         stz nargs & $ffff
+        stz arg_bytes & $ffff
         lda cur_tok & $ffff
         cmp #TOK_RPAREN
         beq pca_done
 pca_l:  jsr parse_expr
+        lda expr_ty & $ffff
+        jsr is32ty
+        bne pca_32
         ldx #(as_pha & $ffff)
         ldy #as_pha_len
         jsr write_out
+        lda arg_bytes & $ffff
+        clc
+        adc #2
+        sta arg_bytes & $ffff
+        bra pca_next
+pca_32:
+        ldx #(as_phx & $ffff)
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        lda arg_bytes & $ffff
+        clc
+        adc #4
+        sta arg_bytes & $ffff
+pca_next:
         inc nargs & $ffff
         lda cur_tok & $ffff
         cmp #TOK_COMMA
@@ -5226,6 +5364,7 @@ expr_ty:      .word 0
 frame_used:   .word 0
 param_cnt:    .word 0
 nargs:        .word 0
+arg_bytes:    .word 0
 var_off_in:   .word 0
 var_name_sv:  .res 32
 call_depth:   .word 0
