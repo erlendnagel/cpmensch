@@ -110,6 +110,10 @@ TY_AINT  = 6                     ; int array,  var_aux = count
 TY_LONG  = 7                     ; 32-bit signed (A=lo, X=hi)
 TY_ULONG = 8                     ; 32-bit unsigned
 TY_UINT  = 9                     ; 16-bit unsigned
+TY_VOID  = 10
+TY_PVOID = 11                    ; pointer to void
+TY_PPCHAR= 12                    ; pointer to pointer to char
+TY_PPVOID= 13                    ; pointer to pointer to void
 
         .segment "CODE"
 start:
@@ -161,7 +165,7 @@ ppf_l:  lda cur_tok & $ffff
 ppf_ne: cmp #TOK_KW_INT
         beq ppf_ty
         cmp #TOK_KW_VOID
-        beq ppf_1
+        beq ppf_ty
         cmp #TOK_KW_CHAR
         beq ppf_ty
         cmp #TOK_KW_LONG
@@ -174,23 +178,44 @@ ppf_ne: cmp #TOK_KW_INT
         beq ppf_ty
         sec
         rts
-ppf_ty: ; function def or global decl?  lookahead: type IDENT '(' ?
+ppf_ty: ; function def or global decl? look ahead through type and stars
         jsr lexer_save
+        jsr parse_type_spec
+        bcs ppf_look_err
+ppf_stars:
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        bne ppf_look_name
         jsr lexer_next_token
+        bra ppf_stars
+ppf_look_name:
+        cmp #TOK_IDENT
+        bne ppf_look_err
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_LPAREN
         beq ppf_fn
+ppf_look_err:
         jsr lexer_restore
         jsr parse_global_decl
         bcc ppf_l
         sec
         rts
 ppf_fn: jsr lexer_restore
-ppf_1:  jsr lexer_next_token
+        jsr parse_type_spec
+        bcs ppf_fnerr
+        sta ptr_base & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        bne ppf_fnname
+        lda ptr_base & $ffff
+        jsr parse_ptr_stars
+        bcs ppf_fnerr
+ppf_fnname:
         lda cur_tok & $ffff
         cmp #TOK_IDENT
         beq ppf_2
+ppf_fnerr:
         sec
         rts
 ppf_2:  ; save function name
@@ -207,6 +232,7 @@ ppf_cp: lda cur_tok_str & $ffff,y
         rep #$30
 ppf_cpd: lda var_cnt & $ffff
         sta fn_var_base & $ffff ; globals keep slots 0..fn_var_base-1
+        stz lab_cnt & $ffff
         stz nlocals & $ffff
         stz frame_used & $ffff
         jsr lexer_next_token
@@ -231,6 +257,8 @@ ppf_6:  ; phase 1: count top-block declarations to size the frame
         jsr lexer_next_token
         stz nlocals & $ffff
 ppf_cnt: lda cur_tok & $ffff
+        cmp #TOK_KW_VOID
+        beq ppf_cd
         cmp #TOK_KW_INT
         beq ppf_cd
         cmp #TOK_KW_CHAR
@@ -265,6 +293,8 @@ ppf_blk: jsr parse_block
         sec
         rts
 ppf_end:
+        lda fn_var_base & $ffff
+        sta var_cnt & $ffff
         jsr emit_leave
         ldx #(as_lda0 & $ffff)
         ldy #as_lda0_len
@@ -289,6 +319,15 @@ parse_params:
         lda cur_tok & $ffff
         cmp #TOK_KW_VOID
         bne ppv_notvoid
+        jsr lexer_save
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        beq ppv_void_restore
+        jsr lexer_restore
+        bra ppv_notvoid
+ppv_void_restore:
+        jsr lexer_restore
         jmp ppv_void
 ppv_notvoid:
 ppv_l:  jsr parse_type_spec
@@ -299,22 +338,10 @@ ppv_tyok:
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne ppv_name
-        jsr lexer_next_token
         lda decl_ty & $ffff
-        cmp #TY_LONG
-        bne ppv_pt1
+        jsr parse_ptr_stars
+        bcc ppv_ptd
         jmp ppv_err
-ppv_pt1:
-        cmp #TY_ULONG
-        bne ppv_pt2
-        jmp ppv_err
-ppv_pt2:
-        cmp #TY_CHAR
-        bne ppv_pti
-        lda #TY_PCHAR
-        bra ppv_ptd
-ppv_pti:
-        lda #TY_PINT
 ppv_ptd:
         sta decl_ty & $ffff
 ppv_name:
@@ -329,14 +356,10 @@ ppv_idok:
         beq ppv_post
         jmp ppv_arr
 ppv_post:
-        jsr lexer_next_token
         lda decl_ty & $ffff
-        cmp #TY_CHAR
-        bne ppv_psti
-        lda #TY_PCHAR
-        bra ppv_pstd
-ppv_psti:
-        lda #TY_PINT
+        jsr parse_ptr_stars
+        bcc ppv_pstd
+        jmp ppv_err
 ppv_pstd:
         sta decl_ty & $ffff
         bra ppv_reg
@@ -364,8 +387,20 @@ ppv_arr_done:
         jsr lexer_next_token
         lda decl_ty & $ffff
         cmp #TY_CHAR
-        bne ppv_arr_i
+        beq ppv_arr_c
+        cmp #TY_PCHAR
+        beq ppv_arr_pc
+        cmp #TY_PVOID
+        beq ppv_arr_pv
+        bra ppv_arr_i
+ppv_arr_c:
         lda #TY_PCHAR
+        bra ppv_arr_t
+ppv_arr_pc:
+        lda #TY_PPCHAR
+        bra ppv_arr_t
+ppv_arr_pv:
+        lda #TY_PPVOID
         bra ppv_arr_t
 ppv_arr_i:
         lda #TY_PINT
@@ -465,9 +500,84 @@ set_var_off:
         sta (tmp_b & $ffff),y
         rts
 
+; parse_ptr_stars: A = base type, cur = '*'; consumes one or two stars.
+; Supports char**, void**, and single-level pointers to other scalar types.
+parse_ptr_stars:
+        sta ptr_base & $ffff
+        jsr lexer_next_token
+        lda ptr_base & $ffff
+        cmp #TY_CHAR
+        beq pps_char
+        cmp #TY_VOID
+        beq pps_void
+        cmp #TY_PCHAR
+        beq pps_ppchar_direct
+        cmp #TY_PVOID
+        beq pps_ppvoid_direct
+        cmp #TY_PINT
+        beq pps_err
+        cmp #TY_PPCHAR
+        beq pps_err
+        cmp #TY_PPVOID
+        beq pps_err
+        cmp #TY_LONG
+        beq pps_err
+        cmp #TY_ULONG
+        beq pps_err
+        lda #TY_PINT
+        bra pps_first
+pps_char:
+        lda #TY_PCHAR
+        bra pps_first
+pps_void:
+        lda #TY_PVOID
+        bra pps_first
+pps_ppchar_direct:
+        lda #TY_PPCHAR
+        bra pps_last
+pps_ppvoid_direct:
+        lda #TY_PPVOID
+pps_last:
+        sta ptr_base & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        beq pps_err
+        bra pps_done
+pps_first:
+        sta ptr_base & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        bne pps_done
+        lda ptr_base & $ffff
+        cmp #TY_PCHAR
+        beq pps_ppchar
+        cmp #TY_PVOID
+        beq pps_ppvoid
+        bra pps_err
+pps_ppchar:
+        lda #TY_PPCHAR
+        bra pps_second
+pps_ppvoid:
+        lda #TY_PPVOID
+pps_second:
+        sta ptr_base & $ffff
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        beq pps_err
+pps_done:
+        lda ptr_base & $ffff
+        clc
+        rts
+pps_err:
+        sec
+        rts
+
 ; parse_type_spec: cur = first type keyword -> A = TY_*, consumes type tokens
 parse_type_spec:
         lda cur_tok & $ffff
+        cmp #TOK_KW_VOID
+        beq pts_void
         cmp #TOK_KW_CHAR
         beq pts_char
         cmp #TOK_KW_INT
@@ -484,6 +594,9 @@ parse_type_spec:
         rts
 pts_char:
         lda #TY_CHAR
+        jmp pts_done
+pts_void:
+        lda #TY_VOID
         jmp pts_done
 pts_int:
         lda #TY_INT
@@ -571,19 +684,10 @@ pgt0:
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne pg_l
-        jsr lexer_next_token          ; past prefix '*'
         lda decl_ty & $ffff
-        cmp #TY_LONG
-        bne pgt1
+        jsr parse_ptr_stars
+        bcc pg_st
         jmp pg_err
-pgt1:   cmp #TY_ULONG
-        bne pgt2
-        jmp pg_err
-pgt2:   cmp #TY_CHAR
-        bne pg_si
-        lda #TY_PCHAR
-        bra pg_st
-pg_si:  lda #TY_PINT
 pg_st:  sta decl_ty & $ffff            ; pointer type becomes the base type
         jmp pg_l
 pg_l:   lda cur_tok & $ffff
@@ -597,14 +701,11 @@ pg_1x:  lda #1
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne pg_ns
-        jsr lexer_next_token
         lda decl_ty & $ffff
-        cmp #TY_CHAR
-        bne pg_pi
-        lda #TY_PCHAR
-        bra pg_ty1
-pg_pi:  lda #TY_PINT
-pg_ty1: sta var_ty_in & $ffff
+        jsr parse_ptr_stars
+        bcc pg_pt
+        jmp pg_err
+pg_pt:  sta var_ty_in & $ffff
         stz var_aux_in & $ffff
         jsr add_var
         bcc pg_ok1
@@ -666,6 +767,10 @@ pg_ty2: sta var_ty_in & $ffff
         jsr emit_gvar_array
         bra pg_nx
 pg_sc:  lda decl_ty & $ffff
+        cmp #TY_VOID
+        bne pg_scok
+        jmp pg_err
+pg_scok:
         sta var_ty_in & $ffff
         cmp #TY_LONG
         beq pg_ul
@@ -799,11 +904,16 @@ skip_decl:
         jmp sd_err
 sdt0:
         sta tmp_a & $ffff            ; base type
+        sta decl_ty & $ffff
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne sd_l
-        jsr lexer_next_token          ; past prefix '*'
-        jmp sd_l
+        lda decl_ty & $ffff
+        jsr parse_ptr_stars
+        bcc sd_prefix
+        jmp sd_err
+sd_prefix:
+        sta decl_ty & $ffff
 sd_l:   lda cur_tok & $ffff
         cmp #TOK_IDENT
         beq rng0_523
@@ -813,7 +923,12 @@ rng0_523:
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne sd_ns
-        jsr lexer_next_token
+        lda decl_ty & $ffff
+        jsr parse_ptr_stars
+        bcc sd_ptr
+        jmp sd_err
+sd_ptr:
+        sta decl_ty & $ffff
         lda #2
         bra sd_add
 sd_ns:  lda cur_tok & $ffff
@@ -918,6 +1033,8 @@ pb_1:   jsr lexer_next_token
 pb_l:   lda cur_tok & $ffff
         cmp #TOK_RBRACE
         beq pb_end
+        cmp #TOK_KW_VOID
+        beq pb_decl
         cmp #TOK_KW_INT
         beq pb_decl
         cmp #TOK_KW_CHAR
@@ -954,19 +1071,10 @@ pdt0:
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne pd_l
-        jsr lexer_next_token          ; past prefix '*'
         lda decl_ty & $ffff
-        cmp #TY_LONG
-        bne pdt1
+        jsr parse_ptr_stars
+        bcc pd_st
         jmp pd_err
-pdt1:   cmp #TY_ULONG
-        bne pdt2
-        jmp pd_err
-pdt2:   cmp #TY_CHAR
-        bne pd_si
-        lda #TY_PCHAR
-        bra pd_st
-pd_si:  lda #TY_PINT
 pd_st:  sta decl_ty & $ffff            ; pointer type becomes the base type
         jmp pd_l
 pd_l:   lda cur_tok & $ffff
@@ -978,14 +1086,11 @@ pd_1:   jsr lexer_next_token          ; past IDENT
         lda cur_tok & $ffff
         cmp #TOK_STAR
         bne pd_ns
-        jsr lexer_next_token
-        lda decl_ty & $ffff
-        cmp #TY_CHAR
-        bne pd_pi
-        lda #TY_PCHAR
-        bra pd_ty1
-pd_pi:  lda #TY_PINT
-pd_ty1: sta var_ty_in & $ffff
+lda decl_ty & $ffff
+jsr parse_ptr_stars
+bcc pd_pt
+jmp pd_err
+pd_pt:  sta var_ty_in & $ffff
         stz var_aux_in & $ffff
         lda #2
         sta tmp_r & $ffff
@@ -1034,6 +1139,11 @@ pd_arrsz:
         sta var_aux_in & $ffff
         bra pd_reg
 pd_sc:  lda decl_ty & $ffff
+        cmp #TY_VOID
+        bne pd_scok
+        jmp pd_err
+pd_scok:
+        lda decl_ty & $ffff
         sta var_ty_in & $ffff
         stz var_aux_in & $ffff
         cmp #TY_LONG
@@ -1929,15 +2039,7 @@ pac_cpd:
         jsr lexer_next_token        ; past compound op
         jsr parse_assign            ; A = rhs
         jsr emit_binop_lvl          ; A = var OP rhs
-        ; scale for int pointers
-        lda cur_slot & $ffff
-        jsr get_var_ty
-        cmp #TY_PINT
-        bne pac_sc
-        ldx #(as_asl & $ffff)
-        ldy #as_asl_len
-        jsr write_out
-pac_sc: ldy #0
+        ldy #0
 pac_pop: pla
         sta var_name_sv & $ffff,y
         iny
@@ -2008,8 +2110,10 @@ paar_cpd:
         jsr parse_assign            ; A = value
         jsr emit_plx                ; X = addr
         lda sub_ty & $ffff
-        cmp #TY_AINT
-        bne paar_ch
+        cmp #TY_ACHAR
+        beq paar_ch
+        cmp #TY_PCHAR
+        beq paar_ch
         lda sub_glob & $ffff
         bne paar_wg
         jsr emit_sta_at_word_b0
@@ -2293,12 +2397,32 @@ pu_star: jsr lexer_next_token
         jsr parse_unary           ; A = address
         lda expr_ty & $ffff
         cmp #TY_PCHAR
-        bne pu_starw
+        beq pu_starc
+        cmp #TY_PVOID
+        beq pu_starerr
+        cmp #TY_PPCHAR
+        beq pu_starp
+        cmp #TY_PPVOID
+        beq pu_starpv
+        bra pu_starint
+pu_starc:
         jsr emit_deref_char
         lda #TY_CHAR
         sta expr_ty & $ffff
         rts
-pu_starw:
+pu_starp:
+        jsr emit_deref_word
+        lda #TY_PCHAR
+        sta expr_ty & $ffff
+        rts
+pu_starpv:
+        jsr emit_deref_word
+        lda #TY_PVOID
+        sta expr_ty & $ffff
+        rts
+pu_starerr:
+        jmp fail_syntax
+pu_starint:
         jsr emit_deref_word
         lda #TY_INT
         sta expr_ty & $ffff
@@ -2306,7 +2430,9 @@ pu_starw:
 pu_addr: jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_IDENT
-        bne pua_err
+        beq pua_ident
+        jmp pua_err
+pua_ident:
         ldy #0
 pua_sv: lda cur_tok_str & $ffff,y
         and #$00FF
@@ -2331,7 +2457,7 @@ pua_cpd:
         bcs pua_err
         sta cur_slot & $ffff
         jsr get_var_ty
-        sta tmp_a & $ffff
+        sta addr_ty & $ffff
         lda cur_slot & $ffff
         jsr get_var_glob
         bne pua_g
@@ -2340,14 +2466,24 @@ pua_cpd:
         bra pua_ty
 pua_g:  lda cur_slot & $ffff
         jsr emit_addr_global
-pua_ty: lda tmp_a & $ffff
+pua_ty: lda addr_ty & $ffff
         cmp #TY_CHAR
         beq pua_pc
         cmp #TY_ACHAR
         beq pua_pc
+        cmp #TY_PCHAR
+        beq pua_ppc
+        cmp #TY_PVOID
+        beq pua_ppv
         lda #TY_PINT
         bra pua_st
 pua_pc: lda #TY_PCHAR
+        bra pua_st
+pua_ppc:
+        lda #TY_PPCHAR
+        bra pua_st
+pua_ppv:
+        lda #TY_PPVOID
 pua_st: sta expr_ty & $ffff
         clc
         rts
@@ -2388,7 +2524,7 @@ pu_bang:
         rts
 pu_incdec:
         lda cur_tok & $ffff
-        sta tmp_a & $ffff
+        sta post_op & $ffff
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_IDENT
@@ -2401,13 +2537,14 @@ puid_1: sta cur_slot & $ffff
         jsr lexer_next_token
         lda cur_slot & $ffff
         jsr get_var_ty
+        sta post_ty & $ffff
         jsr is32ty
         sta lhs32 & $ffff
         lda cur_slot & $ffff
         jsr emit_load_var
         lda lhs32 & $ffff
         bne puid_32
-        lda tmp_a & $ffff
+        lda post_op & $ffff
         cmp #TOK_INC
         beq puid_inc
         ldx #(as_dec & $ffff)
@@ -2419,6 +2556,26 @@ puid_inc:
         ldy #as_inc_len
         jsr write_out
 puid_st:
+        lda post_ty & $ffff
+        cmp #TY_PINT
+        beq puid_step2
+        cmp #TY_PPCHAR
+        beq puid_step2
+        cmp #TY_PPVOID
+        bne puid_store
+puid_step2:
+        lda post_op & $ffff
+        cmp #TOK_INC
+        beq puid_step2inc
+        ldx #(as_dec & $ffff)
+        ldy #as_dec_len
+        jsr write_out
+        bra puid_store
+puid_step2inc:
+        ldx #(as_inc & $ffff)
+        ldy #as_inc_len
+        jsr write_out
+puid_store:
         ldx #(as_pha & $ffff)
         ldy #as_pha_len
         jsr write_out
@@ -2427,7 +2584,7 @@ puid_st:
         clc
         rts
 puid_32:
-        lda tmp_a & $ffff
+        lda post_op & $ffff
         cmp #TOK_INC
         beq puid32_inc
         ldx #(as_jsr_dec32 & $ffff)
@@ -2532,7 +2689,9 @@ ppv_1: sta cur_slot & $ffff
         ; array subscript?
         lda cur_tok & $ffff
         cmp #TOK_LBRACKET
-        beq pp_sub
+        bne ppv_plain
+        jmp pp_sub
+ppv_plain:
         ; plain var: set expr_ty, load value (arrays decay to address)
         lda cur_slot & $ffff
         jsr get_var_ty
@@ -2543,7 +2702,7 @@ ppv_1: sta cur_slot & $ffff
         beq ppv_decay
         lda cur_slot & $ffff
         jsr emit_load_var       ; cur already = token after the ident
-        rts
+        jmp ppv_postfix
 ppv_decay:
         lda expr_ty & $ffff
         cmp #TY_ACHAR
@@ -2561,6 +2720,107 @@ ppv_dt: sta expr_ty & $ffff
 ppv_ga: lda cur_slot & $ffff
         jsr emit_addr_global
         rts
+ppv_postfix:
+        lda cur_tok & $ffff
+        cmp #TOK_INC
+        beq ppv_postinc
+        cmp #TOK_DEC
+        beq ppv_postdec
+        rts
+ppv_postinc:
+        lda #TOK_INC
+        bra ppv_postop
+ppv_postdec:
+        lda #TOK_DEC
+ppv_postop:
+        sta post_op & $ffff
+        lda cur_slot & $ffff
+        jsr get_var_ty
+        sta post_ty & $ffff
+        jsr is32ty
+        bne ppv_post32
+        ldx #(as_pha & $ffff)     ; keep the old value as the expression result
+        ldy #as_pha_len
+        jsr write_out
+        jsr ppv_post_step
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        lda cur_slot & $ffff
+        jsr emit_store_var
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        bra ppv_postdone
+ppv_post32:
+        ldx #(as_phx & $ffff)
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        lda post_op & $ffff
+        cmp #TOK_INC
+        beq ppv_post32inc
+        ldx #(as_jsr_dec32 & $ffff)
+        ldy #as_jsr_dec32_len
+        jsr write_out
+        bra ppv_post32store
+ppv_post32inc:
+        ldx #(as_jsr_inc32 & $ffff)
+        ldy #as_jsr_inc32_len
+        jsr write_out
+ppv_post32store:
+        ldx #(as_phx & $ffff)
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        lda cur_slot & $ffff
+        jsr emit_store_var
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        ldx #(as_plx & $ffff)
+        ldy #as_plx_len
+        jsr write_out
+ppv_postdone:
+        jsr lexer_next_token
+        rts
+ppv_post_step:
+        lda post_op & $ffff
+        cmp #TOK_INC
+        beq ppv_poststep_inc
+        ldx #(as_dec & $ffff)
+        ldy #as_dec_len
+        jsr write_out
+        bra ppv_poststep_check
+ppv_poststep_inc:
+        ldx #(as_inc & $ffff)
+        ldy #as_inc_len
+        jsr write_out
+ppv_poststep_check:
+        lda post_ty & $ffff
+        cmp #TY_PINT
+        beq ppv_poststep2
+        cmp #TY_PPCHAR
+        beq ppv_poststep2
+        cmp #TY_PPVOID
+        bne ppv_poststep_done
+ppv_poststep2:
+        lda post_op & $ffff
+        cmp #TOK_INC
+        beq ppv_poststep2inc
+        ldx #(as_dec & $ffff)
+        ldy #as_dec_len
+        jmp write_out
+ppv_poststep2inc:
+        ldx #(as_inc & $ffff)
+        ldy #as_inc_len
+        jmp write_out
+ppv_poststep_done:
+        rts
 pp_sub: ; cur = '[' ; cur_slot = array var -> rvalue arr[i]
         lda cur_slot & $ffff
         jsr emit_sub_addr        ; A = &arr[i], expr_ty = elem ty, cur past ']'
@@ -2570,18 +2830,56 @@ pp_sub: ; cur = '[' ; cur_slot = array var -> rvalue arr[i]
         cmp #TY_CHAR
         bne pp_sub_w0
         jsr emit_deref_char_b0
-        rts
+        jmp pp_sub_postfix
 pp_sub_w0:
         jsr emit_deref_word_b0
-        rts
+        jmp pp_sub_postfix
 pp_sub_g:
         lda expr_ty & $ffff
         cmp #TY_CHAR
         bne pp_sub_wg
         jsr emit_deref_char
-        rts
+        jmp pp_sub_postfix
 pp_sub_wg:
         jsr emit_deref_word
+pp_sub_postfix:
+        lda cur_tok & $ffff
+        cmp #TOK_INC
+        beq pp_sub_post
+        cmp #TOK_DEC
+        beq pp_sub_post
+        rts
+pp_sub_post:
+        sta post_op & $ffff
+        lda expr_ty & $ffff
+        sta post_ty & $ffff
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        jsr ppv_post_step
+        lda sub_glob & $ffff
+        bne pp_sub_storeg
+        lda post_ty & $ffff
+        cmp #TY_CHAR
+        beq pp_sub_storec0
+        jsr emit_sta_at_word_b0
+        bra pp_sub_stored
+pp_sub_storec0:
+        jsr emit_sta_at_char_b0
+        bra pp_sub_stored
+pp_sub_storeg:
+        lda post_ty & $ffff
+        cmp #TY_CHAR
+        beq pp_sub_storecg
+        jsr emit_sta_at_word
+        bra pp_sub_stored
+pp_sub_storecg:
+        jsr emit_sta_at_char
+pp_sub_stored:
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        jsr lexer_next_token
         rts
 pp_call:
         ; function call: save name at call_names[call_depth*32]
@@ -3205,9 +3503,15 @@ emit_sub_addr:
         cmp #TY_ACHAR
         beq esa_tyok
         cmp #TY_AINT
-        bne rng0_2394
-        bra esa_tyok
-rng0_2394:
+        beq esa_tyok
+        cmp #TY_PCHAR
+        beq esa_ptr
+        cmp #TY_PINT
+        beq esa_ptr
+        cmp #TY_PPCHAR
+        beq esa_ptr
+        cmp #TY_PPVOID
+        beq esa_ptr
         jmp esa_err
 esa_tyok:
         lda cur_slot & $ffff
@@ -3224,11 +3528,28 @@ esa_g:  lda cur_slot & $ffff
 esa_b:  ldx #(as_pha & $ffff)     ; push base addr
         ldy #as_pha_len
         jsr write_out
+        bra esa_index
+esa_ptr:
+        lda #1
+        sta sub_glob & $ffff      ; pointer targets are addressed through DBR
+        lda cur_slot & $ffff
+        jsr emit_load_var
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+esa_index:
         jsr lexer_next_token      ; past '['
         jsr parse_expr            ; A = index
         lda sub_ty & $ffff
         cmp #TY_AINT
+        beq esa_scale
+        cmp #TY_PINT
+        beq esa_scale
+        cmp #TY_PPCHAR
+        beq esa_scale
+        cmp #TY_PPVOID
         bne esa_s1
+esa_scale:
         ldx #(as_asl & $ffff)
         ldy #as_asl_len
         jsr write_out
@@ -3254,7 +3575,28 @@ esa_s1: ldx #(as_sta_rhs & $ffff) ; tmp_rhs = scaled index
         bne esa_ct
         lda #TY_INT
         bra esa_et
-esa_ct: lda #TY_CHAR
+esa_ct: cmp #TY_ACHAR
+        beq esa_char
+        cmp #TY_PCHAR
+        beq esa_char
+        cmp #TY_PINT
+        beq esa_int
+        cmp #TY_PPCHAR
+        beq esa_pchar
+        cmp #TY_PPVOID
+        beq esa_pvoid
+        jmp esa_err
+esa_char:
+        lda #TY_CHAR
+        bra esa_et
+esa_int:
+        lda #TY_INT
+        bra esa_et
+esa_pchar:
+        lda #TY_PCHAR
+        bra esa_et
+esa_pvoid:
+        lda #TY_PVOID
 esa_et: sta expr_ty & $ffff
         clc
         rts
@@ -3433,7 +3775,9 @@ emit_binop_lvl:
         lda expr_ty & $ffff
         jsr is32ty
         ora lhs32 & $ffff
-        bne ebl_wide
+        beq ebl_narrow
+        jmp ebl_wide
+ebl_narrow:
         ; ---- 16-bit path ----
         lda lhs_ty & $ffff
         cmp #TY_UINT
@@ -3450,7 +3794,58 @@ ebl_16: jsr emit_plx
         plx                     ; drop our own return addr (D137)
         pla                     ; op (pushed by caller before the jsr)
         phx                     ; restore return addr
+        sta bin_op & $ffff
+        cmp #TOK_PLUS
+        beq ebl_ptrcheck
+        cmp #TOK_MINUS
+        bne ebl_noscale
+ebl_ptrcheck:
+        lda lhs_ty & $ffff
+        cmp #TY_PINT
+        beq ebl_scalecheck
+        cmp #TY_PPCHAR
+        beq ebl_scalecheck
+        cmp #TY_PPVOID
+        bne ebl_noscale
+ebl_scalecheck:
+        lda expr_ty & $ffff
+        cmp #TY_INT
+        beq ebl_scale
+        cmp #TY_UINT
+        beq ebl_scale
+        cmp #TY_CHAR
+        bne ebl_noscale
+ebl_scale:
+        ldx #(as_asl & $ffff)
+        ldy #as_asl_len
+        jsr write_out
+ebl_noscale:
+        lda bin_op & $ffff
         jsr emit_binop
+        lda bin_op & $ffff
+        cmp #TOK_PLUS
+        beq ebl_ptrresult
+        cmp #TOK_MINUS
+        bne ebl_intresult
+ebl_ptrresult:
+        lda expr_ty & $ffff
+        cmp #TY_INT
+        beq ebl_ptrresult_ty
+        cmp #TY_UINT
+        beq ebl_ptrresult_ty
+        cmp #TY_CHAR
+        bne ebl_intresult
+ebl_ptrresult_ty:
+        lda lhs_ty & $ffff
+        cmp #TY_PCHAR
+        beq ebl_tyd
+        cmp #TY_PINT
+        beq ebl_tyd
+        cmp #TY_PPCHAR
+        beq ebl_tyd
+        cmp #TY_PPVOID
+        beq ebl_tyd
+ebl_intresult:
         lda uns16 & $ffff
         bne ebl_tyu
         lda #TY_INT
@@ -5358,6 +5753,11 @@ lab_names:    .res 16 * 32
 lab_ids:      .res 16 * 2
 sub_ty:       .word 0
 sub_glob:     .word 0
+ptr_base:     .word 0
+addr_ty:      .word 0
+post_ty:      .word 0
+post_op:      .word 0
+bin_op:       .word 0
 lbl_incr:     .word 0
 str_cnt:      .word 0
 expr_ty:      .word 0

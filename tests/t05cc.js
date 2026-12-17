@@ -8,11 +8,13 @@
  *   asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
  *   ld816 /tmp/crt0.o65 /tmp/t.o65 > /o (link with crt0)
  *   cp /o /bin/t.x65 ; t ; echo $?      (run: crt0 -> _main -> PROC_EXIT)
- * and the same for t05cb/t05cd/t05ce/t05cf (step 6b-6e samples: 42, 42, 29, 49).
+ * and the same for t05cb/t05cd/t05ce/t05cf/t05cg/t05ch (42, 42, 29, 49, 42, 42).
  *   echo DONE
  * The first sample computes 6*9 - 8/4 - (2+2) = 48, so $? must print 48;
  * t05ce exercises globals/arrays/strings/break/continue (29);
  * t05cf exercises do-while/switch/goto/labels and must print 49.
+ * t05cg exercises void, pointer declarations, postfix increment and function scope;
+ * t05ch checks postfix updates of byte and word array elements.
  * Console transcript verified byte-exact against tests/golden/t05cc.console.txt.
  * Run directly (node tests/t05cc.js) or via rebuild.sh.
  */

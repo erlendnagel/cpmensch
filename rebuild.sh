@@ -50,6 +50,8 @@ for f in \
   tests/input/t05cc.txt \
   tests/input/t05cc.c \
   tests/input/t05cd.c \
+  tests/input/t05cg.c \
+  tests/input/t05ch.c \
   tests/golden/t05cc.console.txt \
   src/libc/crt0.asm \
   src/applets/cc816.asm \
