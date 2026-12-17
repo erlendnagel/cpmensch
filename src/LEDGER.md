@@ -1912,8 +1912,26 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Consequence: effective safe ceiling is 65,535 B per file; 64 KB-67 KB files
   corrupt (16-bit wrap) and nothing beyond 131 blocks (67,072 B) can exist.
 - Current exposure: none — largest file in the image is 57,563 B, all tests
-  green. Fix = double/triple-indirect walks + u32 size/offset math across the
-  fs layer; its own step with a >64 KB fixture. Not fixed here (review only).
+  green. Resolved by D107: double-indirect walks and u32 size/offset math are
+  implemented, with regression coverage beyond 64 KB. Triple-indirect at +28
+  remains unused; direct + single + double tables cap a file at 16,515 blocks
+  (8,455,680 B). The C syscall shims still pass 16-bit read/write lengths per
+  call; kernel file positions advance as u32, and IO_SEEK accepts a u32 offset.
+
+## D107 — kernel: hd6fs u32 offsets, double-indirect files, and truncate cleanup (2026-12-07)
+
+- Fix: fs_read/fs_write now carry the high offset word, inode sizes use both
+  words, and fs_get_ptr/fs_write/fs_truncate/fs_free_inode support direct,
+  single-, and double-indirect pointers. fs_truncate keeps its block index
+  separate from fs_get_ptr's scratch pointer index.
+- Regression: a 70,000-byte file is copied byte-exact through double-indirect
+  blocks, unlinked, and fsck-cleaned. t02built also covers partial reads that
+  reach EOF after returning data.
+- Limit: 16,515 blocks (8,455,680 B) from the current 3 direct + 128 single +
+  128x128 double pointer layout; triple-indirect remains unsupported.
+- The standard 8 MiB development image still omits very large source blobs to
+  stay within its aggregate disk budget; this is separate from the filesystem
+  per-file limit.
 
 ## D106 — shell: LINE_DP collided with kernel-owned DP $00 (errno) / $01 (flags) (2026-12-07)
 

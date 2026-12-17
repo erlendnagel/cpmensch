@@ -77,6 +77,7 @@ for f in \
   tests/golden/t05cpp.console.txt \
   tests/t02utils.js \
   tests/t02cp.js \
+  tests/t02fs32.js \
   tests/t02sys.js \
   tests/t02for.js \
   tests/input/t02for.txt \
