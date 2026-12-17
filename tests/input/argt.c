@@ -7,7 +7,7 @@
 char buf[16];
 char crlf[2];
 
-int main(int ac, int av) {
+int main(int ac, char **av) {
     int i;
     int n;
     int j;
@@ -25,7 +25,7 @@ int main(int ac, int av) {
     for (i = j - 1; i >= 0; i = i - 1) _swrite(1, buf + i, 1);
     _swrite(1, crlf, 2);
     for (i = 1; i < ac; i = i + 1) {
-        p = *(av + 2 * i);
+        p = av[i];
         _swrite(1, p, _strlen(p));
         _swrite(1, crlf, 2);
     }
