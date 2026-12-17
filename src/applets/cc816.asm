@@ -311,24 +311,26 @@ ppf_err:
         rts
 
 ; parse_params: cur = '(' ; adds params to the var table as slots 0..n-1,
-; then fixes their fp offsets (param k at fp + 4 + 2*(n-1-k), args pushed
-; left-to-right so arg1 lands highest); leaves cur past ')'
+; then fixes their fp offsets (args pushed left-to-right); leaves cur at ')'
 parse_params:
         jsr lexer_next_token
         stz param_cnt & $ffff
         lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        bne ppv_checkvoid
+        jmp ppv_done
+ppv_checkvoid:
         cmp #TOK_KW_VOID
         bne ppv_notvoid
         jsr lexer_save
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_RPAREN
-        beq ppv_void_restore
+        bne ppv_restore
+        jmp ppv_void
+ppv_restore:
         jsr lexer_restore
         bra ppv_notvoid
-ppv_void_restore:
-        jsr lexer_restore
-        jmp ppv_void
 ppv_notvoid:
 ppv_l:  jsr parse_type_spec
         bcc ppv_tyok
@@ -435,12 +437,7 @@ ppv_err:
 ppv_c:  jsr lexer_next_token
         jmp ppv_l
 ppv_void:
-        jsr lexer_next_token
-        lda cur_tok & $ffff
-        cmp #TOK_RPAREN
-        beq ppv_voidok
-        jmp ppv_err
-ppv_voidok:
+        stz pb_valid & $ffff
 ppv_done:                       ; leave cur = ')'
         stz var_idx & $ffff
 ppv_fx: lda var_idx & $ffff
@@ -903,7 +900,6 @@ skip_decl:
         bcc sdt0
         jmp sd_err
 sdt0:
-        sta tmp_a & $ffff            ; base type
         sta decl_ty & $ffff
         lda cur_tok & $ffff
         cmp #TOK_STAR
@@ -928,7 +924,6 @@ rng0_523:
         bcc sd_ptr
         jmp sd_err
 sd_ptr:
-        sta decl_ty & $ffff
         lda #2
         bra sd_add
 sd_ns:  lda cur_tok & $ffff
@@ -945,7 +940,7 @@ sd_ns:  lda cur_tok & $ffff
         cmp #TOK_RBRACKET
         bne sd_err
         jsr lexer_next_token
-        lda tmp_a & $ffff
+        lda decl_ty & $ffff
         cmp #TY_CHAR
         bne sd_ai
         lda tmp_b & $ffff
@@ -954,7 +949,7 @@ sd_ai:  lda tmp_b & $ffff
         asl a
 sd_pad: and #$FFFE
         bra sd_add
-sd_sc:  lda tmp_a & $ffff
+sd_sc:  lda decl_ty & $ffff
         cmp #TY_LONG
         beq sd_sz4
         cmp #TY_ULONG
@@ -2734,6 +2729,7 @@ ppv_postdec:
         lda #TOK_DEC
 ppv_postop:
         sta post_op & $ffff
+        jsr lexer_next_token       ; consume the postfix operator
         lda cur_slot & $ffff
         jsr get_var_ty
         sta post_ty & $ffff
@@ -2786,7 +2782,6 @@ ppv_post32store:
         ldy #as_plx_len
         jsr write_out
 ppv_postdone:
-        jsr lexer_next_token
         rts
 ppv_post_step:
         lda post_op & $ffff
@@ -2851,6 +2846,7 @@ pp_sub_postfix:
         rts
 pp_sub_post:
         sta post_op & $ffff
+        jsr lexer_next_token       ; consume the postfix operator
         lda expr_ty & $ffff
         sta post_ty & $ffff
         ldx #(as_pha & $ffff)
@@ -2879,7 +2875,6 @@ pp_sub_stored:
         ldx #(as_pla & $ffff)
         ldy #as_pla_len
         jsr write_out
-        jsr lexer_next_token
         rts
 pp_call:
         ; function call: save name at call_names[call_depth*32]
@@ -4910,8 +4905,16 @@ lnt_chr: inc src_pos & $ffff
         lda #$000A
         bra lnt_chr2
 lnt_ch1: cmp #$0030
-        bne lnt_chr1
+        bne lnt_ch2
         lda #$0000
+        bra lnt_chr2
+lnt_ch2: cmp #$0074
+        bne lnt_ch3
+        lda #$0009
+        bra lnt_chr2
+lnt_ch3: cmp #$005C
+        bne lnt_chr1
+        lda #$005C
         bra lnt_chr2
 lnt_chr1:
         jsr l_peek_ch
