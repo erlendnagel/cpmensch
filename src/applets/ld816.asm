@@ -64,6 +64,7 @@ check_max_mods:
         bcc have_args
         jmp fatal_fmt
 have_args:
+        stz c_image & $ffff
         jsr discover_inputs
         jsr select_libraries
         lda #0
@@ -186,6 +187,13 @@ p2_exp_ok:
 
 ; ---- Pass 3: emit relocated text, then relocated data ----
 pass2_copy_init:
+        lda c_image & $ffff
+        beq pass2_size_ok
+        lda total_sz & $ffff
+        cmp #$C000
+        beq pass2_size_ok
+        jcs fatal_c_size
+pass2_size_ok:
         jsr emit_x65
         jcs fatal_io
         lda #0
@@ -961,6 +969,23 @@ re_cd:  jsr rd8               ; segid
 re_len_ok:
         sta re_len
         sta symname_len
+        lda re_len
+        cmp #5
+        bne re_main_done
+        lda symname & $ffff
+        cmp #$6D5F
+        bne re_main_done
+        lda symname+2 & $ffff
+        cmp #$6961
+        bne re_main_done
+        sep #$20
+        lda symname+4 & $ffff
+        cmp #'n'
+        rep #$30
+        bne re_main_done
+        lda #1
+        sta c_image & $ffff
+re_main_done:
         jsr find_sym
         bcs re_unique
         sec
@@ -1366,6 +1391,12 @@ fatal_dup:
         jsr write_err
         lda #2
         cop #PROC_EXIT
+fatal_c_size:
+        lda #(msg_c_size & $ffff)
+        ldx #msg_c_size_len
+        jsr write_err
+        lda #2
+        cop #PROC_EXIT
 fatal_undef:
         lda #(msg_undef & $ffff)
         ldx #msg_undef_len
@@ -1434,6 +1465,7 @@ m_exp_hi:    .res MAX_MOD * 2
 T:           .res 2
 D:           .res 2
 total_sz:    .res 2
+c_image:     .res 2
 cur:         .res 4
 roff:        .res 2
 segment_kind: .res 2
@@ -1506,6 +1538,8 @@ msg_fmt:    .byte "ld816: bad object format",13,10
 msg_fmt_len = *-msg_fmt
 msg_dup:    .byte "ld816: duplicate symbol or table full",13,10
 msg_dup_len = *-msg_dup
+msg_c_size: .byte "ld816: C image exceeds $BFFF",13,10
+msg_c_size_len = *-msg_c_size
 msg_undef:  .byte "ld816: undefined symbol",13,10
 msg_undef_len = *-msg_undef
 msg_io:     .byte "ld816: i/o error",13,10

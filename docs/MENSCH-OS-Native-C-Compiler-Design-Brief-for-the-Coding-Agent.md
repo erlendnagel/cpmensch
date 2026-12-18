@@ -62,14 +62,20 @@ miscompile):
 A task image is one contiguous block (o65 `simple` mode, §10b) inside a
 single 64 KB bank, addressed via DBR/PBR within that bank. Therefore:
 
-- **All pointers are 16-bit near pointers**, u16 offsets within the image
-  bank. `char*`, `int*`, `struct*`, function pointers: all one word.
-  This matches libc malloc (DBR-off pointers, §10e) and the kernel ABI
-  (DBR-relative pointer args, §10d) exactly — no translation layers
-  anywhere.
-- No `far`/`huge` keywords; no >64 KB images in rev A (the loader
-  already rejects them by `simple`-mode validation, so the compiler
-  and the kernel agree by construction).
+- **All pointers are 16-bit tagged near pointers**: `char*`, `int*`,
+  `struct*`, and function pointers remain one word. Image pointers are
+  DBR offsets in `$0000`–`$BFFF`. Task stacks occupy bank 0 at
+  `$4000`–`$7FFF`; taking a stack address sets bit 15, representing it as
+  `$C000`–`$FFFF`. Generated dereferences clear bit 15 and use bank-0
+  long addressing for these tags, so the representation survives calls,
+  returns, and pointer arithmetic without widening stack arguments. The
+  `_sread`/`_swrite` libc wrappers decode the same tags for kernel buffers;
+  other handwritten assembly interfaces remain image-bank-only unless they
+  explicitly implement the tag check.
+- `ld816` rejects images exporting `_main` when their combined text/data
+  exceeds `$C000` bytes, preventing image pointers from aliasing stack
+  tags. No `far`/`huge` keywords exist; larger C images need a future
+  explicitly banked ABI rather than silent truncation.
 - Segments: `.text` (code + const via `const` folding into literal
   pools), `.data` (initialized statics), `.bss` (zeroed by the loader's
   bsszero bit), `.zpage` (the direct-page segment) — compiler uses
@@ -86,7 +92,7 @@ single 64 KB bank, addressed via DBR/PBR within that bank. Therefore:
 | char | 1 | 1 | signed by default (`-unsigned-char` toggles) |
 | short, int | 2 | 2 | int = 16 bits is the ABI (§10a) |
 | long | 2×2 | 2 | little-endian pairs, A:X style |
-| pointer | 2 | 2 | near, per §3 |
+| pointer | 2 | 2 | tagged near, per §3 |
 | struct/union | packed per member | max member align | arrays row-major; `sizeof` computed at compile time |
 
 **Calling convention** (keep it boring and uniform; the optimizer, not

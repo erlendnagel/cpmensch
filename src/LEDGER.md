@@ -2814,3 +2814,74 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   under E2 and aliases under F1; their F1 assembly was byte-identical. This is
   an older frame/layout issue, not a typedef regression. Step F changes no
   frame code, and the runtime goldens use a known-good pointer setup.
+
+## D160 — cc816 Step G1: tagged stack pointers and generic C dereferences (2026-12-18)
+
+- Symptom: `&local` emitted the correct frame offset, but a global-buffer
+  `_sread` control returned 65 while the equivalent stack-local buffer
+  returned 0. Root cause: direct locals use bank-0 long addressing, whereas
+  generic pointers and kernel buffer arguments are DBR-relative to the image
+  bank. Initializing the local did not change the result.
+- Step G1 keeps pointers and stack arguments at 16 bits. Image pointers use
+  offsets `$0000`–`$BFFF`; local addresses and local-array decay set bit 15,
+  representing bank-0 stack addresses `$4000`–`$7FFF` as `$C000`–`$FFFF`.
+  Known-direct local loads/stores are unchanged. Generic loads/stores call
+  `_deref_word`, `_deref_char`, `_store_word`, and `_store_char`, which decode
+  the tag, so pointers survive C calls, returns, subscripting, and arithmetic.
+- `ld816` detects an exported `_main` and rejects combined text/data above
+  `$C000` bytes with `ld816: C image exceeds $BFFF`, preventing image/stack
+  tag aliases. Handwritten assembly routines remain image-bank-only until
+  their individual contracts are made tag-aware.
+- Verified: targeted ca65/ld65 builds of cc816 (35,637-byte flat binary) and
+  ld816 (5,466 bytes) are clean. `node tests/t06stackptr.js` passes with 667
+  console bytes byte-exact: local/global integer pointers, forwarded pointer
+  arguments and returns, local-array decay, char/word loads and stores, and
+  pointer arithmetic return 42. A synthetic valid 60,001-byte C object is
+  rejected with status 2. No full build was run.
+
+## D161 — cc816 Step G2: tagged stack buffers for syscall I/O (2026-12-18)
+
+- Symptom: G1 generic dereferences worked, but `_sread(fd, &ch, 1)` returned
+  one while leaving the local `ch` unchanged; the global-buffer control
+  passed. Root cause: `__sread`/`__swrite` passed the tagged stack offset to
+  the kernel with the image DBR, so the transfer targeted the image bank.
+- The wrappers now detect bit 15, clear it, save the image DBR with `PHB`,
+  and select bank 0 with an 8-bit zero `PHA`/`PLB` pair. The saved byte
+  shifts stack arguments by one, so `fd` is reloaded from `8,s` after the
+  mode restore. After the COP, X preserves the result while `PLB` restores
+  the image DBR; A and Carry then follow the existing success/error contract.
+  Image-pointer paths are unchanged. `__sclose` uses a local error-branch
+  trampoline because the added code moved `io_error` out of short range.
+- Other path, output-array, status-pointer, and handwritten assembly
+  contracts remain image-bank-only until separately made tag-aware.
+- The acceptance program is split into two C objects to remain below
+  `asm816`'s 256-symbol limit; their cross-object helper name also respects
+  `ld816`'s 12-character undefined-reference limit.
+- Verified: `node tests/t06stackptr.js` passes with 675 console bytes
+  byte-exact in 86,000,000 steps. Coverage includes the G1 pointer checks,
+  global read/write controls, the exact `read_line_fd` local-`ch` pattern,
+  forwarded pointers, caller-local arrays, EOF, invalid-fd error returns,
+  DBR restoration, tagged write read-back, close errors, and the oversize
+  image rejection. No full build was run.
+
+## D162 — cc816: emit pointer helpers only when used (2026-12-18)
+
+- Symptom: PR #85 CI stopped at `t05cc` with the first program still exiting
+  48 but its assembly CRC changed from `E4728816` to `FADDE221`. G1 emitted
+  all four bank-decoding pointer helpers unconditionally, changing even
+  pointer-free assembly and its golden checksums.
+- The four generic dereference/store emitters now set `used_ptr` through a
+  preserving helper, and `emit_helpers` emits `hlp_text_ptr` only when that
+  flag is set. This follows the existing `used_long` pattern and leaves
+  pointer-free output byte-identical to `origin/main`.
+- Only five pointer-using `t05cc` CRCs need new golden values: `t05ce`
+  `FB7DCA27`, `t05cg` `5472363F`, `t05ch` `57B5EE35`, `t05cj` `5AFBEA32`,
+  and `t05ck` `EF07D667`. The `t05cc`, `t05cb`, `t05cd`, `t05cf`, and
+  `t05ci` CRCs remain at their original values.
+- Verified: targeted ca65/ld65 build of cc816 is clean at 35,665 bytes;
+  `node tests/t06stackptr.js` still passes with 675 bytes in 86,000,000
+  steps. A minimal 70,000,000-step compile run reproduced all ten CRC
+  values above and repeated pointer-free `t05cc` with the same original CRC.
+  A separate 80,000,000-step targeted run assembled, linked, and ran the
+  five changed programs with their original results (29, 42, 42, 42, 42).
+  No full build was run.

@@ -4022,7 +4022,7 @@ pua_cpd:
         jsr get_var_glob
         bne pua_g
         lda cur_slot & $ffff
-        jsr emit_addr_local
+        jsr emit_addr_local_ptr
         bra pua_ty
 pua_g:  lda cur_slot & $ffff
         jsr emit_addr_global
@@ -4295,7 +4295,7 @@ ppv_dt: sta expr_ty & $ffff
         jsr get_var_glob
         bne ppv_ga
         lda cur_slot & $ffff
-        jsr emit_addr_local
+        jsr emit_addr_local_ptr
         rts
 ppv_ga: lda cur_slot & $ffff
         jsr emit_addr_global
@@ -5192,6 +5192,11 @@ emit_addr_local:
         jsr emit_fp_plus
         pla
         rts
+emit_addr_local_ptr:
+        jsr emit_addr_local
+        ldx #(as_ora_stack_tag & $ffff)
+        ldy #as_ora_stack_tag_len
+        jmp write_out
 ; emit_local_member_addr: A=slot, mem_off=offset -> target A = fp+off+member
 emit_local_member_addr:
         jsr emit_addr_local
@@ -5341,28 +5346,15 @@ emit_store_local32:
         ldy #as_sta_absx_len
         jmp write_out
 ; deref/store-at: A or X = address
-emit_deref_word:                ; A=addr -> A=word (DBR); clobbers X
-        ldx #(as_tax & $ffff)
-        ldy #as_tax_len
-        jsr write_out
-        ldx #(as_lda_dbrx & $ffff)
-        ldy #as_lda_dbrx_len
+emit_deref_word:                ; A=addr -> A=word; clobbers X
+        jsr mark_used_ptr
+        ldx #(as_jsr_deref_word & $ffff)
+        ldy #as_jsr_deref_word_len
         jmp write_out
-emit_deref_char:                ; A=addr -> A=zero-extended byte (DBR)
-        ldx #(as_tax & $ffff)
-        ldy #as_tax_len
-        jsr write_out
-        ldx #(as_sep20 & $ffff)
-        ldy #as_sep20_len
-        jsr write_out
-        ldx #(as_lda_dbrx & $ffff)
-        ldy #as_lda_dbrx_len
-        jsr write_out
-        ldx #(as_rep30 & $ffff)
-        ldy #as_rep30_len
-        jsr write_out
-        ldx #(as_and00ff & $ffff)
-        ldy #as_and00ff_len
+emit_deref_char:                ; A=addr -> A=zero-extended byte; clobbers X
+        jsr mark_used_ptr
+        ldx #(as_jsr_deref_char & $ffff)
+        ldy #as_jsr_deref_char_len
         jmp write_out
 emit_deref_word_b0:             ; bank-0 variant
         ldx #(as_tax & $ffff)
@@ -5387,20 +5379,22 @@ emit_deref_char_b0:
         ldx #(as_and00ff & $ffff)
         ldy #as_and00ff_len
         jmp write_out
-emit_sta_at_word:               ; X=addr, A=val -> word (DBR)
-        ldx #(as_sta_dbrx & $ffff)
-        ldy #as_sta_dbrx_len
+emit_sta_at_word:               ; X=addr, A=val -> word
+        jsr mark_used_ptr
+        ldx #(as_jsr_store_word & $ffff)
+        ldy #as_jsr_store_word_len
         jmp write_out
-emit_sta_at_char:               ; X=addr, A=val -> byte (DBR)
-        ldx #(as_sep20 & $ffff)
-        ldy #as_sep20_len
-        jsr write_out
-        ldx #(as_sta_dbrx & $ffff)
-        ldy #as_sta_dbrx_len
-        jsr write_out
-        ldx #(as_rep30 & $ffff)
-        ldy #as_rep30_len
+emit_sta_at_char:               ; X=addr, A=val -> byte
+        jsr mark_used_ptr
+        ldx #(as_jsr_store_char & $ffff)
+        ldy #as_jsr_store_char_len
         jmp write_out
+mark_used_ptr:
+        pha
+        lda #1
+        sta used_ptr & $ffff
+        pla
+        rts
 emit_sta_at_word_b0:
         ldx #(as_sta_absx & $ffff)
         ldy #as_sta_absx_len
@@ -7962,6 +7956,13 @@ emit_helpers:                   ; runtime support routines + DATA cells
         ldy #hlp_text_len
         jsr write_out
         bcs eh_fail
+        lda used_ptr & $ffff
+        beq ehptr_ok
+        ldx #(hlp_text_ptr & $ffff)
+        ldy #hlp_text_ptr_len
+        jsr write_out
+        bcs eh_fail
+ehptr_ok:
         lda used_long & $ffff
         beq eh32_ok
         ldx #(hlp_text32 & $ffff)
@@ -8246,6 +8247,7 @@ lhs_ty:       .word 0               ; type of lhs operand at a binop level
 val_sv:       .word 0               ; compile-time save of runtime value lo
 val_svh:      .word 0               ; compile-time save of runtime value hi
 used_long:    .word 0               ; program uses 32-bit types -> emit 32-bit helpers
+used_ptr:     .word 0
 lhs32:        .word 0               ; 1 if lhs is 32-bit
 uns16:        .word 0               ; 1 if a 16-bit binop is unsigned
 lbl_do:       .word 0               ; do-while: body-top label
@@ -8465,6 +8467,17 @@ as_jsr_shl_len = *-as_jsr_shl
 as_jsr_shr: .byte " jsr _shr16", 10
 as_jsr_shr_len = *-as_jsr_shr
 
+as_ora_stack_tag: .byte " ora #$8000", 10
+as_ora_stack_tag_len = *-as_ora_stack_tag
+as_jsr_deref_word: .byte " jsr _deref_word", 10
+as_jsr_deref_word_len = *-as_jsr_deref_word
+as_jsr_deref_char: .byte " jsr _deref_char", 10
+as_jsr_deref_char_len = *-as_jsr_deref_char
+as_jsr_store_word: .byte " jsr _store_word", 10
+as_jsr_store_word_len = *-as_jsr_store_word
+as_jsr_store_char: .byte " jsr _store_char", 10
+as_jsr_store_char_len = *-as_jsr_store_char
+
 as_phx: .byte " phx", 10
 as_phx_len = *-as_phx
 as_save32: .byte " sta $5C", 10, " stx $5E", 10
@@ -8590,6 +8603,73 @@ as_sym_post_abs_len = *-as_sym_post_abs
 
 hlp_text: .byte " .segment ",34,"DATA",34,"", 10, "_fp:    .word 0", 10, "_tmp_rhs: .word 0", 10, "_tmp_rem: .word 0", 10, "_sw_val: .word 0", 10, " .segment ",34,"CODE",34,"", 10, "_fpa:", 10, " clc", 10, " adc _fp & $ffff", 10, " rts", 10, "_mul16:", 10, " stx $20", 10, " sta $22", 10, " stz $24", 10, " ldy #16", 10, "m16_l:  lsr $22", 10, " bcc m16_s", 10, " lda $24", 10, " clc", 10, " adc $20", 10, " sta $24", 10, "m16_s:  asl $20", 10, " dey", 10, " bne m16_l", 10, " lda $24", 10, " rts", 10, "_udivmod:", 10, " sta $32", 10, " stx $30", 10, " stz $34", 10, " stz $36", 10, " stz $38", 10, " ldy #16", 10, "ud_l:   asl $30", 10, " rol $34", 10, " rol $36", 10, " bcc ud_chk", 10, " bra ud_sub", 10, "ud_chk: lda $36", 10, " bne ud_sub", 10, " lda $34", 10, " cmp $32", 10, " bcc ud_no", 10, "ud_sub: lda $34", 10, " sec", 10, " sbc $32", 10, " sta $34", 10, " lda $36", 10, " sbc #$00", 10, " sta $36", 10, " sec", 10, " bra ud_q", 10, "ud_no:  clc", 10, "ud_q:   rol $38", 10, " dey", 10, " bne ud_l", 10, " lda $34", 10, " sta _tmp_rem & $ffff", 10, " lda $38", 10, " rts", 10, "_divmod16s:", 10, " stx $20", 10, " sta $22", 10, " stz $24", 10, " lda $20", 10, " bpl ds1", 10, " inc $24", 10, " eor #$FFFF", 10, " inc a", 10, " sta $20", 10, "ds1:    lda $22", 10, " bpl ds2", 10, " lda $24", 10, " ora #2", 10, " sta $24", 10, " lda $22", 10, " eor #$FFFF", 10, " inc a", 10, " sta $22", 10, "ds2:    ldx $20", 10, " lda $22", 10, " jsr _udivmod", 10, " sta $26", 10, " lda $24", 10, " and #3", 10, " cmp #1", 10, " beq ds_qn", 10, " cmp #2", 10, " beq ds_qn", 10, " bra ds_qok", 10, "ds_qn:  lda $26", 10, " eor #$FFFF", 10, " inc a", 10, " sta $26", 10, "ds_qok: lda $24", 10, " and #1", 10, " beq ds_rok", 10, " lda _tmp_rem & $ffff", 10, " eor #$FFFF", 10, " inc a", 10, " sta _tmp_rem & $ffff", 10, "ds_rok: lda $26", 10, " rts", 10, "_shl16:", 10, " stx $20", 10, " and #$000F", 10, " beq shl_d", 10, " tay", 10, "shl_l:  asl $20", 10, " dey", 10, " bne shl_l", 10, " lda $20", 10, "shl_d:  rts", 10, "_shr16:", 10, " stx $20", 10, " and #$000F", 10, " beq shr_d", 10, " tay", 10, "shr_l:  lsr $20", 10, " dey", 10, " bne shr_l", 10, " lda $20", 10, "shr_d:  rts", 10
 hlp_text_len = *-hlp_text
+
+hlp_text_ptr:
+        .byte "_deref_word:", 10
+        .byte " tax", 10
+        .byte " cpx #$C000", 10
+        .byte " bcs dw_stack", 10
+        .byte " lda d:$0000,x", 10
+        .byte " rts", 10
+        .byte "dw_stack:", 10
+        .byte " txa", 10
+        .byte " and #$7FFF", 10
+        .byte " tax", 10
+        .byte " lda a:$0000,x", 10
+        .byte " rts", 10
+        .byte "_deref_char:", 10
+        .byte " tax", 10
+        .byte " cpx #$C000", 10
+        .byte " bcs dc_stack", 10
+        .byte " sep #$20", 10
+        .byte " lda d:$0000,x", 10
+        .byte " rep #$30", 10
+        .byte " and #$00FF", 10
+        .byte " rts", 10
+        .byte "dc_stack:", 10
+        .byte " txa", 10
+        .byte " and #$7FFF", 10
+        .byte " tax", 10
+        .byte " sep #$20", 10
+        .byte " lda a:$0000,x", 10
+        .byte " rep #$30", 10
+        .byte " and #$00FF", 10
+        .byte " rts", 10
+        .byte "_store_word:", 10
+        .byte " cpx #$C000", 10
+        .byte " bcs sw_stack", 10
+        .byte " sta d:$0000,x", 10
+        .byte " rts", 10
+        .byte "sw_stack:", 10
+        .byte " phx", 10
+        .byte " pha", 10
+        .byte " txa", 10
+        .byte " and #$7FFF", 10
+        .byte " tax", 10
+        .byte " pla", 10
+        .byte " sta a:$0000,x", 10
+        .byte " plx", 10
+        .byte " rts", 10
+        .byte "_store_char:", 10
+        .byte " cpx #$C000", 10
+        .byte " bcs sc_stack", 10
+        .byte " sep #$20", 10
+        .byte " sta d:$0000,x", 10
+        .byte " rep #$30", 10
+        .byte " rts", 10
+        .byte "sc_stack:", 10
+        .byte " phx", 10
+        .byte " pha", 10
+        .byte " txa", 10
+        .byte " and #$7FFF", 10
+        .byte " tax", 10
+        .byte " pla", 10
+        .byte " sep #$20", 10
+        .byte " sta a:$0000,x", 10
+        .byte " rep #$30", 10
+        .byte " plx", 10
+        .byte " rts", 10
+hlp_text_ptr_len = *-hlp_text_ptr
 
 ; 32-bit runtime helpers (DP scratch $40-$5F). Emitted only when the program
 ; declares a long/unsigned long. ABI for _add32/_sub32/_and32/_or32/_xor32:
