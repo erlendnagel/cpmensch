@@ -77,7 +77,7 @@ functions directly; integer arguments and return values are 16-bit. Except
 | `_spipe(fds)` | Create a pipe and store its read and write descriptors in the two-word array `fds`; returns zero. |
 | `_snonblock(flags)` | Set task I/O flags: bit `1` enables nonblocking input, bit `2` nonblocking output; return the previous two bits. |
 | `_sctl(fd, cmd)` | Descriptor control: `1` gets device, `2` rewinds a directory. Use `_sreaddir` and pathname wrappers for the other commands. |
-| `_sreaddir(fd, entry)` | Copy a 32-byte directory entry; return its inode, zero at EOF, or `-1`. |
+| `_sreaddir(fd, entry)` | Copy a 32-byte directory entry (`length`, `type`, 2-byte inode, 28-byte name); return its inode, zero at EOF, or `-1`. |
 | `_sgetwd(buf)` | Copy the working directory into a buffer of at least 128 bytes and return its inode. |
 | `_schdir(path)`, `_sunlink(path)`, `_smkdir(path)`, `_srmdir(path)` | Change directory, unlink a file, create or remove a directory; return zero. |
 | `_sspawn(name)` | Start a program with no arguments, returning its PID. |
