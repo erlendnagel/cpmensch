@@ -6,7 +6,7 @@
  *   ar t /tmp/l.a65                          (byte-exact listing in golden)
  *   ar x /tmp/l.a65 /tmp                     (extract; round-trip)
  *   crc32 /tmp/a.o65, crc32 /tmp/b.o65       (extracted == originals)
- *   ld816 /tmp/a.o65 /tmp/b.o65 > /o ; cp /o /bin/o.x65 ; o ; echo $?  (52)
+ *   ld816 /tmp/a.o65 /tmp/l.a65 > /o ; cp /o /bin/o.x65 ; o ; echo $?  (52)
  *   strip /tmp/a.o65 /tmp/as.o65             (object aux dropped)
  *   strip /bin/crc32.x65 /tmp/sc.x65 ; cp /tmp/sc.x65 /bin/sc.x65 ; sc /tmp/l.a65
  * Then verify byte-exact in the emulated SD image (m.ch.sd, hd6fs v3):
@@ -97,6 +97,31 @@ check("o", fs.readFileSync(path.join(root, "build", "t05ld.ref.x65")));
 // stripped object = fixture truncated after hdr(26)+TLV(1)+text(14)+data(2)
 const obj1 = fs.readFileSync(path.join(__dirname, "input", "t05ld1.o65"));
 check("tmp/as.o65", obj1.subarray(0, 26 + 1 + 14 + 2));
+const archive = hd6fsReadFile(m.ch.sd, "tmp/l.a65");
+if (!archive || archive.subarray(0, 4).toString("hex") !== "61363502") {
+  ok = false;
+  console.error("t05ar: FAIL missing version 2 archive header");
+} else {
+  const index = new Map();
+  let pos = archive.readUInt32LE(6);
+  while (pos < archive.length && archive[pos]) {
+    const n = archive[pos++];
+    const name = archive.subarray(pos, pos + n).toString("ascii");
+    pos += n;
+    const off = archive.readUInt32LE(pos);
+    const size = archive.readUInt32LE(pos + 4);
+    pos += 8;
+    index.set(name, archive.subarray(off, off + size));
+  }
+  const obj2 = fs.readFileSync(path.join(__dirname, "input", "t05ld2.o65"));
+  for (const [name, object] of [["main", obj1], ["my_data", obj1],
+    ["ext_func", obj2], ["ext_data", obj2]]) {
+    if (!index.get(name)?.equals(object)) {
+      ok = false;
+      console.error(`t05ar: FAIL incorrect index entry for ${name}`);
+    }
+  }
+}
 // stripped applet = crc32.x65 without its 4 trailing reloc-terminator bytes
 const crc = fs.readFileSync(path.join(root, "build", "crc32.x65"));
 check("tmp/sc.x65", crc.subarray(0, crc.length - 4));
