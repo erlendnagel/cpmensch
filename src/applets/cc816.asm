@@ -3077,6 +3077,10 @@ pa_svd:
         jsr lexer_save
         jsr lexer_next_token
         lda cur_tok & $ffff
+        cmp #TOK_DOT
+        bne rng0_not_dot
+        jmp pa_mem_check
+rng0_not_dot:
         cmp #TOK_ASSIGN
         beq pa_eq
         cmp #TOK_LBRACKET
@@ -3116,6 +3120,107 @@ pa_pop: pla
         jmp pa_ok
 rng0_1160:
         jmp fail_io
+; pa_mem_check: cur = '.', might be s.member = expr (D155 Step C)
+; Lookahead: consume '.', member IDENT, check for '='. If not an assignment,
+; fall through to pa_or2 which restores the lexer and parses as expression.
+pa_mem_check:
+        jsr lexer_next_token       ; past '.', expect member IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq pamc_isident
+        jmp pa_or2                 ; not member access, parse as expression
+pamc_isident:
+        ; save member name to mem_name
+        ldy #0
+        sep #$20
+pamc_sv: lda cur_tok_str & $ffff,y
+        sta mem_name & $ffff,y
+        beq pamc_svd
+        iny
+        bra pamc_sv
+pamc_svd:
+        rep #$30
+        jsr lexer_next_token       ; past member IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_ASSIGN
+        beq pamc_isassign
+        jmp pa_or2                 ; not '=', rvalue member access (Step B)
+pamc_isassign:
+; pa_mem_eq: s.member = expr  (cur = '=', var_name_sv=struct, mem_name=member)
+pa_mem_eq:
+        ; look up struct variable
+        ldy #0
+        sep #$20
+pame_cp: lda var_name_sv & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq pame_cd
+        iny
+        bra pame_cp
+pame_cd:
+        rep #$30
+        jsr add_var_lookup
+        bcc pame_vok
+        jmp fail_syntax
+pame_vok:
+        sta mem_slot & $ffff
+        ; verify it's a struct
+        jsr get_var_ty
+        cmp #TY_STRUCT
+        beq pame_isstruct
+        jmp fail_syntax
+pame_isstruct:
+        ; only global struct variables supported in Step C
+        lda mem_slot & $ffff
+        jsr get_var_glob
+        bne pame_global
+        jmp fail_syntax            ; local structs: Step E
+pame_global:
+        ; get struct index from var_aux[slot]
+        lda mem_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y      ; A = struct index
+        ; look up member by name (mem_name -> cur_tok_str)
+        pha                         ; save struct index
+        ldy #0
+        sep #$20
+pame_mcp: lda mem_name & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq pame_mcd
+        iny
+        bra pame_mcp
+pame_mcd:
+        rep #$30
+        pla                         ; restore struct index
+        jsr find_member
+        bcc pame_mfound
+        jmp fail_syntax
+pame_mfound:
+        lda fm_off & $ffff
+        sta mem_off & $ffff
+        ; reject 32-bit members in Step C
+        lda fm_ty & $ffff
+        jsr is32ty
+        beq pame_16
+        jmp fail_syntax
+pame_16:
+        ; protect mem_slot + mem_off across the rhs parse
+        lda mem_off & $ffff
+        pha
+        lda mem_slot & $ffff
+        pha
+        jsr lexer_next_token        ; past '='
+        jsr parse_assign            ; A = value
+        pla
+        sta mem_slot & $ffff
+        pla
+        sta mem_off & $ffff
+        lda mem_slot & $ffff
+        jsr emit_sta_global_member
+        jmp pa_ok
 ; pa_cop: compound assignment  var op= rhs   (plain IDENT lhs only)
 pa_cop: lda cur_tok & $ffff
         sec
@@ -4512,6 +4617,25 @@ emit_lda_global_member:
         pha
         ldx #(as_lda_sym & $ffff)
         ldy #as_lda_sym_len
+        jsr write_out
+        pla
+        pha
+        jsr emit_name_slot
+        ldx #(as_plus & $ffff)
+        ldy #as_plus_len
+        jsr write_out
+        lda mem_off & $ffff
+        jsr emit_dec16
+        ldx #(as_sym_post_abs & $ffff)
+        ldy #as_sym_post_abs_len
+        jsr write_out
+        pla
+        rts
+; emit_sta_global_member: A=slot, mem_off=byte offset -> "sta _name+off & $ffff"
+emit_sta_global_member:
+        pha
+        ldx #(as_sta_sym & $ffff)
+        ldy #as_sta_sym_len
         jsr write_out
         pla
         pha
@@ -7501,6 +7625,7 @@ fm_off:       .word 0               ; find_member: result offset
 fm_ty:        .word 0               ; find_member: result type
 mem_slot:     .word 0               ; pp_member: struct variable slot
 mem_off:      .word 0               ; pp_member: member byte offset
+mem_name:     .res 32               ; pa_mem_eq: member name saved across rhs parse
 decl_ty:      .word 0               ; base type across lexer calls (tmp_a is clobbered)
 decl_aux:     .word 0               ; struct index when decl_ty == TY_STRUCT
 loop_depth:   .word 0

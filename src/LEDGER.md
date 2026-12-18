@@ -2657,3 +2657,24 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   (lvalue member stores = Step C), no `->` (Step D), no chained member
   access (`a.b.c`).
 - Verified: ca65/ld65 clean at 32,260 bytes (+308 from Step A).
+
+## D155 — cc816 Step C: struct member access (.) for lvalues (2026-12-18)
+
+- Added `.` member access for writing struct members: `p.x = 5;` where `p`
+  is a global struct variable.
+- `parse_assign` lookahead: after IDENT + lexer_save, checks for TOK_DOT.
+  If found, `pa_mem_check` consumes `.` + member IDENT and checks for `=`.
+  If `=` follows, branches to `pa_mem_eq`; otherwise falls through to
+  `pa_or2` (lexer_restore + parse as expression, Step B handles rvalue).
+- `pa_mem_eq`: looks up struct var (var_name_sv), verifies TY_STRUCT and
+  global scope, gets struct index from var_aux, looks up member (mem_name)
+  via find_member, verifies 16-bit member type. Pushes mem_slot + mem_off
+  on the compile-time stack across the RHS parse, then pops and calls
+  `emit_sta_global_member`.
+- `emit_sta_global_member`: A=slot, mem_off=offset -> emits
+  `sta _name+off & $ffff` (mirrors `emit_lda_global_member` with as_sta_sym).
+- New DATA cell: `mem_name: .res 32` (member name saved across lookahead).
+- Limitations (Step C scope): global structs only (locals = Step E), 16-bit
+  members only, no compound assignment on members (`p.x += 5`), no `->`
+  (Step D), no chained member access.
+- Verified: ca65/ld65 clean at 32,529 bytes (+269 from Step B).
