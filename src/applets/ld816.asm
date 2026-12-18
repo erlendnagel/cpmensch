@@ -28,7 +28,7 @@ PATH_DP    = $14        ; (reserved) DP staging for kernel-facing paths
 
 IO_CHUNK   = 512
 MAX_MOD    = 8
-MAX_SYM    = 32
+MAX_SYM    = 64
 NAME_CAP   = 12
 
 RT_WORD_EXT = $80       ; reloc types (our dialect, tools/host/mkldobj.py)

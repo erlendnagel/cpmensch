@@ -76,8 +76,7 @@ python3 tools/host/mksd.py build/syscall-build.img 8192 \
 node tools/host/build-syscall.js
 
 # Compile C applets using the target tools, never the host C compiler.
-# ed uses pointers to stack locals, which cc816 does not yet support.
-SKIP_C_WIP=" ed "
+SKIP_C_WIP=""
 for a in src/applets/*.c; do
   [ -f "$a" ] || continue
   n="$(basename "$a" .c)"
@@ -88,7 +87,11 @@ for a in src/applets/*.c; do
     exit 1
   fi
   echo "build: compiling C applet $n on target"
-  node tools/host/build-c-applet.js "$a" "build/$n.x65"
+  if [ "$n" = ed ]; then
+    node tools/host/build-ed.js "$a" "build/$n.x65"
+  else
+    node tools/host/build-c-applet.js "$a" "build/$n.x65"
+  fi
   APPLETS="$APPLETS $n=build/$n.x65"
 done
 

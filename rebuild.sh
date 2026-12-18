@@ -140,6 +140,7 @@ for f in \
   tests/input/t02fd2.txt \
   src/applets/fd2test.asm \
   tests/t06capp.js \
+  tests/t06ed.js \
   tests/input/t06capp.c \
   tests/input/t06syscall.c \
   tests/input/t06sysproc.c \
@@ -149,6 +150,7 @@ for f in \
   tests/input/t06sysbound.c \
   tools/host/build-syscall.js \
   tools/host/build-c-applet.js \
+  tools/host/build-ed.js \
   tools/host/hd6fs-read.js \
   src/libc/sysio.asm \
   src/libc/syspath.asm \
