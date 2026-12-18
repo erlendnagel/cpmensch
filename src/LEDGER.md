@@ -1929,9 +1929,8 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   reach EOF after returning data.
 - Limit: 16,515 blocks (8,455,680 B) from the current 3 direct + 128 single +
   128x128 double pointer layout; triple-indirect remains unsupported.
-- The standard 8 MiB development image still omits very large source blobs to
-  stay within its aggregate disk budget; this is separate from the filesystem
-  per-file limit.
+- The standard development image is now 16 MiB and includes source files
+  previously omitted by the 67,072-byte cutoff.
 
 ## D106 — shell: LINE_DP collided with kernel-owned DP $00 (errno) / $01 (flags) (2026-12-07)
 

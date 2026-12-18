@@ -1,0 +1,192 @@
+; Exercise create, overwrite, zero-length write, and truncate in separate stages.
+        .setcpu "65816"
+        .p816
+        .smart on
+
+        .segment "CODE"
+start:  rep #$30
+        tdc
+        clc
+        adc #$20
+        sta pathabs & $ffff
+        lda #$642F              ; "/dev/rtc"
+        sta $20
+        lda #$7665
+        sta $22
+        lda #$722F
+        sta $24
+        lda #$6374
+        sta $26
+        stz $28
+        lda #4                 ; read/write RTC
+        ldx pathabs & $ffff
+        cop #60
+        bcc rtc_open
+        jmp fail
+rtc_open:
+        sta fd & $ffff
+        ldx #(clockbuf & $ffff)
+        ldy #4
+        cop #64
+        bcc rtc_read
+        jmp fail
+rtc_read:
+        cmp #4
+        beq rtc_length
+        jmp fail
+rtc_length:
+        lda clockbuf+2 & $ffff
+        cmp #$1234
+        beq rtc_high
+        jmp fail
+rtc_high:
+        lda clockbuf & $ffff
+        cmp #$FFF0
+        bcs rtc_valid
+        jmp fail
+rtc_valid:
+        lda #$FFF0
+        sta clockbuf & $ffff
+        lda #$1234
+        sta clockbuf+2 & $ffff
+        lda fd & $ffff
+        ldx #(clockbuf & $ffff)
+        ldy #4
+        cop #66
+        bcc rtc_written
+        jmp fail
+rtc_written:
+        stz clockbuf & $ffff
+        stz clockbuf+2 & $ffff
+        lda fd & $ffff
+        ldx #(clockbuf & $ffff)
+        ldy #4
+        cop #64
+        bcc rtc_reread
+        jmp fail
+rtc_reread:
+        lda clockbuf & $ffff
+        cmp #$FFF0
+        beq rtc_set_ok
+        jmp fail
+rtc_set_ok:
+        lda clockbuf+2 & $ffff
+        cmp #$1234
+        beq rtc_done
+        jmp fail
+rtc_done:
+        lda fd & $ffff
+        cop #62
+        lda #$6D2F              ; "/mtime"
+        sta $20
+        lda #$6974
+        sta $22
+        lda #$656D
+        sta $24
+        stz $26
+        lda #$0302             ; create, truncate, write
+        ldx pathabs & $ffff
+        cop #60
+        bcc opened
+        jmp fail
+opened:
+        sta fd & $ffff
+        lda #1
+        ldx #(created & $ffff)
+        ldy #created_len
+        cop #66
+        lda fd & $ffff
+        ldx #(data & $ffff)
+        ldy #4
+        cop #66
+        bcc growth_ok
+        jmp fail
+growth_ok:
+        lda #1
+        ldx #(grown & $ffff)
+        ldy #grown_len
+        cop #66
+        lda fd & $ffff
+        ldx #0
+        ldy #0
+        cop #68
+        bcc seek_ok
+        jmp fail
+seek_ok:
+        lda #9
+        sta data & $ffff
+        lda fd & $ffff
+        ldx #(data & $ffff)
+        ldy #1
+        cop #66
+        bcs fail
+        lda #1
+        ldx #(overwritten & $ffff)
+        ldy #overwritten_len
+        cop #66
+        lda fd & $ffff
+        ldx #(data & $ffff)
+        ldy #0
+        cop #66
+        bcs fail
+        lda #1
+        ldx #(zeroed & $ffff)
+        ldy #zeroed_len
+        cop #66
+        lda fd & $ffff
+        cop #62
+        lda #$0202             ; truncate existing file
+        ldx pathabs & $ffff
+        cop #60
+        bcs fail
+        sta fd & $ffff
+        lda #1
+        ldx #(truncated & $ffff)
+        ldy #truncated_len
+        cop #66
+        lda fd & $ffff
+        ldx #$05FF
+        ldy #$0081
+        cop #68
+        bcs fail
+        lda fd & $ffff
+        ldx #(data & $ffff)
+        ldy #4
+        cop #66
+        bcs fail
+        cmp #1
+        bne fail
+        lda #1
+        ldx #(partial & $ffff)
+        ldy #partial_len
+        cop #66
+        lda fd & $ffff
+        cop #62
+        lda #0
+        cop #4
+fail:   lda #1
+        ldx #(failed & $ffff)
+        ldy #failed_len
+        cop #66
+        lda #1
+        cop #4
+
+        .segment "DATA"
+pathabs: .word 0
+fd: .word 0
+data: .byte 1,2,3,4
+clockbuf: .res 4
+created: .byte "MT CREATE",13,10
+created_len = *-created
+grown: .byte "MT GROW",13,10
+grown_len = *-grown
+overwritten: .byte "MT OVERWRITE",13,10
+overwritten_len = *-overwritten
+zeroed: .byte "MT ZERO",13,10
+zeroed_len = *-zeroed
+truncated: .byte "MT TRUNCATE",13,10
+truncated_len = *-truncated
+partial: .byte "MT PARTIAL",13,10
+partial_len = *-partial
+failed: .byte "MT FAIL",13,10
+failed_len = *-failed
