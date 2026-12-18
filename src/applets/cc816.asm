@@ -241,6 +241,8 @@ ppf_fn: jsr lexer_restore
 ppf_fnname:
         lda ptr_base & $ffff
         sta fn_ret_ty & $ffff
+        cmp #TY_STRUCT
+        beq ppf_fnerr            ; struct returns need a hidden pointer (later)
         jsr is32ty
         beq ppf_retdone
         lda #1
@@ -349,6 +351,8 @@ ppf_cnt: lda cur_tok & $ffff
         cmp #TOK_KW_SIGNED
         beq ppf_cd
         cmp #TOK_KW_SHORT
+        beq ppf_cd
+        cmp #TOK_KW_STRUCT
         beq ppf_cd
         bne ppf_cnt_done
 ppf_cd: jsr skip_decl
@@ -500,6 +504,8 @@ ppv_reg:
         lda decl_ty & $ffff
         cmp #TY_VOID
         beq ppv_err
+        cmp #TY_STRUCT
+        beq ppv_err              ; by-value struct params arrive in Step E2
         ldx param_cnt & $ffff
         cpx #MAX_VARS
         bcs ppv_err
@@ -969,7 +975,19 @@ pss_cpd:
         lda cur_tok & $ffff
         cmp #TOK_LBRACE
         beq pss_def
-        ; reference: struct Name — look up in table
+        ; reference: struct Name — look up in table. Preserve the token
+        ; after the tag: for 'struct Name var' it is the declarator name.
+        ldy #0
+pss_svp: lda cur_tok_str & $ffff,y
+        and #$00FF
+        sta struct_decl_str & $ffff,y
+        beq pss_svpd
+        iny
+        cpy #VAR_LEN-1
+        bcc pss_svp
+        lda #0
+        sta struct_decl_str & $ffff,y
+pss_svpd:
         ; restore name into cur_tok_str for find_struct
         ldy #0
 pss_rcp: lda var_name_sv & $ffff,y
@@ -987,8 +1005,20 @@ pss_rcpd:
         sec                     ; undefined struct
         rts
 pss_ref_ok:
-        tax                     ; X = struct index (aux)
-        stx decl_aux & $ffff
+        sta decl_aux & $ffff    ; preserve index across the string restore
+        ; restore the declarator token string clobbered by the tag lookup
+        ldy #0
+pss_rsp: lda struct_decl_str & $ffff,y
+        and #$00FF
+        sta cur_tok_str & $ffff,y
+        beq pss_rspd
+        iny
+        cpy #VAR_LEN-1
+        bcc pss_rsp
+        lda #0
+        sta cur_tok_str & $ffff,y
+pss_rspd:
+        ldx decl_aux & $ffff    ; X = struct index (aux)
         lda #TY_STRUCT
         clc
         rts
@@ -1394,6 +1424,10 @@ egd_init:
         sta init_slot & $ffff
         jsr get_var_ty
         sta init_ty & $ffff
+        cmp #TY_STRUCT
+        bne egd_init_scalar
+        jmp fail_syntax          ; aggregate initializers are not supported
+egd_init_scalar:
         lda #1
         sta init_global & $ffff
         jsr lexer_next_token
@@ -2010,8 +2044,11 @@ sd_pad: and #$FFFE
         bra sd_add
 sd_sc:  lda decl_ty & $ffff
         cmp #TY_STRUCT
-        beq sd_err              ; local structs not yet supported (Step E)
-        cmp #TY_LONG
+        bne sd_sc2
+        ldx decl_aux & $ffff    ; local struct: size from its definition (D157)
+        jsr get_type_size
+        bra sd_add
+sd_sc2: cmp #TY_LONG
         beq sd_sz4
         cmp #TY_ULONG
         beq sd_sz4
@@ -2113,6 +2150,8 @@ pb_l:   lda cur_tok & $ffff
         cmp #TOK_KW_SIGNED
         beq pb_decl
         cmp #TOK_KW_SHORT
+        beq pb_decl
+        cmp #TOK_KW_STRUCT
         beq pb_decl
         jsr parse_stmt
         bcc pb_l
@@ -2217,21 +2256,26 @@ pd_sc:  lda decl_ty & $ffff
         bne pd_scok
         jmp pd_err
 pd_scok:
-        lda decl_ty & $ffff
-        cmp #TY_STRUCT
-        bne pd_scok2
-        jmp pd_err              ; local structs not yet supported (Step E)
 pd_scok2:
         sta var_ty_in & $ffff
+        cmp #TY_STRUCT
+        beq pd_struct_aux
         cmp #TY_PSTRUCT
         bne pd_scok3
-        lda decl_aux & $ffff    ; pointer to struct: keep struct index (D156)
+pd_struct_aux:
+        lda decl_aux & $ffff    ; struct or pointer to struct: keep index (D157)
         sta var_aux_in & $ffff
         bra pd_scok4
 pd_scok3:
         stz var_aux_in & $ffff
 pd_scok4:
         lda var_ty_in & $ffff
+        cmp #TY_STRUCT
+        bne pd_scok5
+        ldx decl_aux & $ffff
+        jsr get_type_size
+        bra pd_sz
+pd_scok5:
         cmp #TY_LONG
         beq pd_sz4
         cmp #TY_ULONG
@@ -2261,6 +2305,10 @@ pd_2:   lda var_cnt & $ffff
         bne pd_nx
         lda cur_slot & $ffff
         jsr get_var_ty
+        cmp #TY_STRUCT
+        bne pd_init_scalar
+        jmp pd_err              ; aggregate initializers are not supported (D157)
+pd_init_scalar:
         cmp #TY_ACHAR
         beq pd_array_init
         cmp #TY_AINT
@@ -3208,12 +3256,6 @@ pame_vok:
         beq pame_isstruct
         jmp fail_syntax
 pame_isstruct:
-        ; only global struct variables supported in Step C
-        lda mem_slot & $ffff
-        jsr get_var_glob
-        bne pame_global
-        jmp fail_syntax            ; local structs: Step E
-pame_global:
         ; get struct index from var_aux[slot]
         lda mem_slot & $ffff
         asl a
@@ -3246,6 +3288,21 @@ pame_mfound:
         beq pame_16
         jmp fail_syntax
 pame_16:
+        lda mem_slot & $ffff
+        jsr get_var_glob
+        bne pame_global_store
+        ; local/param member: emit and push its address before the rhs parse
+        lda mem_slot & $ffff
+        jsr emit_local_member_addr
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        jsr lexer_next_token        ; past '='
+        jsr parse_assign            ; A = value
+        jsr emit_plx                ; X = member address
+        jsr emit_sta_at_word_b0     ; sta a:$0000,x
+        jmp pa_ok
+pame_global_store:
         ; protect mem_slot + mem_off across the rhs parse
         lda mem_off & $ffff
         pha
@@ -4080,6 +4137,10 @@ ppv_plain:
         lda cur_slot & $ffff
         jsr get_var_ty
         sta expr_ty & $ffff
+        cmp #TY_STRUCT
+        bne ppv_scalar
+        jmp fail_syntax          ; aggregate rvalues need a specialised path
+ppv_scalar:
         cmp #TY_ACHAR
         beq ppv_decay
         cmp #TY_AINT
@@ -4150,15 +4211,17 @@ ppm_found:
         beq ppm_16
         jmp fail_syntax
 ppm_16:
-        ; only global struct variables supported in Step B
         lda mem_slot & $ffff
         jsr get_var_glob
         bne ppm_global
-        jmp fail_syntax         ; local structs: Step E
+        lda mem_slot & $ffff
+        jsr emit_load_local_member  ; locals and params use frame addressing
+        bra ppm_consume
 ppm_global:
         ; emit "lda _name+offset & $ffff"
         lda mem_slot & $ffff
         jsr emit_lda_global_member
+ppm_consume:
         ; consume member name
         jsr lexer_next_token    ; past member IDENT
         jmp ppv_postfix
@@ -4889,6 +4952,19 @@ emit_addr_local:
         jsr emit_fp_plus
         pla
         rts
+; emit_local_member_addr: A=slot, mem_off=offset -> target A = fp+off+member
+emit_local_member_addr:
+        jsr emit_addr_local
+        jmp emit_ptr_plus_imm
+; emit_load_local_member: A=slot, mem_off=offset -> target A = member word
+emit_load_local_member:
+        jsr emit_local_member_addr
+        ldx #(as_tax & $ffff)
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_lda_absx & $ffff)
+        ldy #as_lda_absx_len
+        jmp write_out
 ; emit_load_var: A=slot -> scalar value in A (X=hi for 32-bit) (no array decay)
 emit_load_var:
         sta tmp_r & $ffff
@@ -7551,6 +7627,10 @@ esvp_cd:
         jmp fail_syntax
 esvp_1: sta cur_slot & $ffff
         jsr get_var_ty
+        cmp #TY_STRUCT
+        bne esvp_scalar
+        jmp fail_syntax          ; whole-struct assignment is not supported
+esvp_scalar:
         sta lhs_ty & $ffff
         jsr is32ty
         bne esvp_32
@@ -7834,6 +7914,7 @@ memb_tys:     .res MAX_STRUCTS * MAX_MEMBERS     ; member type
 memb_sizes:   .res MAX_STRUCTS * MAX_MEMBERS * 2 ; member size in bytes
 cur_struct:   .word 0               ; struct index being defined
 cur_memb_off: .word 0               ; running member offset during definition
+struct_decl_str: .res 32            ; declarator token preserved across tag lookup
 fm_struct:    .word 0               ; find_member: struct index
 fm_cur:       .word 0               ; find_member: current member index
 fm_end:       .word 0               ; find_member: end member index

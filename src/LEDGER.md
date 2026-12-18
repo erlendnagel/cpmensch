@@ -2718,3 +2718,32 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Verified: ca65/ld65 clean at 32,955 bytes (+426 from Step C). Test file:
   tests/input/t05struct.c (global/local/param pointers, &struct_var,
   pointer member, rvalue and lvalue `->`).
+
+## D157 — cc816 Step E1: local structs and declarator-name fix (2026-12-18)
+
+- Symptom: the first on-target struct acceptance compile failed. A plain
+  `struct tag var;` registered `var` under `tag`, so globals had the wrong
+  symbols and a local with the same tag failed as a duplicate. Root cause:
+  `parse_struct_spec` replaced `cur_tok_str` with the tag for `find_struct`
+  and did not restore the following declarator token string.
+- Fix: preserve the post-tag token in `struct_decl_str` and restore it after
+  a successful reference lookup, preserving the struct index in `decl_aux`.
+- Added local `struct tag var;` declarations to both frame-sizing passes.
+  `skip_decl` and `parse_decl` obtain the byte size from `struct_sizes` and
+  registration keeps the struct index in `var_aux`. `parse_block` and the
+  function declaration counter now recognise `struct` as a declaration start.
+- `pp_member` emits frame-relative loads for local structs;
+  `pa_mem_eq` computes and pushes a local member address before parsing the
+  rhs, then stores through X. Global member code generation is unchanged.
+- New `emit_local_member_addr` / `emit_load_local_member` helpers reuse
+  `emit_addr_local` and `emit_ptr_plus_imm`.
+- Unsupported aggregate operations now fail explicitly instead of emitting
+  scalar code: whole-struct rvalues/assignment/initializers, struct returns,
+  and by-value struct parameters (the latter arrive in Step E2).
+- Limitations: local struct definitions and aggregate initializers are not
+  supported; declarations reference an already-defined tag. Existing member
+  postfix and chained-access limitations remain.
+- Verified: compiler ca65/ld65 clean at 33,167 bytes. A minimal target image
+  booted the new cc816 and compiled tests/input/t05struct.c with status C0,
+  producing 4,339 bytes of assembly; emitted globals use `_p`, `_r`, `_n`
+  and local members use the expected fp offsets.

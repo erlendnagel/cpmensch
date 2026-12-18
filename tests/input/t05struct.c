@@ -1,4 +1,4 @@
-/* t05struct.c — D153 Step A+B+C+D: struct definitions, globals, member access
+/* t05struct.c — D153 Step A+B+C+D+E1: structs and member access
  * Step A: struct keyword, member parsing, offset/sizeof, TY_STRUCT,
  *         struct global variable emission (.res N in DATA).
  * Step B: member access (.) for rvalues — s.member reads.
@@ -6,50 +6,55 @@
  * Step D: pointer-to-struct member access (->) — p->member read/write,
  *         TY_PSTRUCT declarations (global/local/param), &struct_var,
  *         pointer-to-struct members. 16-bit members only.
- * Steps E/F: struct locals/params by value, typedef.
+ * Step E1: local struct declarations and frame-relative member access.
+ * Step E2/F: by-value params, typedef.
  */
 
-struct Point {
+struct point {
     int x;
     int y;
 };
 
-struct Rect {
+struct rect {
     int left;
     int top;
     int width;
     int height;
 };
 
-struct Node {
+struct node {
     int value;
-    struct Point *pt;
+    struct point *pt;
 };
 
-struct Point p;
-struct Rect r;
-struct Node n;
-struct Point *pp;
+struct point p;
+struct rect r;
+struct node n;
+struct point *pp;
 
-int sum2(struct Point *q) {
+int sum2(struct point *q) {
     return q->x + q->y;
 }
 
 int main(void) {
-    struct Point *lp;
-    struct Rect *lr;
+    struct point *lp;
+    struct rect *lr;
+    struct point local;
     p.x = 5;
     p.y = 7;
     r.width = 100;
     r.height = 50;
     n.value = 9;
+    local.x = 11;
+    local.y = 13;
     pp = &p;
     n.pt = pp;
     pp->x = 1;
     pp->y = 2;
-    lp = &p;
+    lp = &local;
     lr = &r;
     lr->width = 3;
-    return p.x + p.y + r.width + r.height + n.value
-         + pp->x + pp->y + lp->x + lr->width + sum2(pp);
+    lp->x = 17;
+    return p.x + p.y + r.width + r.height + n.value + local.x + local.y
+         + pp->x + pp->y + lp->x + lp->y + lr->width + sum2(pp);
 }
