@@ -2545,3 +2545,13 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Kernel ABI note: syscall buffer pointers are caller-DBR-relative, so C locals
   (bank-0 stack) must not be passed to _swrite etc.; use globals (image bank).
 - Regression: t06arg + t06lsc byte-exact; full rebuild.sh green (26 tests).
+
+## D149 — pipe endpoint lifetime, modes, and shared kernel helpers (2026-12-18)
+
+- `k_pipe` allocates separate read-only and write-only OFT entries. Readers
+  detect EOF when the final writer closes; wrong-direction I/O returns EBADF.
+  `oft_ref_dec` releases the slot after both endpoint OFTs reach zero refs.
+- Shared pipe and OFT helpers reduce kernel ROM use. Pipe ring wrapping and
+  descriptor cleanup preserve their loop indices.
+- `t02pipe` checks slot reuse across sequential pipelines and ring wrap with
+  a 1664-byte file.

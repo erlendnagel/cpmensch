@@ -1146,18 +1146,10 @@ slot_off_x:
 
 ; oft_ref_dec: X = OFT index (0..63); refcount--, free bitmap bit at 0
 oft_ref_dec:
+        phy
         stx K_TMP2
-        txa
-        asl a
-        asl a                   ; *4
-        sta K_TMP
-        txa
-        asl a
-        asl a
-        asl a                   ; *8
-        clc
-        adc K_TMP               ; *12 = byte offset
-        tax
+        jsr oft_index
+        stx K_TMP3
         sep #$20
         dec a:OFT_POOL+O_REF,x
         rep #$30
@@ -1171,31 +1163,100 @@ oft_ref_dec:
         and #$0007
         tay
         lda bitmask,y
-        sep #$20                ; byte-bitmap RMW: 8-bit (16-bit sta would clear
-        eor #$FF                ; the whole adjacent K_BM_OFT byte)
+        sep #$20                ; byte-bitmap RMW: 8-bit
+        eor #$FF
         and a:KDP+K_BM_OFT,x
         sta a:KDP+K_BM_OFT,x
         rep #$30
-        lda K_TMP2              ; rebuild X = idx*12 (bitmap path clobbered it)
+        ldx K_TMP3
+ord_chk: lda a:OFT_POOL+O_REF,x
+        and #$00FF
+        bne ord_done
+        lda a:OFT_POOL+O_TYPE,x
+        and #$00FF
+        cmp #T_PIPE
+        bne ord_done
+        lda a:OFT_POOL+O_INO,x
+        sta K_TMP5
+        sep #$20
+        lda a:OFT_POOL+O_MODE,x
+        sta K_TMP4
+        rep #$30
+        lda K_TMP5
+        ldy K_TMP4
+        jsr pipe_endpoint_close
+ord_done:
+        ply
+        rts
+
+; oft_index: X = OFT index; return X = byte offset
+oft_index:
+        txa
+        asl a
+        asl a                   ; *4
+        sta K_TMP
+        txa
         asl a
         asl a
         asl a                   ; *8
-        sta K_TMP
-        lda K_TMP2
-        asl a
-        asl a                   ; *4
         clc
-        adc K_TMP
+        adc K_TMP               ; *12 = byte offset
         tax
-ord_chk: lda a:OFT_POOL+O_REF,x
-        and #$00FF
-        cmp #2
-        bcs ord_done            ; ref >= 2: reader-side EOF impossible
+        rts
+
+; pipe_oft_alive: A=pipe id, Y=mode (0=any); C=1 if a matching OFT is open.
+pipe_oft_alive:
+        sta K_TMP5
+        sty K_TMP4
+        ldx #0
+poa_loop:
+        sep #$20
         lda a:OFT_POOL+O_TYPE,x
         cmp #T_PIPE
-        bne ord_done
-        jsr wake_pipe_readers   ; pipe EOF may now be visible; re-check waiters
-ord_done:
+        bne poa_next
+        lda a:OFT_POOL+O_INO,x
+        cmp K_TMP5
+        bne poa_next
+        lda K_TMP4
+        beq poa_ref
+        lda a:OFT_POOL+O_MODE,x
+        cmp K_TMP4
+        bne poa_next
+poa_ref:
+        lda a:OFT_POOL+O_REF,x
+        beq poa_next
+        rep #$30
+        sec
+        rts
+poa_next:
+        rep #$30
+        txa
+        clc
+        adc #12
+        tax
+        cpx #768
+        bcc poa_loop
+        clc
+        rts
+
+; pipe_endpoint_close: A=pipe id, Y=closed mode; release the slot after both
+; endpoint OFT entries have reached zero references.
+pipe_endpoint_close:
+        sta K_TMP5
+        sty K_TMP4
+        lda K_TMP4
+        and #$00FF
+        cmp #O_WRONLY
+        bne pec_test
+        jsr wake_pipe_readers
+pec_test:
+        lda K_TMP5
+        ldy #0
+        jsr pipe_oft_alive
+        bcs pec_done
+        lda K_TMP5
+        jsr kpp_rel_pipe
+pec_done:
         rts
 
 k_wait:                         ; sig 2: A = pid (0 = any); block until dead child
@@ -2005,18 +2066,7 @@ cnt_sh10:
 
 ; oft_ref_inc: X = OFT index
 oft_ref_inc:
-        stx K_TMP2
-        txa
-        asl a
-        asl a
-        sta K_TMP
-        txa
-        asl a
-        asl a
-        asl a
-        clc
-        adc K_TMP               ; *12
-        tax
+        jsr oft_index
         sep #$20
         inc a:OFT_POOL+O_REF,x
         rep #$30
@@ -2068,9 +2118,7 @@ kn_gonm: jsr fs_lookup_path      ; K_P3 = ino, C=1
         clc
         rts
 kn_enoent:
-        lda #ENOENT
-        sec
-        rts
+        jmp ko_enoent
 kn_err: lda K_P9
         sec
         rts
@@ -2457,8 +2505,8 @@ li_dpz: sta (K_TMP),y
         ; fd cells (u16, $FFFF = closed) at DP+$40..$5F; the child inherits the
         ; caller's fd 0/1/2 (stdin/stdout/stderr, canvas 17) so shell-wired
         ; redirection/pipeline ends reach external commands; cells 3-15 start
-        ; closed -- inheriting raw pipe fds would keep pipe refcounts >= 2
-        ; forever and readers would never see EOF (ledger D21)
+        ; closed -- inheriting raw pipe fds would keep pipe endpoint references
+        ; alive and readers would never see EOF (ledger D21)
         ldy #0
 li_fd:  tya
         asl a
@@ -5805,9 +5853,7 @@ ko_emfile:
         sec
         rts
 ko_eisdir:
-        lda #EISDIR
-        sec
-        rts
+        jmp kr_eisdir
 ko_err:
         lda K_P9
         sec
@@ -5858,14 +5904,19 @@ k_read:
         beq kr_eisdir
         cmp #T_PIPE
         bne brfix0_38
+        ldx K_L3
+        sep #$20
+        lda a:OFT_POOL+O_MODE,x
+        rep #$30
+        and #$00FF
+        cmp #O_WRONLY
+        beq kr_badf
         jmp kr_pipe
 brfix0_38:
         lda #EINVAL
         sec
         rts
-kr_badf: lda #EBADF
-        sec
-        rts
+kr_badf: jmp kc_bad
 kr_eisdir:
         lda #EISDIR
         sec
@@ -6064,11 +6115,7 @@ kr_pipe:
         sta K_L5                ; pipe id
         ; ring head/tail at PIPETAB+id*4
         lda K_L5
-        asl a
-        asl a
-        clc
-        adc #PIPETAB
-        sta K_TMP
+        jsr pipe_tab_ptr
         ldy #0
         lda (K_TMP),y
         sta K_L6                ; head
@@ -6079,39 +6126,18 @@ kr_pipe:
         lda K_L6
         cmp K_L7
         bne krp_have
-        ; empty: EOF if peer closed (refcount < 2), else block
-        ldx K_L3
-        sep #$20
-        lda a:OFT_POOL+O_REF,x
-        rep #$30
-        cmp #2
+        ; empty: EOF if no writer OFT remains, else block
+        lda K_L5
+        ldy #O_WRONLY
+        jsr pipe_oft_alive
         bcc krp_eof
         ldy #1
         lda (K_CDP),y           ; caller DP flags: bit 0 = stdin nonblocking
         and #$01
         beq krp_blk
         jmp kr_eagain
-krp_blk: ldx K_CUR
-        sep #$20
-        lda #S_WAIT
-        sta a:PCB_POOL+P_STATE,x
-        rep #$30
-        lda #$4000
-        clc
-        adc K_L5
-        sta K_TMP
-        ldx K_CUR
-        sep #$20
-        lda K_TMP
-        sta a:PCB_POOL+P_WCHAN,x
-        lda K_TMP+1
-        sta a:PCB_POOL+P_WCHAN+1,x
-        rep #$30
-        lda K_L1
-        sta a:PCB_POOL+P_WARG,x
-        lda K_L2
-        sta a:PCB_POOL+P_WLEN,x
-        jmp k_block_at
+krp_blk: lda #$4000
+        jmp pipe_block
 krp_eof: lda #0
         sts 7
         clc
@@ -6130,21 +6156,8 @@ krp_have:
 krp_n: sta K_P0                ; n
         ; src 24-bit = PIPERINGS + id*256 + head ; dst = DBR:buf
         lda K_L5
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a                   ; id<<8
-        clc
-        adc #PIPERINGS
-        clc
-        adc K_L6
-        sta K_PTR
-        lda #0
-        sta K_PTR+2
+        ldy K_L6
+        jsr pipe_ring_ptr
         ; dst (16-bit sta K_PTR2 covers lo+hi; a stz of +1 would truncate the
         ; offset to 8 bits -- buf lives at $0xxx, not $00xx -- ledger D21)
         jsr get_dbr
@@ -6160,20 +6173,11 @@ krp_l:  cpy K_P0
         lda K_PTR
         and #$00FF
         bne krp_a
-        lda K_L5                ; ring wrap: snap hi back to $A0+id, lo = 0 (ledger D73:
-        asl a                   ; the 3-byte carry ran into the next pipe's ring)
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        clc
-        adc #$A0
-        sta K_PTR+1
-        lda #0
-        sta K_PTR
+        lda K_L5                ; ring wrap: prevent carry into the next pipe's ring
+        phy
+        ldy #0
+        jsr pipe_ring_ptr
+        ply
 krp_a:  inc K_PTR2
         bne krp_b
         inc K_PTR2+1
@@ -6188,11 +6192,7 @@ krp_ld: ; advance head, wake writers
         and #$00FF
         sta K_L6
         lda K_L5
-        asl a
-        asl a
-        clc
-        adc #PIPETAB
-        sta K_TMP
+        jsr pipe_tab_ptr
         ldy #0
         lda K_L6
         sta (K_TMP),y
@@ -6202,8 +6202,30 @@ krp_ld: ; advance head, wake writers
         clc
         rts
 
-; wake_pipe_writers: wake WAIT tasks with wchan in $6000..$6003
-wake_pipe_writers:
+; pipe_tab_ptr: A = pipe id; K_TMP = PIPETAB + id*4
+pipe_tab_ptr:
+        asl a
+        asl a
+        clc
+        adc #PIPETAB
+        sta K_TMP
+        rts
+
+; pipe_ring_ptr: A = pipe id, Y = ring offset; K_PTR = ring address in bank 0
+pipe_ring_ptr:
+        clc
+        adc #$A0
+        sep #$20
+        sta K_PTR+1
+        tya
+        sta K_PTR
+        stz K_PTR+2
+        rep #$30
+        rts
+
+; Wake WAIT tasks matching the pipe-wait class in K_TMP4.
+wake_pipe_waiters:
+        sta K_TMP4
         lda #0
         sta K_SLOT
 wpw_l:  jsr slot_off
@@ -6214,7 +6236,7 @@ wpw_l:  jsr slot_off
         bne wpw_n
         lda a:PCB_POOL+P_WCHAN,x
         and #$FC00
-        cmp #$6000
+        cmp K_TMP4
         bne wpw_n
         jsr wake_slot
 wpw_n:  inc K_SLOT
@@ -6222,6 +6244,11 @@ wpw_n:  inc K_SLOT
         cmp #32
         bne wpw_l
         rts
+
+; wake_pipe_writers: wake tasks waiting to write to a pipe
+wake_pipe_writers:
+        lda #$6000
+        jmp wake_pipe_waiters
 
 ; k_write (66): A = fd, X = buf, Y = len -> A = bytes written
 k_write:
@@ -6248,11 +6275,24 @@ k_write:
         rep #$30
         and #$00FF
         cmp #T_DEV
-        beq kw_dev
+        bne kw_notdev
+        jmp kw_dev
+kw_notdev:
         cmp #T_FILE
-        beq kw_file
+        bne kw_notfile
+        jmp kw_file
+kw_notfile:
         cmp #T_PIPE
-        bne brfix0_39
+        beq kw_pipe_mode
+        jmp brfix0_39
+kw_pipe_mode:
+        ldx K_L3
+        sep #$20
+        lda a:OFT_POOL+O_MODE,x
+        rep #$30
+        and #$00FF
+        cmp #O_RDONLY
+        beq kw_badf
         jmp kw_pipe
 brfix0_39:
         cmp #T_DIR
@@ -6260,13 +6300,9 @@ brfix0_39:
         lda #EINVAL
         sec
         rts
-kw_badf: lda #EBADF
-        sec
-        rts
+kw_badf: jmp kc_bad
 kw_eisdir:
-        lda #EISDIR
-        sec
-        rts
+        jmp kr_eisdir
 kw_file:
         ldx K_L3
         txa
@@ -6355,9 +6391,7 @@ kwsd_z: sta a:SDSCRATCH,y       ; 16-bit store: 256 iters cover 512 B
         sts 7
         clc
         rts
-kw_eio: lda #EIO
-        sec
-        rts
+kw_eio: jmp kr_eio
 kw_nul: lda K_L2
         sts 7
         clc
@@ -6399,11 +6433,7 @@ kw_pipe:
         lda a:OFT_POOL+O_INO,x
         sta K_L5                ; pipe id
         lda K_L5
-        asl a
-        asl a
-        clc
-        adc #PIPETAB
-        sta K_TMP
+        jsr pipe_tab_ptr
         ldy #0
         lda (K_TMP),y
         sta K_L6                ; head
@@ -6433,20 +6463,8 @@ kwp_n: sta K_P0                ; n
         lda K_L1
         sta K_PTR2
         lda K_L5
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a                   ; id<<8
-        clc
-        adc #PIPERINGS
-        clc
-        adc K_L7
-        sta K_PTR
-        stz K_PTR+2
+        ldy K_L7
+        jsr pipe_ring_ptr
         ldy #0
 kwp_l:  cpy K_P0
         bcs kwp_ld
@@ -6456,20 +6474,11 @@ kwp_l:  cpy K_P0
         lda K_PTR
         and #$00FF
         bne kwp_a
-        lda K_L5                ; ring wrap: snap hi back to $A0+id, lo = 0 (ledger D73)
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        clc
-        adc #$A0
-        sta K_PTR+1
-        lda #0
-        sta K_PTR
+        lda K_L5                ; ring wrap: prevent carry into the next pipe's ring
+        phy
+        ldy #0
+        jsr pipe_ring_ptr
+        ply
 kwp_a:  inc K_PTR2
         bne kwp_b
         inc K_PTR2+1
@@ -6484,11 +6493,7 @@ kwp_ld: ; advance tail, wake readers
         and #$00FF
         sta K_L7
         lda K_L5
-        asl a
-        asl a
-        clc
-        adc #PIPETAB
-        sta K_TMP
+        jsr pipe_tab_ptr
         ldy #2
         lda K_L7
         sta (K_TMP),y
@@ -6503,12 +6508,18 @@ kwp_block:
         and #$02
         beq kwp_blk
         jmp kr_eagain
-kwp_blk: ldx K_CUR
+kwp_blk: lda #$6000
+        jmp pipe_block
+
+; pipe_block: A = wait-channel class; record the pipe I/O arguments and block.
+pipe_block:
+        sta K_TMP4
+        ldx K_CUR
         sep #$20
         lda #S_WAIT
         sta a:PCB_POOL+P_STATE,x
         rep #$30
-        lda #$6000
+        lda K_TMP4
         clc
         adc K_L5
         sta K_TMP
@@ -6525,26 +6536,10 @@ kwp_blk: ldx K_CUR
         sta a:PCB_POOL+P_WLEN,x
         jmp k_block_at
 
-; wake_pipe_readers: wake WAIT tasks with wchan in $4000..$4003
+; wake_pipe_readers: wake tasks waiting to read from a pipe
 wake_pipe_readers:
-        lda #0
-        sta K_SLOT
-wpr_l:  jsr slot_off
-        sep #$20
-        lda a:PCB_POOL+P_STATE,x
-        cmp #S_WAIT
-        rep #$30
-        bne wpr_n
-        lda a:PCB_POOL+P_WCHAN,x
-        and #$FC00
-        cmp #$4000
-        bne wpr_n
-        jsr wake_slot
-wpr_n:  inc K_SLOT
-        lda K_SLOT
-        cmp #32
-        bne wpr_l
-        rts
+        lda #$4000
+        jmp wake_pipe_waiters
 
 ; k_seek (68): A = fd, X:Y = 32-bit offset -> C=0/ESPIPE
 k_seek:
@@ -6565,9 +6560,7 @@ k_seek:
         lda #ESPIPE
         sec
         rts
-ks_badf:lda #EBADF
-        sec
-        rts
+ks_badf: jmp kc_bad
 ksk_file:
         ldx K_L3
         lda K_L1
@@ -6607,9 +6600,7 @@ brfix0_42:
         sec
         rts
 kc2_badf:
-        lda #EBADF
-        sec
-        rts
+        jmp kc_bad
 kc_rd_notdir:
         lda #ENOTDIR
         sec
@@ -6769,9 +6760,7 @@ kd_low: jsr fd_alloc
         bcs kd_emfile
         sta K_L3
         bra kd_set
-kd_badf: lda #EBADF
-        sec
-        rts
+kd_badf: jmp kc_bad
 kd_inval:
         lda #EINVAL
         sec
@@ -6790,7 +6779,9 @@ k_pipe:
         ; find free pipe id 0-3 in K_PIPE_FREE
         ldy #0
 kpp_l:  cpy #4
-        bcs kpp_full
+        bcc kpp_try
+        jmp kpp_full
+kpp_try:
         lda bitmask,y
         sep #$20                ; byte-bitmap test: 16-bit and/sta would touch the
         and K_PIPE_FREE         ; neighbouring DP cell (K_CONH area)
@@ -6810,11 +6801,7 @@ kpp_found:
         pla
         ; zero ring head/tail
         lda K_L0
-        asl a
-        asl a
-        clc
-        adc #PIPETAB
-        sta K_TMP
+        jsr pipe_tab_ptr
         ldy #0
         lda #0
         sta (K_TMP),y
@@ -6824,12 +6811,40 @@ kpp_found:
         sta (K_TMP),y
         iny
         sta (K_TMP),y
-        ; OFT entry
+        ; read-side OFT entry
         jsr oft_alloc
         bcs kpp_enfile
         sta K_L1
+        lda #O_RDONLY
+        jsr kpp_oft_init
+        ; read fd
+        jsr fd_alloc
+        bcs kpp_emfile_oft
+        sta K_L2              ; read fd
+        ldx K_L1
+        jsr fd_set
+        ; write-side OFT entry
+        jsr oft_alloc
+        bcs kpp_emfile_readfd
+        sta K_L3
+        lda #O_WRONLY
+        jsr kpp_oft_init
+        ; write fd
+        jsr fd_alloc
+        bcs kpp_emfile_fd
+        sta K_L4              ; write fd
+        ldx K_L3
+        jsr fd_set
+        lda K_L2
+        sts 7                 ; A = read fd
+        lda K_L4
+        sts 5                 ; Y = write fd
+        clc
+        rts
+kpp_oft_init:
         sep #$20
-        lda #2
+        sta a:OFT_POOL+O_MODE,x
+        lda #1
         sta a:OFT_POOL+O_REF,x
         lda #T_PIPE
         sta a:OFT_POOL+O_TYPE,x
@@ -6837,63 +6852,40 @@ kpp_found:
         sta a:OFT_POOL+O_INO,x
         stz a:OFT_POOL+O_INO+1,x
         rep #$30
-        ; two fds; write frame results only with a balanced stack (sts N
-        ; stores at N,S -- outstanding pha's shift it onto the wrong slot,
-        ; ledger D21)
-        jsr fd_alloc
-        bcs kpp_emfile_oft
-        sta K_L2              ; read fd
-        ldx K_L1
-        jsr fd_set
-        jsr fd_alloc
-        bcs kpp_emfile_fd
-        sta K_L3              ; write fd
-        ldx K_L1
-        jsr fd_set
-        lda K_L2
-        sts 7                 ; A = read fd
-        lda K_L3
-        sts 5                 ; Y = write fd
-        clc
-        rts
-kpp_full:
-        lda #ENFILE
-        sec
         rts
 kpp_enfile:
         ; oft_alloc failed after the pipe id bit was set: release it (D87)
+        lda K_L0
         jsr kpp_rel_pipe
-        lda #ENFILE
-        sec
-        rts
+kpp_full:
+        jmp ko_enfile
 kpp_emfile_oft:
-        ; first fd_alloc failed: free the OFT entry, then the pipe id
+        ; first fd_alloc failed: the last endpoint releases the pipe id
         ldx K_L1
         jsr oft_ref_dec
-        jsr oft_ref_dec         ; O_REF was 2 -> 0 frees the bitmap bit
-        jsr kpp_rel_pipe
-        lda #EMFILE
-        sec
-        rts
+        jmp ko_emfile
+kpp_emfile_readfd:
+        ; write OFT allocation failed: uninstall the read fd and free read OFT
+        jsr kpp_drop_read
+        jmp ko_enfile
 kpp_emfile_fd:
-        ; second fd_alloc failed: uninstall the first fd, free OFT + pipe id
+        ; second fd_alloc failed: free write OFT, then use common read cleanup
+        ldx K_L3
+        jsr oft_ref_dec
+        jsr kpp_drop_read
+        jmp ko_emfile
+kpp_drop_read:
         lda K_L2
         ldx #$00FF
-        jsr fd_set              ; fd entry <- $00FF (free)
+        jsr fd_set
         ldx K_L1
-        jsr oft_ref_dec
-        jsr oft_ref_dec
-        jsr kpp_rel_pipe
-        lda #EMFILE
-        sec
-        rts
-; kpp_rel_pipe: clear pipe id K_L0 in K_PIPE_FREE (D87)
+        jmp oft_ref_dec
+; kpp_rel_pipe: A = pipe id; clear its allocation bit (D87)
 kpp_rel_pipe:
-        ldy K_L0
+        tay
         lda bitmask,y
-        and #$00FF              ; 16-bit load spans 2 bitmask entries
-        eor #$00FF
         sep #$20
+        eor #$FF
         and K_PIPE_FREE
         sta K_PIPE_FREE
         rep #$30
@@ -6928,13 +6920,9 @@ kcd_s:  lda a:PATHBUF,y        ; y++ and would miss a single-NUL terminator
 kcd_d:  rep #$30
         clc
         rts
-kcd_ntl: lda #ENAMETOOLONG
-        sec
-        rts
+kcd_ntl: jmp ko_ntl
 kcd_enoent:
-        lda #ENOENT
-        sec
-        rts
+        jmp ko_enoent
 kcd_notdir:
         lda #ENOTDIR
         sec

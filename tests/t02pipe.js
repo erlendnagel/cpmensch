@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-/* t02pipe.js — Phase 2 Step 4 acceptance script (streaming pipe into wc,
- * canvas §13 Phase 2 / §26c): boot the kernel, run `echo hello world | wc`
- * through a real pipe (shell ex_pipe -> IO_PIPE/IO_DUP -> PROC_NEW wc), and
- * verify the console log byte-exact against tests/golden/t02pipe.console.txt.
- * wc must report 1 line / 2 words / 13 bytes ("hello world\r\n").
+/* t02pipe.js — Phase 2 Step 4 acceptance script (streaming pipes,
+ * canvas §13 Phase 2 / §26c): boot the kernel, run a wc pipeline followed by
+ * repeated pipelines and a file larger than the ring to check slot reuse and
+ * ring wrap. Compare output byte-exact against tests/golden/t02pipe.console.txt.
  * Golden output is committed; a passing test means byte-exact console match.
  * Run directly (node tests/t02pipe.js) or via rebuild.sh.
  */
@@ -15,9 +14,31 @@ const { Machine, loadIncludes } = require(path.join(__dirname, "..", "emu", "men
 const root = path.join(__dirname, "..");
 const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.join(root, "build", "sd.img"))));
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
-m.uart.inject(fs.readFileSync(path.join(__dirname, "input", "t02pipe.txt")));
 m.reset();
-const steps = m.run(3000000, 3000000);
+let steps = 0;
+const prompt = Buffer.from("/> ");
+const shellReady = () => {
+  const c = Buffer.from(m.uart.console);
+  return c.includes(Buffer.from("SHELL UP")) && c.length >= prompt.length &&
+    c.subarray(c.length - prompt.length).equals(prompt);
+};
+while (steps < 2000000 && !m.halted && !shellReady()) {
+  m.step();
+  steps++;
+}
+
+for (const line of fs.readFileSync(path.join(__dirname, "input", "t02pipe.txt"), "utf8").split(/\r?\n/).filter(Boolean)) {
+  const before = m.uart.console.length;
+  m.uart.inject(Buffer.from(`${line}\r`));
+  let commandSteps = 0;
+  while (commandSteps < 5000000 && !m.halted) {
+    m.step();
+    commandSteps++;
+    const c = Buffer.from(m.uart.console);
+    if (c.length > before + prompt.length && c.subarray(c.length - prompt.length).equals(prompt)) break;
+  }
+  steps += commandSteps;
+}
 
 const got = Buffer.from(m.uart.console);
 const want = fs.readFileSync(path.join(__dirname, "golden", "t02pipe.console.txt"));

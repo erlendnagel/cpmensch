@@ -3012,8 +3012,8 @@ bt_syn: rep #$30
 ; ---- pipelines (Step 3, canvas 28): `a | b | c` ----
 ; ex_pipe: nstage stages in LINE_DP separated by '|'. Pipes pr[i]/pw[i] are
 ; wired per stage; the parent closes its pipe cells after each stage so pipe
-; EOF (OFT refcount < 2) triggers correctly; all stage pids are waited and
-; lastst = last stage's exit status ($?).
+; EOF becomes visible when the final writer OFT closes; all stage pids are
+; waited and lastst = last stage's exit status ($?).
 ex_pipe:
         rep #$30                ; entered via jmp from 16-bit code; pin the mode
         lda #0
