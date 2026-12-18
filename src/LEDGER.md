@@ -2678,3 +2678,43 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   members only, no compound assignment on members (`p.x += 5`), no `->`
   (Step D), no chained member access.
 - Verified: ca65/ld65 clean at 32,529 bytes (+269 from Step B).
+
+## D156 — cc816 Step D: pointer-to-struct member access (->) (2026-12-18)
+
+- Added `->` member access for pointer-to-struct variables: `p->x` reads and
+  `p->x = v` writes, where `p` is declared `struct Name *p`.
+- New token TOK_ARROW=68 (lexer: `-` followed by `>` in lnt_c2d) and new
+  type TY_PSTRUCT=15 (var_aux = struct definition index; get_type_size and
+  is32ty need no changes: pointers default to 2 bytes, not 32-bit).
+- `parse_ptr_stars`: TY_STRUCT base + single `*` -> TY_PSTRUCT (was TY_PINT);
+  `struct Name **p` still rejected. decl_aux (struct index) survives.
+- Declaration paths store var_aux = decl_aux for TY_PSTRUCT: parse_global_decl
+  (pg_scok shares pg_struct; pg_pt conditional), parse_decl locals (pd_pt,
+  pd_scok2), parse_params (ppv_register). Local and param pointer variables
+  therefore work with `->` (unlike `.` which needs global struct storage).
+- `parse_struct_member`: struct-by-value members still rejected, but
+  `struct A *m;` pointer members now allowed (check moved after STAR peek).
+- `pu_addr`: `&struct_var` yields TY_PSTRUCT (was TY_PINT).
+- `pp_arrow` (rvalue): hooked into pp_var on TOK_ARROW. Verifies TY_PSTRUCT,
+  reads struct index from var_aux[slot], find_member, rejects 32-bit members,
+  emits load ptr + `clc`/`adc #<off>` + deref word (DBR, same convention as
+  `*p` and pointer array subscripts). Sets expr_ty = member type. Ends with
+  rts (no postfix ++/-- on `->` members).
+- `pa_arrow_check`/`pa_arrow_eq` (lvalue): hooked into parse_assign on
+  TOK_ARROW after the IDENT lexer_save. Lookahead consumes `->` + member
+  IDENT and checks for `=`; if not `=`, pa_or2 restores the lexer and the
+  expression parser reaches pp_arrow (rvalue). On `=`: verifies TY_PSTRUCT,
+  find_member, then emits address computation (load ptr + add offset) BEFORE
+  the rhs parse, pushes addr on the target stack, parses rhs, `plx`,
+  `sta d:$0000,x`. No compile-time cells needed across the rhs parse.
+- New helper `emit_ptr_plus_imm`: mem_off -> emits `clc` + `adc #$<hex>`
+  (uses existing as_clc/as_adc/emit_hex16, mirrors ppc_clean).
+- Limitations (Step D scope): 16-bit members only; no chained access
+  (`n.pt->x`, `p->a.b`); no postfix ++/-- on `->` members (pp_member/Step B
+  has the same gap for `.` members); self-referential structs still fail
+  (find_struct iterates to struct_cnt, incremented after member parse);
+  pointer arithmetic/postfix scaling on TY_PSTRUCT is not struct-size aware;
+  no compound assignment on `->` members.
+- Verified: ca65/ld65 clean at 32,955 bytes (+426 from Step C). Test file:
+  tests/input/t05struct.c (global/local/param pointers, &struct_var,
+  pointer member, rvalue and lvalue `->`).
