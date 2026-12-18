@@ -2551,13 +2551,15 @@ li_cr:  lda #0
         dec K_P0
         bne li_cr
         bra li_fd_done
-li_fdc: tya
+li_fdc: phy                   ; save loop counter BEFORE tay modifies Y (D80 fix:
+                              ; the old code pushed Y after doubling, so the loop
+                              ; counter went 0->1->3 and fd 2 was never copied)
+        tya
         asl a
         tay                   ; Y = 2*fd
         lda (K_FDP),y         ; caller fd cell (u16 OFT index)
         sta K_P0
-        phy
-        tya                     ; Y is already 2*fd here (see asl above)
+        tya                   ; A = 2*fd for child cell address
         clc
         adc K_L6
         clc
@@ -2566,11 +2568,11 @@ li_fdc: tya
         ldy #0
         lda K_P0
         sta (K_TMP2),y
-        cmp #$FFFF
+        cmp #$00FF            ; closed-cell value (matches li_fd init + fd_to_oft)
         beq li_fdnr
         tax                   ; X = OFT index (oft_ref_inc clobbers K_TMP/K_TMP2/X)
         jsr oft_ref_inc
-li_fdnr: ply
+li_fdnr: ply                  ; restore loop counter
         iny
         cpy #3
         bne li_fdc
