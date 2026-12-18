@@ -269,6 +269,24 @@ ld816 /tmp/a.o65 /tmp/empty.a65 > /bad
 echo U$?
 echo BIGARCHIVEEND
 CMDEOF
+# A source larger than the compiler's replay window, with a definition at EOF.
+{
+  i=0
+  while [ "$i" -lt 250 ]; do
+    printf 'int forward(int, int); /* padding */\n'
+    i=$((i + 1))
+  done
+  printf 'int forward(int a, int b) { return a + b; }\nint main(void) { return forward(20, 22); }\n'
+} > build/t05stream.c
+{
+  printf 'int main(void) {\n'
+  i=0
+  while [ "$i" -lt 500 ]; do
+    printf '  /* padding */\n'
+    i=$((i + 1))
+  done
+  printf '  return 42;\n}\n'
+} > build/t05oversize.c
 # Phase 3 step 6a script (tests/t05cc.js): on-target C compile of
 # tests/input/t05cc.c through cc816 -> asm816 -> ld816 (with libc crt0),
 # run the linked image, echo $? (console input ring is ~62 B per line).
@@ -368,6 +386,70 @@ echo X$?
 cc816 < /tmp/t05co.c > /tmp/invalid.s
 echo X$?
 cc816 < /tmp/t05cp.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cq.c > /tmp/t12.s
+echo C$?
+asm816 < /tmp/t12.s > /tmp/t12.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t12.o65 > /o
+echo L$?
+cp /o /bin/tc12.x65
+tc12
+echo $?
+cc816 < /tmp/t05stream.c > /tmp/t13.s
+echo B$?
+asm816 < /tmp/t13.s > /tmp/t13.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t13.o65 > /o
+echo L$?
+cp /o /bin/tc13.x65
+tc13
+echo $?
+cat /tmp/t05cs.c | cc816 > /tmp/t14.s
+echo P$?
+asm816 < /tmp/t14.s > /tmp/t14.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t14.o65 > /o
+echo L$?
+cp /o /bin/tc14.x65
+tc14
+echo $?
+cc816 < /tmp/t05cs.c | cat > /tmp/t15.s
+echo P$?
+asm816 < /tmp/t15.s > /tmp/t15.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t15.o65 > /o
+echo L$?
+cp /o /bin/tc15.x65
+tc15
+echo $?
+cat /tmp/t05cs.c | cc816 | cat > /tmp/t16.s
+echo D$?
+asm816 < /tmp/t16.s > /tmp/t16.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t16.o65 > /o
+echo L$?
+cp /o /bin/tc16.x65
+tc16
+echo $?
+cc816 < /tmp/t05cv.c > /tmp/t17.s
+echo C$?
+asm816 < /tmp/t17.s > /tmp/t17.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t17.o65 > /o
+echo L$?
+cp /o /bin/tc17.x65
+tc17
+echo $?
+cc816 < /tmp/t05oversize.c > /tmp/invalid.s
+echo O$?
+cc816 < /tmp/t05cr.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05ct.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cu.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cw.c > /tmp/invalid.s
 echo X$?
 echo DONE
 CMDEOF
@@ -503,7 +585,7 @@ python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=bu
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/t05cj.c=tests/input/t05cj.c" "tmp/t05ck.c=tests/input/t05ck.c" "tmp/t05cl.c=tests/input/t05cl.c" "tmp/t05cm.c=tests/input/t05cm.c" "tmp/t05cn.c=tests/input/t05cn.c" "tmp/t05co.c=tests/input/t05co.c" "tmp/t05cp.c=tests/input/t05cp.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" \
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/t05cj.c=tests/input/t05cj.c" "tmp/t05ck.c=tests/input/t05ck.c" "tmp/t05cl.c=tests/input/t05cl.c" "tmp/t05cm.c=tests/input/t05cm.c" "tmp/t05cn.c=tests/input/t05cn.c" "tmp/t05co.c=tests/input/t05co.c" "tmp/t05cp.c=tests/input/t05cp.c" "tmp/t05cq.c=tests/input/t05cq.c" "tmp/t05cr.c=tests/input/t05cr.c" "tmp/t05cs.c=tests/input/t05cs.c" "tmp/t05ct.c=tests/input/t05ct.c" "tmp/t05cu.c=tests/input/t05cu.c" "tmp/t05cv.c=tests/input/t05cv.c" "tmp/t05cw.c=tests/input/t05cw.c" "tmp/t05stream.c=build/t05stream.c" "tmp/t05oversize.c=build/t05oversize.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" \
   "tmp/t06syscall.c=tests/input/t06syscall.c" "tmp/t06sysproc.c=tests/input/t06sysproc.c" "tmp/t06sysipc.c=tests/input/t06sysipc.c" "tmp/t06syschild.c=tests/input/t06syschild.c" "tmp/t06sysargv.c=tests/input/t06sysargv.c" "tmp/t06sysbound.c=tests/input/t06sysbound.c" "tmp/sc.cmd=build/t06syscall.cmd" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img
 python3 tools/host/mksd.py build/t05bigar.img 8192 \

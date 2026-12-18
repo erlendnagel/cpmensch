@@ -17,7 +17,9 @@ IO_WRITE   = 66
 
 MAX_SRC    = 4096
 MAX_VARS   = 32
+MAX_FUNCS  = 32
 VAR_LEN    = 16
+EAGAIN     = 11
 
 ; DP scratch cells (below $40: kernel owns task DP $40+)
 tmp_a      = $02
@@ -123,6 +125,11 @@ start:
         tdc
         sta dpbase & $ffff
 
+        sep #$20
+        lda $01
+        ora #3
+        sta $01
+        rep #$30
         stz src_len & $ffff
         stz src_pos & $ffff
         stz cur_tok & $ffff
@@ -132,11 +139,8 @@ start:
         stz lbl_seq & $ffff
         stz pb_valid & $ffff
         stz call_depth & $ffff
-
-        jsr read_all
-        bcc cc_go
-        jmp fail_io
-cc_go:
+        stz func_count & $ffff
+        stz src_eof & $ffff
         jsr lexer_next_token
         jsr parse_program
         bcc pp_ok
@@ -162,7 +166,9 @@ ppf_l:  lda cur_tok & $ffff
         cmp #TOK_EOF
         bne ppf_ne
         jmp ppf_done
-ppf_ne: cmp #TOK_KW_INT
+ppf_ne: jsr source_compact
+        lda cur_tok & $ffff
+        cmp #TOK_KW_INT
         beq ppf_ty
         cmp #TOK_KW_VOID
         beq ppf_ty
@@ -212,6 +218,13 @@ ppf_fn: jsr lexer_restore
         jsr parse_ptr_stars
         bcs ppf_fnerr
 ppf_fnname:
+        lda ptr_base & $ffff
+        sta fn_ret_ty & $ffff
+        jsr is32ty
+        beq ppf_retdone
+        lda #1
+        sta used_long & $ffff
+ppf_retdone:
         lda cur_tok & $ffff
         cmp #TOK_IDENT
         beq ppf_2
@@ -231,6 +244,11 @@ ppf_cp: lda cur_tok_str & $ffff,y
         stz fn_name+31 & $ffff
         rep #$30
 ppf_cpd: lda var_cnt & $ffff
+        jsr register_function
+        bcc ppf_regok
+        jmp ppf_err
+ppf_regok:
+        lda var_cnt & $ffff
         sta fn_var_base & $ffff ; globals keep slots 0..fn_var_base-1
         stz lab_cnt & $ffff
         stz nlocals & $ffff
@@ -241,14 +259,54 @@ ppf_cpd: lda var_cnt & $ffff
         beq ppf_3
         sec
         rts
-ppf_3:  jsr parse_params
+ppf_3:  jsr lexer_save
+        stz proto_flag & $ffff
+        stz proto_depth & $ffff
+ppf_proto_scan:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_EOF
+        beq ppf_proto_err
+        cmp #TOK_LPAREN
+        bne ppf_proto_rp
+        inc proto_depth & $ffff
+        bra ppf_proto_scan
+ppf_proto_rp:
+        cmp #TOK_RPAREN
+        bne ppf_proto_scan
+        lda proto_depth & $ffff
+        beq ppf_proto_end
+        dec proto_depth & $ffff
+        bra ppf_proto_scan
+ppf_proto_end:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne ppf_proto_restore
+        inc proto_flag & $ffff
+ppf_proto_restore:
+        jsr lexer_restore
+        jsr parse_params
         bcc ppf_3ok
         jmp ppf_err
+ppf_proto_err:
+        jmp fail_syntax
 ppf_3ok:
+        jsr register_signature
+        bcc ppf_sigok
+        jmp ppf_err
+ppf_sigok:
         lda src_pos & $ffff
         sta block_start & $ffff
         jsr lexer_next_token
         lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne ppf_body
+        lda fn_var_base & $ffff
+        sta var_cnt & $ffff
+        jsr lexer_next_token
+        jmp ppf_l
+ppf_body:
         cmp #TOK_LBRACE
         beq ppf_6
         sec
@@ -315,9 +373,11 @@ ppf_err:
 parse_params:
         jsr lexer_next_token
         stz param_cnt & $ffff
+        stz param_unspec & $ffff
         lda cur_tok & $ffff
         cmp #TOK_RPAREN
         bne ppv_checkvoid
+        inc param_unspec & $ffff
         jmp ppv_done
 ppv_checkvoid:
         cmp #TOK_KW_VOID
@@ -350,7 +410,14 @@ ppv_name:
         lda cur_tok & $ffff
         cmp #TOK_IDENT
         beq ppv_idok
+        lda proto_flag & $ffff
+        bne ppv_unnamed
         jmp ppv_err
+ppv_unnamed:
+        lda cur_tok & $ffff
+        cmp #TOK_LBRACKET
+        beq ppv_arr
+        bra ppv_reg
 ppv_idok:
         jsr lexer_next_token
         lda cur_tok & $ffff
@@ -409,6 +476,19 @@ ppv_arr_i:
 ppv_arr_t:
         sta decl_ty & $ffff
 ppv_reg:
+        lda decl_ty & $ffff
+        cmp #TY_VOID
+        beq ppv_err
+        ldx param_cnt & $ffff
+        cpx #MAX_VARS
+        bcs ppv_err
+        sep #$20
+        sta param_types & $ffff,x
+        rep #$30
+        lda proto_flag & $ffff
+        beq ppv_register
+        jmp ppv_added
+ppv_register:
         stz var_off_in & $ffff
         stz var_glob_in & $ffff ; params are frame slots, not globals (D148):
         lda decl_ty & $ffff
@@ -425,6 +505,7 @@ ppv_used:
 ppv_add:
         jsr add_var
         bcs ppv_err
+ppv_added:
         inc param_cnt & $ffff
         lda cur_tok & $ffff
         cmp #TOK_COMMA
@@ -439,6 +520,11 @@ ppv_c:  jsr lexer_next_token
 ppv_void:
         stz pb_valid & $ffff
 ppv_done:                       ; leave cur = ')'
+        lda proto_flag & $ffff
+        beq ppv_offsets
+        clc
+        rts
+ppv_offsets:
         stz var_idx & $ffff
 ppv_fx: lda var_idx & $ffff
         cmp param_cnt & $ffff
@@ -1890,8 +1976,48 @@ ps_exok:
 ps_ret: jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_SEMI
-        beq ps_rtv
+        bne ps_ret_expr
+        jmp ps_rtv
+ps_ret_expr:
         jsr parse_expr              ; A = value
+        lda fn_ret_ty & $ffff
+        jsr is32ty
+        beq ps_ret16
+        lda expr_ty & $ffff
+        jsr is32ty
+        bne ps_ret32
+        lda expr_ty & $ffff
+        cmp #TY_UINT
+        beq ps_retzero
+        cmp #TY_CHAR
+        beq ps_retzero
+        jsr emit_sext
+        bra ps_ret32
+ps_retzero:
+        ldx #(as_ldx0 & $ffff)
+        ldy #as_ldx0_len
+        jsr write_out
+ps_ret32:
+        ldx #(as_save32 & $ffff)
+        ldy #as_save32_len
+        jsr write_out
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne ps_ret_err
+        jsr lexer_next_token
+        jsr emit_leave
+        ldx #(as_restore32 & $ffff)
+        ldy #as_restore32_len
+        jsr write_out
+        ldx #(as_rts & $ffff)
+        ldy #as_rts_len
+        jsr write_out
+        clc
+        rts
+ps_ret_err:
+        sec
+        rts
+ps_ret16:
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
         jsr write_out
@@ -3388,9 +3514,36 @@ ppc_cp: lda var_name_sv & $ffff,y
         bra ppc_cp
 ppc_cpd:
         rep #$30
+        lda call_depth & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(call_names & $ffff)
+        tax
+        jsr lookup_function
+        bcs ppc_unknown
+        lda func_idx & $ffff
+        inc a
+        bra ppc_havefn
+ppc_unknown:
+        lda #0
+ppc_havefn:
+        ldx call_depth & $ffff
+        sep #$20
+        sta call_funcs & $ffff,x
+        rep #$30
+        lda arg_bytes & $ffff
+        pha
+        lda nargs & $ffff
+        pha
         inc call_depth & $ffff
         jsr parse_call_args
-        bcs ppc_err
+        bcc ppc_argsok
+        jmp ppc_err
+ppc_argsok:
         dec call_depth & $ffff
         ldx #(as_jsr_pre & $ffff)
         ldy #as_jsr_pre_len
@@ -3408,10 +3561,32 @@ ppc_cpd:
         ldx #(as_crlf & $ffff)
         ldy #as_crlf_len
         jsr write_out
+        lda call_depth & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(call_names & $ffff)
+        tax
+        jsr lookup_function
+        bcc ppc_typed
+        lda #TY_INT
+ppc_typed:
+        sta expr_ty & $ffff
+        jsr is32ty
+        beq ppc_save16
+        ldx #(as_save32 & $ffff)
+        ldy #as_save32_len
+        jsr write_out
+        bra ppc_clean
+ppc_save16:
         ; caller cleans args: tax / tsc / clc / adc #(arg_bytes) / tcs / txa
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
         jsr write_out
+ppc_clean:
         ldx #(as_tsc & $ffff)
         ldy #as_tsc_len
         jsr write_out
@@ -3429,9 +3604,22 @@ ppc_cpd:
         ldx #(as_tcs & $ffff)
         ldy #as_tcs_len
         jsr write_out
+        lda expr_ty & $ffff
+        jsr is32ty
+        beq ppc_restore16
+        ldx #(as_restore32 & $ffff)
+        ldy #as_restore32_len
+        jsr write_out
+        bra ppc_restored
+ppc_restore16:
         ldx #(as_txa & $ffff)
         ldy #as_txa_len
         jsr write_out
+ppc_restored:
+        pla
+        sta nargs & $ffff
+        pla
+        sta arg_bytes & $ffff
         clc
         rts
 ppc_err:
@@ -3445,11 +3633,37 @@ parse_call_args:
         stz arg_bytes & $ffff
         lda cur_tok & $ffff
         cmp #TOK_RPAREN
-        beq pca_done
+        bne pca_l
+        jmp pca_done
 pca_l:  jsr parse_expr
+        jsr expected_arg_type
+        bcc pca_expected
+        jmp pca_bad
+pca_expected:
+        cmp #0
+        beq pca_actual
+        jsr is32ty
+        beq pca_16
         lda expr_ty & $ffff
         jsr is32ty
         bne pca_32
+        lda expr_ty & $ffff
+        cmp #TY_UINT
+        beq pca_zero_extend
+        cmp #TY_CHAR
+        beq pca_zero_extend
+        jsr emit_sext
+        bra pca_32
+pca_zero_extend:
+        ldx #(as_ldx0 & $ffff)
+        ldy #as_ldx0_len
+        jsr write_out
+        bra pca_32
+pca_actual:
+        lda expr_ty & $ffff
+        jsr is32ty
+        bne pca_32
+pca_16:
         ldx #(as_pha & $ffff)
         ldy #as_pha_len
         jsr write_out
@@ -3479,10 +3693,204 @@ pca_next:
         sec
         rts
 pca_c:  jsr lexer_next_token
-        bra pca_l
+        jmp pca_l
 pca_done:
+        jsr expected_arg_type
+        bcs pca_bad
+        cmp #0
+        bne pca_bad
         jsr lexer_next_token
         clc
+        rts
+pca_bad:
+        sec
+        rts
+
+; A=0 for an unchecked call or no remaining argument; carry means too many.
+expected_arg_type:
+        lda call_depth & $ffff
+        dec a
+        tax
+        sep #$20
+        lda call_funcs & $ffff,x
+        rep #$30
+        and #$00FF
+        beq eat_none
+        dec a
+        tax
+        sep #$20
+        lda func_arity & $ffff,x
+        rep #$30
+        and #$00FF
+        cmp #$00FF
+        beq eat_none
+        cmp nargs & $ffff
+        bcc eat_error
+        beq eat_none
+        txa
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc nargs & $ffff
+        tax
+        sep #$20
+        lda func_params & $ffff,x
+        rep #$30
+        and #$00FF
+        clc
+        rts
+eat_none:
+        lda #0
+        clc
+        rts
+eat_error:
+        sec
+        rts
+
+; X points to a NUL-terminated function name. Returns its type or carry set.
+lookup_function:
+        stx tmp_a & $ffff
+        stz func_idx & $ffff
+lf_next:
+        lda func_idx & $ffff
+        cmp func_count & $ffff
+        bcs lf_missing
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(func_names & $ffff)
+        sta tmp_b & $ffff
+        ldy #0
+        sep #$20
+lf_compare:
+        lda (tmp_a & $ffff),y
+        cmp (tmp_b & $ffff),y
+        bne lf_different
+        cmp #0
+        beq lf_found
+        iny
+        bra lf_compare
+lf_different:
+        rep #$30
+        inc func_idx & $ffff
+        bra lf_next
+lf_found:
+        rep #$30
+        ldx func_idx & $ffff
+        sep #$20
+        lda func_types & $ffff,x
+        rep #$30
+        and #$00FF
+        clc
+        rts
+lf_missing:
+        sec
+        rts
+
+register_function:
+        ldx #(fn_name & $ffff)
+        jsr lookup_function
+        bcs rf_add
+        cmp fn_ret_ty & $ffff
+        bne rf_error
+        clc
+        rts
+rf_add:
+        lda func_count & $ffff
+        cmp #MAX_FUNCS
+        bcs rf_error
+        tax
+        sep #$20
+        lda fn_ret_ty & $ffff
+        sta func_types & $ffff,x
+        lda #$FF
+        sta func_arity & $ffff,x
+        rep #$30
+        txa
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(func_names & $ffff)
+        sta tmp_b & $ffff
+        ldy #0
+        sep #$20
+rf_copy:
+        lda fn_name & $ffff,y
+        sta (tmp_b & $ffff),y
+        beq rf_done
+        iny
+        bra rf_copy
+rf_done:
+        rep #$30
+        inc func_count & $ffff
+        clc
+        rts
+rf_error:
+        sec
+        rts
+
+register_signature:
+        lda param_unspec & $ffff
+        bne rs_ok
+        stz sig_new & $ffff
+        ldx func_idx & $ffff
+        sep #$20
+        lda func_arity & $ffff,x
+        rep #$30
+        and #$00FF
+        cmp #$00FF
+        beq rs_new
+        cmp param_cnt & $ffff
+        bne rs_error
+        bra rs_compare
+rs_new:
+        inc sig_new & $ffff
+        lda param_cnt & $ffff
+        sep #$20
+        sta func_arity & $ffff,x
+        rep #$30
+rs_compare:
+        txa
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(func_params & $ffff)
+        sta tmp_b & $ffff
+        ldy #0
+        lda param_cnt & $ffff
+        beq rs_ok
+rs_loop:
+        sep #$20
+        lda param_types & $ffff,y
+        ldx sig_new & $ffff
+        bne rs_store
+        cmp (tmp_b & $ffff),y
+        bne rs_mismatch
+rs_store:
+        sta (tmp_b & $ffff),y
+        rep #$30
+        iny
+        cpy param_cnt & $ffff
+        bcc rs_loop
+rs_ok:
+        clc
+        rts
+rs_mismatch:
+        rep #$30
+rs_error:
+        sec
         rts
 
 ; ---- 6d: typed variable / pointer helpers ----
@@ -5711,6 +6119,9 @@ se_yes: rep #$30
         rts
 
 l_peek_ch:
+        phy
+        jsr source_fill
+        ply
         lda src_pos & $ffff
         cmp src_len & $ffff
         bcs lpc_eof
@@ -5755,14 +6166,50 @@ l_is_ident_char:
 ; -------------------------------------------------------------------
 ; I/O + emit helpers
 ; -------------------------------------------------------------------
-read_all:
-ra_loop:
+; Retain the current external declaration while it may be re-lexed.
+source_compact:
+        lda src_pos & $ffff
+        beq sc_done
+        tax
+        ldy #0
+        sep #$20
+sc_loop:
+        cpx src_len & $ffff
+        bcs sc_copy_done
+        lda src_buf & $ffff,x
+        sta src_buf & $ffff,y
+        inx
+        iny
+        bra sc_loop
+sc_copy_done:
+        rep #$30
+        sty src_len & $ffff
+        stz src_pos & $ffff
+sc_done:
+        rts
+
+; Keep two bytes available for lexer lookahead, unless stdin reached EOF.
+source_fill:
+sf_loop:
+        lda src_len & $ffff
+        sec
+        sbc src_pos & $ffff
+        cmp #2
+        bcs sf_done
+        lda src_eof & $ffff
+        bne sf_done
         lda src_len & $ffff
         cmp #MAX_SRC
-        bcs ra_ok
+        bcc sf_space
+        jmp fail_source
+sf_space:
         lda #MAX_SRC
         sec
         sbc src_len & $ffff
+        cmp #512
+        bcc sf_size
+        lda #512
+sf_size:
         tay
         lda src_len & $ffff
         clc
@@ -5770,21 +6217,59 @@ ra_loop:
         tax
         lda #0
         cop #IO_READ
-        bcs ra_err
+        bcc sf_read
+        sep #$20
+        lda $00
+        cmp #EAGAIN
+        rep #$30
+        beq sf_loop
+        jmp fail_io
+sf_read:
         cmp #0
-        beq ra_ok
+        bne sf_data
+        inc src_eof & $ffff
+        bra sf_done
+sf_data:
         clc
         adc src_len & $ffff
         sta src_len & $ffff
-        bra ra_loop
-ra_ok:  clc
-        rts
-ra_err: sec
+        bra sf_loop
+sf_done:
         rts
 
 write_out:                      ; X = buf, Y = len -> fd 1
+        stx out_ptr & $ffff
+        sty out_left & $ffff
+wo_loop:
+        ldy out_left & $ffff
+        beq wo_done
+        ldx out_ptr & $ffff
         lda #1
         cop #IO_WRITE
+        bcc wo_written
+        sep #$20
+        lda $00
+        cmp #EAGAIN
+        rep #$30
+        beq wo_loop
+        jmp fail_io
+wo_written:
+        cmp #0
+        bne wo_progress
+        jmp fail_io
+wo_progress:
+        sta out_written & $ffff
+        lda out_left & $ffff
+        sec
+        sbc out_written & $ffff
+        sta out_left & $ffff
+        lda out_written & $ffff
+        clc
+        adc out_ptr & $ffff
+        sta out_ptr & $ffff
+        bra wo_loop
+wo_done:
+        clc
         rts
 
 write_err:                      ; X = buf, Y = len -> fd 2
@@ -6191,6 +6676,13 @@ fail_io:
         lda #1
         cop #PROC_EXIT
 
+fail_source:
+        ldx #(msg_source & $ffff)
+        ldy #msg_source_len
+        jsr write_err
+        lda #1
+        cop #PROC_EXIT
+
 ; -------------------------------------------------------------------
 ; data
 ; -------------------------------------------------------------------
@@ -6198,6 +6690,12 @@ fail_io:
 dpbase:       .word 0
 src_len:      .word 0
 src_pos:      .word 0
+src_eof:      .word 0
+out_ptr:      .word 0
+out_left:     .word 0
+out_written:  .word 0
+proto_flag:   .word 0
+proto_depth:  .word 0
 block_start:  .word 0
 incr_pos:     .word 0
 cur_tok:      .word 0
@@ -6205,6 +6703,16 @@ num_val:      .word 0
 cur_tok_len:  .word 0
 var_cnt:      .word 0
 fn_var_base:  .word 0
+fn_ret_ty:    .word 0
+func_count:   .word 0
+func_idx:     .word 0
+func_types:   .res MAX_FUNCS
+func_arity:   .res MAX_FUNCS
+func_params:  .res MAX_FUNCS * MAX_VARS
+func_names:   .res MAX_FUNCS * 32
+param_types:  .res MAX_VARS
+param_unspec: .word 0
+sig_new:      .word 0
 nlocals:      .word 0
 var_idx:      .word 0
 cur_slot:     .word 0
@@ -6292,6 +6800,7 @@ arg_bytes:    .word 0
 var_off_in:   .word 0
 var_name_sv:  .res 32
 call_depth:   .word 0
+call_funcs:   .res 8
 paa_depth:    .word 0
 call_names:   .res 32 * 8
 src_buf:      .res MAX_SRC
@@ -6469,6 +6978,10 @@ as_jsr_shr_len = *-as_jsr_shr
 
 as_phx: .byte "        phx", 13, 10
 as_phx_len = *-as_phx
+as_save32: .byte "        sta $5C", 13, 10, "        stx $5E", 13, 10
+as_save32_len = *-as_save32
+as_restore32: .byte "        lda $5C", 13, 10, "        ldx $5E", 13, 10
+as_restore32_len = *-as_restore32
 as_inx: .byte "        inx", 13, 10
 as_inx_len = *-as_inx
 as_sta_r32: .byte "        sta $40", 13, 10
@@ -6603,3 +7116,5 @@ msg_div0:   .byte "cc816: division by zero", 13, 10
 msg_div0_len = *-msg_div0
 msg_io:     .byte "cc816: I/O error", 13, 10
 msg_io_len = *-msg_io
+msg_source: .byte "cc816: declaration exceeds source buffer", 13, 10
+msg_source_len = *-msg_source

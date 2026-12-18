@@ -62,6 +62,13 @@ for f in \
   tests/input/t05cn.c \
   tests/input/t05co.c \
   tests/input/t05cp.c \
+  tests/input/t05cq.c \
+  tests/input/t05cr.c \
+  tests/input/t05cs.c \
+  tests/input/t05ct.c \
+  tests/input/t05cu.c \
+  tests/input/t05cv.c \
+  tests/input/t05cw.c \
   tests/golden/t05cc.console.txt \
   src/libc/crt0.asm \
   src/applets/cc816.asm \

@@ -17,6 +17,8 @@
  * t05ch checks postfix updates of byte and word array elements.
  * t05ci checks parameter parsing, local array frames, escapes and postfix expressions.
  * t05cj and t05ck check array/global initializers, comments, and data relocations.
+ * t05cq checks forward declarations; generated inputs exercise incremental reads,
+ * single and double pipes, and the per-declaration buffer limit.
  * Console transcript verified byte-exact against tests/golden/t05cc.console.txt.
  * Run directly (node tests/t05cc.js) or via rebuild.sh.
  */
@@ -30,7 +32,7 @@ const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.jo
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.uart.inject(fs.readFileSync(path.join(__dirname, "input", "t05cc.txt")));
 m.reset();
-const steps = m.run(400000000, 400000000);
+const steps = m.run(1000000000, 1000000000);
 
 const got = Buffer.from(m.uart.console);
 const want = fs.readFileSync(path.join(__dirname, "golden", "t05cc.console.txt"));
