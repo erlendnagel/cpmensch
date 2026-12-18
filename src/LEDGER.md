@@ -2587,3 +2587,27 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Regression: t06lsc and t06arg link the shipped archive. t06syscall compiles
   C programs on target and exercises file and directory operations, errors,
   pipe I/O, process creation and waiting, yielding, sleep, and exit.
+
+## D152 — load_image li_fdc loop counter corruption: child fd 2 never inherited (2026-12-18)
+
+- Symptom (D80 caveat, root cause found): child fd-2 IO_WRITE calls never
+  reached the console TXD. The shell dup'd fd 1 -> fd 2 at startup, so the
+  parent's fd 2 cell held OFT 0 (/dev/con), but the child's fd 2 cell stayed
+  $00FF (closed) and the write failed with EBADF.
+- Root cause: load_image's li_fdc loop (copies parent fds 0/1/2 into the
+  child) pushed Y with `phy` AFTER `tay` had doubled it (Y = 2*fd for the fd
+  table byte offset). The `ply` at loop end restored the doubled value, so
+  the loop counter went 0 -> (2*0+1)=1 -> (2*1+1)=3 -> exit. fd 2 (counter
+  value 2) was never processed. The sibling li_fd initialization loop does
+  not modify Y before `phy` (address math uses A), which is why it works.
+- Secondary bug fixed in the same edit: the closed-cell compare was
+  `cmp #$FFFF` but cells are initialized to `$00FF` (and fd_to_oft checks
+  `$00FF`). A closed parent fd would not match $FFFF and oft_ref_inc would
+  run on OFT index $FF (out of bounds). Now `cmp #$00FF`.
+- Fix: `phy` moved to the top of li_fdc (before `tya`/`asl`/`tay` modifies
+  Y), old `phy` after `sta K_P0` removed. Loop now iterates counter
+  0,1,2 -> processes fds 0,1,2 correctly.
+- Regression: tests/t02fd2.js — boots kernel + minimal SD image (shell +
+  fd2test applet), runs `fd2test` which writes "FD1-OK" to fd 1 and
+  "FD2-OK" to fd 2. Before fix: FD1-OK appears, FD2-OK missing (EBADF).
+  After fix: both appear. Verified by reverting the fix and re-running.
