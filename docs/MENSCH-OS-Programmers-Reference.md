@@ -52,6 +52,14 @@ comment of `src/shell/sh.asm`):
   mode explicitly in leaf routines called from both widths — ca65 `.smart`
   assembles immediates per the *static* mode (ledger D8).
 
+C pointers use the same word-sized representation across calls. Image
+pointers are DBR offsets below `$C000`. A pointer produced from a task
+stack address (`$4000`–`$7FFF`) has bit 15 set (`$C000`–`$FFFF`);
+generated C dereferences clear that bit and access bank 0. Handwritten
+assembly receiving a C pointer must perform the same tag check or
+explicitly restrict its contract to image pointers. `ld816` rejects
+C images larger than `$C000` bytes so the two ranges cannot alias.
+
 ## 3. The COP syscall mechanism (canvas §15)
 
 One instruction: **`cop #sig`** where `sig` is the even syscall number.

@@ -2814,3 +2814,27 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   under E2 and aliases under F1; their F1 assembly was byte-identical. This is
   an older frame/layout issue, not a typedef regression. Step F changes no
   frame code, and the runtime goldens use a known-good pointer setup.
+
+## D160 — cc816 Step G1: tagged stack pointers and generic C dereferences (2026-12-18)
+
+- Symptom: `&local` emitted the correct frame offset, but a global-buffer
+  `_sread` control returned 65 while the equivalent stack-local buffer
+  returned 0. Root cause: direct locals use bank-0 long addressing, whereas
+  generic pointers and kernel buffer arguments are DBR-relative to the image
+  bank. Initializing the local did not change the result.
+- Step G1 keeps pointers and stack arguments at 16 bits. Image pointers use
+  offsets `$0000`–`$BFFF`; local addresses and local-array decay set bit 15,
+  representing bank-0 stack addresses `$4000`–`$7FFF` as `$C000`–`$FFFF`.
+  Known-direct local loads/stores are unchanged. Generic loads/stores call
+  `_deref_word`, `_deref_char`, `_store_word`, and `_store_char`, which decode
+  the tag, so pointers survive C calls, returns, subscripting, and arithmetic.
+- `ld816` detects an exported `_main` and rejects combined text/data above
+  `$C000` bytes with `ld816: C image exceeds $BFFF`, preventing image/stack
+  tag aliases. Handwritten assembly routines remain image-bank-only until
+  their individual contracts are made tag-aware.
+- Verified: targeted ca65/ld65 builds of cc816 (35,637-byte flat binary) and
+  ld816 (5,466 bytes) are clean. `node tests/t06stackptr.js` passes with 667
+  console bytes byte-exact: local/global integer pointers, forwarded pointer
+  arguments and returns, local-array decay, char/word loads and stores, and
+  pointer arithmetic return 42. A synthetic valid 60,001-byte C object is
+  rejected with status 2. No full build was run.
