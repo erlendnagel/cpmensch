@@ -47,7 +47,18 @@ try {
   let pos = 0;
   for (const result of ["C0", "A0", "R0", "L0", "CBUILDEND"]) {
     pos = transcript.indexOf(`\r\n${result}\r\n`, pos);
-    if (pos < 0 || m.halted) throw new Error(`target build failed for ${source}: ${transcript.slice(-1500)}`);
+    if (pos < 0 || m.halted) {
+      // Compiler and assembler diagnostics go to stdout, i.e. into the redirected file.
+      let diag = "";
+      for (const f of ["/tmp/input.s", "/tmp/input.o65"]) {
+        try {
+          const t = readFile(m.ch.sd, f).toString("latin1");
+          const i = t.search(/cc816: |syntax or table/);
+          if (i >= 0) diag += t.slice(i, i + 300);
+        } catch (e) { /* stage never ran */ }
+      }
+      throw new Error(`target build failed for ${source}: ${transcript.slice(-1500)}\n${diag}`);
+    }
     pos += result.length + 2;
   }
   fs.writeFileSync(output, readFile(m.ch.sd, "/o"));

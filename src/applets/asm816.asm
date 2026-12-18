@@ -11,12 +11,13 @@ IO_WRITE  = 66
 
 PTR       = $10                 ; scratch dp cell for match_name
 
-MAX_SRC   = 16384
+MAX_SRC   = 20480
 MAX_SYM   = 256
 MAX_CODE  = 16384
 MAX_REL   = 256
+MAX_TREL  = 512
 SYM_LEN   = 32
-O65_TAIL_LEN = 1024
+O65_TAIL_LEN = 512
 
         .segment "CODE"
 start:
@@ -3102,7 +3103,7 @@ rr_noadj:
         lda seg_mode & $ffff
         bne rr_data
         lda trel_cnt & $ffff
-        cmp #MAX_REL
+        cmp #MAX_TREL
         bcc NX3
         jmp rr_err
 NX3:
@@ -3392,8 +3393,8 @@ eo_err:
 ; -------------------------------------------------------------------
 ; emit_o65_obj: obj-mode (0x9A00) variant — separate text/data segments,
 ; undef table, delta-encoded text/data reloc tables, exports table.
-; The trailer (undef+relocs+exports) is built in o65_tail and written
-; with a single IO_WRITE.
+; The trailer (undef+relocs+exports) is built in o65_tail
+; and streamed out in O65_TAIL_LEN chunks.
 ; -------------------------------------------------------------------
 emit_o65_obj:
         ldx #0
@@ -3461,7 +3462,7 @@ eoo_dat:
         bcc eoo_tail
         jmp eo_err
 
-; build trailer into o65_tail, then write it in one cop
+; build trailer in o65_tail, flushing a chunk whenever it fills
 eoo_tail:
         stz eoo_tp & $ffff
         lda undef_cnt & $ffff
@@ -3589,18 +3590,8 @@ eoo_exn2:
         inc eoo_i & $ffff
         jmp eoo_exl
 eoo_flush:
-        lda eoo_tp & $ffff
-        bne NY1
+        jsr eoo_spill
         jmp eo_ok
-NY1:
-        tay
-        lda #1
-        ldx #(o65_tail & $ffff)
-        cop #IO_WRITE
-        bcs NY2
-        jmp eo_ok
-NY2:
-        jmp eo_err
 
 ; eoo_trel: emit delta-encoded entries eoo_i..eoo_cnt of the current
 ; reloc table (eoo_off/eoo_typ/eoo_sym base addrs, eoo_prev = prev off)
@@ -3670,13 +3661,29 @@ eoo_trel_end:
 eoo_tw8:
         ldx eoo_tp & $ffff
         cpx #O65_TAIL_LEN
-        bcs eoo_of              ; trailer full: fail cleanly, no write past buffer
+        bcc eoo_room
+        pha                     ; trailer chunk full: stream it out and reuse
+        jsr eoo_spill
+        pla
+        ldx #0
+eoo_room:
         sep #$20
         sta o65_tail & $ffff,x
         rep #$30
         inc eoo_tp & $ffff
         rts
-eoo_of:
+eoo_spill:
+        lda eoo_tp & $ffff
+        beq eoo_spd
+        tay
+        lda #1
+        ldx #(o65_tail & $ffff)
+        cop #IO_WRITE
+        bcs eoo_spe
+        stz eoo_tp & $ffff
+eoo_spd:
+        rts
+eoo_spe:
         jmp fail_err
 eoo_tw16:
         pha
@@ -4356,9 +4363,9 @@ last_sym:    .word 0
 undef_cnt:   .word 0
 trel_cnt:    .word 0
 drel_cnt:    .word 0
-trel_off:    .res MAX_REL * 2
-trel_type:   .res MAX_REL
-trel_sym:    .res MAX_REL * 2
+trel_off:    .res MAX_TREL * 2
+trel_type:   .res MAX_TREL
+trel_sym:    .res MAX_TREL * 2
 drel_off:    .res MAX_REL * 2
 drel_type:   .res MAX_REL
 drel_sym:    .res MAX_REL * 2

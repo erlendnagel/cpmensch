@@ -37,6 +37,7 @@ try {
   ], { cwd: root, encoding: "utf8" });
   if (failed.error) throw failed.error;
   if (failed.status === 0 || !failed.stderr.includes("target build failed") ||
+      !failed.stderr.includes("cc816: line 2:") ||
       !fs.readFileSync(output).equals(previous)) {
     throw new Error("failed target compile did not preserve the previous output");
   }
