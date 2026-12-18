@@ -821,6 +821,85 @@ fs_no:  rep #$30
         sec
         rts
 
+; find_member: A = struct index, cur_tok_str = member name
+; Returns: C=0 and fm_off=byte offset, fm_ty=member type if found; C=1 if not.
+find_member:
+        sta fm_struct & $ffff
+        ; compute member range [base, base+count)
+        asl a
+        sta tmp_a & $ffff       ; idx*2
+        clc
+        adc #(struct_mbase & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y   ; A = member base index
+        sta fm_cur & $ffff
+        ; recompute for mcnt: idx*2 + struct_mcnt
+        lda fm_struct & $ffff
+        asl a
+        clc
+        adc #(struct_mcnt & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y   ; A = member count
+        clc
+        adc fm_cur & $ffff      ; A = end index (base + count)
+        sta fm_end & $ffff
+fm_loop:
+        lda fm_cur & $ffff
+        cmp fm_end & $ffff
+        bcs fm_notfound
+        ; compare name: memb_names[fm_cur * VAR_LEN] vs cur_tok_str
+        lda fm_cur & $ffff
+        asl a
+        asl a
+        asl a
+        asl a                   ; idx * VAR_LEN(16)
+        clc
+        adc #(memb_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+fm_cmp: lda (tmp_a & $ffff),y
+        cmp cur_tok_str & $ffff,y
+        bne fm_next
+        cmp #0
+        beq fm_found
+        iny
+        cpy #VAR_LEN
+        bcc fm_cmp
+fm_found:
+        rep #$30
+        ; load offset: memb_offs[fm_cur * 2]
+        lda fm_cur & $ffff
+        asl a
+        clc
+        adc #(memb_offs & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y
+        sta fm_off & $ffff
+        ; load type: memb_tys[fm_cur]
+        lda fm_cur & $ffff
+        clc
+        adc #(memb_tys & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+        lda (tmp_a & $ffff),y
+        and #$00FF
+        rep #$30
+        sta fm_ty & $ffff
+        clc
+        rts
+fm_next: rep #$30
+        inc fm_cur & $ffff
+        bra fm_loop
+fm_notfound:
+        rep #$30
+        sec
+        rts
+
 ; get_type_size: A = type, X = aux -> A = size in bytes
 get_type_size:
         cmp #TY_LONG
@@ -3736,6 +3815,12 @@ ppv_rsd:
         bcc ppv_1
         jmp fail_syntax
 ppv_1: sta cur_slot & $ffff
+        ; struct member access?
+        lda cur_tok & $ffff
+        cmp #TOK_DOT
+        bne ppv_nodot
+        jmp pp_member
+ppv_nodot:
         ; array subscript?
         lda cur_tok & $ffff
         cmp #TOK_LBRACKET
@@ -3770,6 +3855,65 @@ ppv_dt: sta expr_ty & $ffff
 ppv_ga: lda cur_slot & $ffff
         jsr emit_addr_global
         rts
+
+; pp_member: struct member access '.' for rvalues (D153 Step B)
+; Entry: cur_slot = struct variable slot, cur_tok = TOK_DOT
+; Looks up member in the struct's member table, emits load with offset.
+; Only global struct variables and 16-bit members supported in Step B.
+pp_member:
+        ; verify the variable is a struct
+        lda cur_slot & $ffff
+        jsr get_var_ty
+        cmp #TY_STRUCT
+        beq ppm_isstruct
+        jmp fail_syntax
+ppm_isstruct:
+        ; get struct index from var_aux[slot]
+        lda cur_slot & $ffff
+        sta mem_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y   ; A = struct index
+        ; consume '.' and expect member name
+        pha                     ; save struct index
+        jsr lexer_next_token    ; past '.'
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq ppm_ident
+        pla
+        jmp fail_syntax
+ppm_ident:
+        pla                     ; restore struct index
+        jsr find_member         ; cur_tok_str = member name
+        bcc ppm_found
+        jmp fail_syntax
+ppm_found:
+        ; save member offset and type
+        lda fm_off & $ffff
+        sta mem_off & $ffff
+        lda fm_ty & $ffff
+        sta expr_ty & $ffff
+        ; reject 32-bit members in Step B
+        jsr is32ty
+        beq ppm_16
+        jmp fail_syntax
+ppm_16:
+        ; only global struct variables supported in Step B
+        lda mem_slot & $ffff
+        jsr get_var_glob
+        bne ppm_global
+        jmp fail_syntax         ; local structs: Step E
+ppm_global:
+        ; emit "lda _name+offset & $ffff"
+        lda mem_slot & $ffff
+        jsr emit_lda_global_member
+        ; consume member name
+        jsr lexer_next_token    ; past member IDENT
+        jmp ppv_postfix
+
 ppv_postfix:
         lda cur_tok & $ffff
         cmp #TOK_INC
@@ -4362,6 +4506,26 @@ emit_lda_global:
         ldx #(as_sym_post_abs & $ffff)
         ldy #as_sym_post_abs_len
         jmp write_out
+; emit_lda_global_member: A=slot, mem_off=byte offset
+;   -> "lda _name+off & $ffff" (16-bit member load)
+emit_lda_global_member:
+        pha
+        ldx #(as_lda_sym & $ffff)
+        ldy #as_lda_sym_len
+        jsr write_out
+        pla
+        pha
+        jsr emit_name_slot
+        ldx #(as_plus & $ffff)
+        ldy #as_plus_len
+        jsr write_out
+        lda mem_off & $ffff
+        jsr emit_dec16
+        ldx #(as_sym_post_abs & $ffff)
+        ldy #as_sym_post_abs_len
+        jsr write_out
+        pla
+        rts
 ; emit_sta_global: A=slot -> "sta _name & $ffff"
 emit_sta_global:
         pha
@@ -7330,6 +7494,13 @@ memb_tys:     .res MAX_STRUCTS * MAX_MEMBERS     ; member type
 memb_sizes:   .res MAX_STRUCTS * MAX_MEMBERS * 2 ; member size in bytes
 cur_struct:   .word 0               ; struct index being defined
 cur_memb_off: .word 0               ; running member offset during definition
+fm_struct:    .word 0               ; find_member: struct index
+fm_cur:       .word 0               ; find_member: current member index
+fm_end:       .word 0               ; find_member: end member index
+fm_off:       .word 0               ; find_member: result offset
+fm_ty:        .word 0               ; find_member: result type
+mem_slot:     .word 0               ; pp_member: struct variable slot
+mem_off:      .word 0               ; pp_member: member byte offset
 decl_ty:      .word 0               ; base type across lexer calls (tmp_a is clobbered)
 decl_aux:     .word 0               ; struct index when decl_ty == TY_STRUCT
 loop_depth:   .word 0
@@ -7593,6 +7764,8 @@ as_sta_sym2: .byte " sta _"
 as_sta_sym2_len = *-as_sta_sym2
 as_plus2_post: .byte "+2 & $ffff", 10
 as_plus2_post_len = *-as_plus2_post
+as_plus: .byte "+"
+as_plus_len = *-as_plus
 as_jsr_add32: .byte " jsr _add32", 10
 as_jsr_add32_len = *-as_jsr_add32
 as_jsr_sub32: .byte " jsr _sub32", 10

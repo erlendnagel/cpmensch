@@ -2639,3 +2639,21 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   member access (. and ->) not yet supported (Steps B/C/D).
 - Verified: ca65/ld65 assemble+link clean (31,952 bytes, +561 from Step A
   code). Test file: tests/input/t05struct.c.
+
+## D154 — cc816 Step B: struct member access (.) for rvalues (2026-12-18)
+
+- Added `.` member access for reading struct members: `p.x` where `p` is a
+  global struct variable.
+- `find_member`: A=struct index, cur_tok_str=member name -> C=0 + fm_off=
+  byte offset, fm_ty=member type; C=1 if not found. Iterates the struct's
+  member range [struct_mbase[idx], struct_mbase[idx]+struct_mcnt[idx]).
+- `emit_lda_global_member`: A=slot, mem_off=offset -> emits
+  `lda _name+off & $ffff` (new `as_plus` fragment + `emit_dec16`).
+- `pp_member`: hooked into `pp_var` after `add_var_lookup` when cur_tok is
+  TOK_DOT. Verifies TY_STRUCT, looks up member, emits load, sets expr_ty
+  to member type, continues to `ppv_postfix`.
+- Limitations (Step B scope): global structs only (locals = Step E), 16-bit
+  members only (32-bit members rejected with syntax error), rvalues only
+  (lvalue member stores = Step C), no `->` (Step D), no chained member
+  access (`a.b.c`).
+- Verified: ca65/ld65 clean at 32,260 bytes (+308 from Step A).
