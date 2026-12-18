@@ -2747,3 +2747,35 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   booted the new cc816 and compiled tests/input/t05struct.c with status C0,
   producing 4,339 bytes of assembly; emitted globals use `_p`, `_r`, `_n`
   and local members use the expected fp offsets.
+
+## D158 — cc816 Step E2: by-value struct parameters and calls (2026-12-18)
+
+- Symptom: Step E1 rejected `TY_STRUCT` parameters, so global and local
+  aggregates could be accessed but not passed to functions by value.
+- `param_aux` and `func_param_aux` now preserve struct identity for `TY_STRUCT`
+  and `TY_PSTRUCT`. `register_signature` compares the auxiliary tag as well as
+  the scalar type, and `expected_arg_type` supplies it to call parsing.
+- New `get_var_aux` / `get_var_size` helpers let `ppv_offsets` use actual
+  aggregate sizes while retaining the existing left-to-right argument push
+  convention and 2/4-byte scalar layout. `ppv_reg` registers the struct index
+  in `var_aux`; empty and odd-sized by-value aggregates are rejected.
+- `parse_call_args` has a dedicated plain-identifier struct path. It verifies
+  the argument type and tag, loads global or frame-relative member words from
+  highest offset to lowest, pushes them, and adds the full size to `arg_bytes`.
+  Other whole-struct rvalues still fail explicitly rather than using scalar
+  expression code.
+- Limitations: the argument must be a plain variable with a visible prototype
+  and exactly the same struct tag. Aggregate expressions, initializers,
+  returns, nested by-value members, and odd-sized copies remain unsupported.
+- Verified: targeted compiler ca65/ld65 clean at 34,483 bytes. A minimal target
+  image compiled the expanded tests/input/t05struct.c with C0, producing 7,010
+  bytes of assembly; adding prototypes left that output byte-identical.
+  Emitted frame offsets and caller cleanup match the 4/8-byte argument sizes.
+- Targeted native runtime checks (only asm816/ld816/crt0, no full build):
+  global struct argument = 12, local struct argument = 12, mixed
+  scalar/struct/scalar call with parameter write and by-value check = 22, and
+  four-word struct argument = 10. Wrong argument tag and conflicting prototype
+  tag both fail with status 1.
+- The combined legacy t05struct runtime expression is not an E2 golden: its
+  pre-E2 portion returns 115 with both the E1 and E2 compilers. The isolated E2
+  cases above avoid that older, unrelated expression/setup discrepancy.

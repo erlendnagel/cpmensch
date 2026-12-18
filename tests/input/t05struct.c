@@ -1,4 +1,4 @@
-/* t05struct.c — D153 Step A+B+C+D+E1: structs and member access
+/* t05struct.c — D153 Step A+B+C+D+E: structs and member access
  * Step A: struct keyword, member parsing, offset/sizeof, TY_STRUCT,
  *         struct global variable emission (.res N in DATA).
  * Step B: member access (.) for rvalues — s.member reads.
@@ -7,7 +7,8 @@
  *         TY_PSTRUCT declarations (global/local/param), &struct_var,
  *         pointer-to-struct members. 16-bit members only.
  * Step E1: local struct declarations and frame-relative member access.
- * Step E2/F: by-value params, typedef.
+ * Step E2: by-value struct params and calls, including mixed scalar args.
+ * Step F: typedef.
  */
 
 struct point {
@@ -36,6 +37,23 @@ int sum2(struct point *q) {
     return q->x + q->y;
 }
 
+int sum_point(struct point s);
+int sum_rect(struct rect v);
+int mix_point(int a, struct point s, int b);
+
+int sum_point(struct point s) {
+    return s.x + s.y;
+}
+
+int sum_rect(struct rect v) {
+    return v.left + v.top + v.width + v.height;
+}
+
+int mix_point(int a, struct point s, int b) {
+    s.x = s.x + a;
+    return s.x + s.y + b;
+}
+
 int main(void) {
     struct point *lp;
     struct rect *lr;
@@ -56,5 +74,7 @@ int main(void) {
     lr->width = 3;
     lp->x = 17;
     return p.x + p.y + r.width + r.height + n.value + local.x + local.y
-         + pp->x + pp->y + lp->x + lp->y + lr->width + sum2(pp);
+         + pp->x + pp->y + lp->x + lp->y + lr->width + sum2(pp)
+         + sum_point(p) + sum_point(local) + sum_rect(r)
+         + mix_point(2, local, 3) + local.x;
 }

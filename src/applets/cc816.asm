@@ -503,14 +503,34 @@ ppv_arr_t:
 ppv_reg:
         lda decl_ty & $ffff
         cmp #TY_VOID
-        beq ppv_err
+        bne ppv_reg_void_ok
+        jmp ppv_err
+ppv_reg_void_ok:
         cmp #TY_STRUCT
-        beq ppv_err              ; by-value struct params arrive in Step E2
+        bne ppv_reg_typeok
+        ldx decl_aux & $ffff
+        jsr get_type_size
+        beq ppv_err
+        and #1
+        bne ppv_err
+        lda #TY_STRUCT
+ppv_reg_typeok:
         ldx param_cnt & $ffff
         cpx #MAX_VARS
         bcs ppv_err
         sep #$20
         sta param_types & $ffff,x
+        lda #0
+        sta param_aux & $ffff,x
+        lda decl_ty & $ffff
+        cmp #TY_STRUCT
+        beq ppv_paux
+        cmp #TY_PSTRUCT
+        bne ppv_paux_done
+ppv_paux:
+        lda decl_aux & $ffff
+        sta param_aux & $ffff,x
+ppv_paux_done:
         rep #$30
         lda proto_flag & $ffff
         beq ppv_register
@@ -520,9 +540,12 @@ ppv_register:
         stz var_glob_in & $ffff ; params are frame slots, not globals (D148):
         lda decl_ty & $ffff
         sta var_ty_in & $ffff
+        cmp #TY_STRUCT
+        beq ppv_rstruct
         cmp #TY_PSTRUCT
         bne ppv_rz
-        lda decl_aux & $ffff    ; pointer to struct: keep struct index (D156)
+ppv_rstruct:
+        lda decl_aux & $ffff    ; struct or pointer: keep struct index
         sta var_aux_in & $ffff
         bra ppv_r1
 ppv_rz: stz var_aux_in & $ffff
@@ -573,17 +596,9 @@ ppv_sz:
         lda fn_var_base & $ffff
         clc
         adc tmp_b & $ffff
-        jsr get_var_ty
-        jsr is32ty
-        bne ppv_s32
-        lda tmp_a & $ffff
+        jsr get_var_size
         clc
-        adc #2
-        bra ppv_sn
-ppv_s32:
-        lda tmp_a & $ffff
-        clc
-        adc #4
+        adc tmp_a & $ffff
 ppv_sn:
         sta tmp_a & $ffff
         inc tmp_b & $ffff
@@ -4584,10 +4599,17 @@ parse_call_args:
         cmp #TOK_RPAREN
         bne pca_l
         jmp pca_done
-pca_l:  jsr parse_expr
-        jsr expected_arg_type
-        bcc pca_expected
+pca_l:  jsr expected_arg_type
+        bcs pca_pre_err
+        cmp #TY_STRUCT
+        bne pca_scalar
+        jmp pca_struct
+pca_pre_err:
         jmp pca_bad
+pca_scalar:
+        jsr parse_expr
+        jsr expected_arg_type
+        bcs pca_pre_err
 pca_expected:
         cmp #0
         beq pca_actual
@@ -4620,7 +4642,7 @@ pca_16:
         clc
         adc #2
         sta arg_bytes & $ffff
-        bra pca_next
+        jmp pca_next
 pca_32:
         ldx #(as_phx & $ffff)
         ldy #as_phx_len
@@ -4632,6 +4654,58 @@ pca_32:
         clc
         adc #4
         sta arg_bytes & $ffff
+        bra pca_next
+pca_struct:
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        bne pca_struct_err
+        jsr add_var_lookup
+        bcs pca_struct_err
+        sta arg_slot & $ffff
+        jsr get_var_ty
+        cmp #TY_STRUCT
+        bne pca_struct_err
+        lda arg_slot & $ffff
+        jsr get_var_aux
+        cmp arg_aux & $ffff
+        bne pca_struct_err
+        lda arg_slot & $ffff
+        jsr get_var_size
+        beq pca_struct_err
+        sta arg_size & $ffff
+        and #1
+        bne pca_struct_err
+        lda arg_size & $ffff
+        sta arg_off & $ffff
+pca_struct_loop:
+        lda arg_off & $ffff
+        sec
+        sbc #2
+        sta arg_off & $ffff
+        sta mem_off & $ffff
+        lda arg_slot & $ffff
+        jsr get_var_glob
+        bne pca_struct_global
+        lda arg_slot & $ffff
+        jsr emit_load_local_member
+        bra pca_struct_push
+pca_struct_global:
+        lda arg_slot & $ffff
+        jsr emit_lda_global_member
+pca_struct_push:
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        lda arg_off & $ffff
+        bne pca_struct_loop
+        jsr lexer_next_token
+        lda arg_bytes & $ffff
+        clc
+        adc arg_size & $ffff
+        sta arg_bytes & $ffff
+        jmp pca_next
+pca_struct_err:
+        jmp pca_bad
 pca_next:
         inc nargs & $ffff
         lda cur_tok & $ffff
@@ -4657,6 +4731,7 @@ pca_bad:
 
 ; A=0 for an unchecked call or no remaining argument; carry means too many.
 expected_arg_type:
+        stz arg_aux & $ffff
         lda call_depth & $ffff
         dec a
         tax
@@ -4685,6 +4760,11 @@ expected_arg_type:
         clc
         adc nargs & $ffff
         tax
+        sep #$20
+        lda func_param_aux & $ffff,x
+        rep #$30
+        and #$00FF
+        sta arg_aux & $ffff
         sep #$20
         lda func_params & $ffff,x
         rep #$30
@@ -4817,6 +4897,15 @@ rs_compare:
         clc
         adc #(func_params & $ffff)
         sta tmp_b & $ffff
+        txa
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(func_param_aux & $ffff)
+        sta tmp_r & $ffff
         ldy #0
         lda param_cnt & $ffff
         beq rs_ok
@@ -4827,8 +4916,15 @@ rs_loop:
         bne rs_store
         cmp (tmp_b & $ffff),y
         bne rs_mismatch
+        lda param_aux & $ffff,y
+        cmp (tmp_r & $ffff),y
+        bne rs_mismatch
+        bra rs_next
 rs_store:
         sta (tmp_b & $ffff),y
+        lda param_aux & $ffff,y
+        sta (tmp_r & $ffff),y
+rs_next:
         rep #$30
         iny
         cpy param_cnt & $ffff
@@ -4850,6 +4946,30 @@ get_var_ty:
         lda var_ty & $ffff,x
         rep #$30
         and #$00FF
+        rts
+get_var_aux:
+        asl a
+        tax
+        lda var_aux & $ffff,x
+        rts
+get_var_size:
+        jsr get_var_ty
+        cmp #TY_STRUCT
+        bne gvs_scalar
+        txa
+        asl a
+        tax
+        lda var_aux & $ffff,x
+        asl a
+        tax
+        lda struct_sizes & $ffff,x
+        rts
+gvs_scalar:
+        jsr is32ty
+        beq gvs_2
+        lda #4
+        rts
+gvs_2:  lda #2
         rts
 ; get_var_glob: A=slot -> A=var_glob[slot]
 get_var_glob:
@@ -7864,8 +7984,10 @@ func_idx:     .word 0
 func_types:   .res MAX_FUNCS
 func_arity:   .res MAX_FUNCS
 func_params:  .res MAX_FUNCS * MAX_VARS
+func_param_aux: .res MAX_FUNCS * MAX_VARS
 func_names:   .res MAX_FUNCS * 32
 param_types:  .res MAX_VARS
+param_aux:    .res MAX_VARS
 param_unspec: .word 0
 sig_new:      .word 0
 nlocals:      .word 0
@@ -7974,6 +8096,10 @@ frame_used:   .word 0
 param_cnt:    .word 0
 nargs:        .word 0
 arg_bytes:    .word 0
+arg_aux:      .word 0
+arg_slot:     .word 0
+arg_size:     .word 0
+arg_off:      .word 0
 var_off_in:   .word 0
 var_name_sv:  .res 32
 call_depth:   .word 0
