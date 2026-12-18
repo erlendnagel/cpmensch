@@ -2607,7 +2607,8 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Fix: `phy` moved to the top of li_fdc (before `tya`/`asl`/`tay` modifies
   Y), old `phy` after `sta K_P0` removed. Loop now iterates counter
   0,1,2 -> processes fds 0,1,2 correctly.
-- Regression: tests/t02fd2.js — boots kernel + minimal SD image (shell +
-  fd2test applet), runs `fd2test` which writes "FD1-OK" to fd 1 and
+- Regression: tests/t02fd2.js — boots kernel + standard build/sd.img
+  (fd2test.asm lives in src/applets/ so build.sh packs it as
+  /bin/fd2test.x65), runs `fd2test` which writes "FD1-OK" to fd 1 and
   "FD2-OK" to fd 2. Before fix: FD1-OK appears, FD2-OK missing (EBADF).
   After fix: both appear. Verified by reverting the fix and re-running.
