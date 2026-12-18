@@ -1,1 +1,6 @@
-echo hello world | wc
+echo hello world | wc
+echo x|cat|cat
+cat /src/libc_io.asm|wc
+echo x|cat|cat
+echo x|cat
+echo x|cat
