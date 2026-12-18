@@ -5347,10 +5347,12 @@ emit_store_local32:
         jmp write_out
 ; deref/store-at: A or X = address
 emit_deref_word:                ; A=addr -> A=word; clobbers X
+        jsr mark_used_ptr
         ldx #(as_jsr_deref_word & $ffff)
         ldy #as_jsr_deref_word_len
         jmp write_out
 emit_deref_char:                ; A=addr -> A=zero-extended byte; clobbers X
+        jsr mark_used_ptr
         ldx #(as_jsr_deref_char & $ffff)
         ldy #as_jsr_deref_char_len
         jmp write_out
@@ -5378,13 +5380,21 @@ emit_deref_char_b0:
         ldy #as_and00ff_len
         jmp write_out
 emit_sta_at_word:               ; X=addr, A=val -> word
+        jsr mark_used_ptr
         ldx #(as_jsr_store_word & $ffff)
         ldy #as_jsr_store_word_len
         jmp write_out
 emit_sta_at_char:               ; X=addr, A=val -> byte
+        jsr mark_used_ptr
         ldx #(as_jsr_store_char & $ffff)
         ldy #as_jsr_store_char_len
         jmp write_out
+mark_used_ptr:
+        pha
+        lda #1
+        sta used_ptr & $ffff
+        pla
+        rts
 emit_sta_at_word_b0:
         ldx #(as_sta_absx & $ffff)
         ldy #as_sta_absx_len
@@ -7946,10 +7956,13 @@ emit_helpers:                   ; runtime support routines + DATA cells
         ldy #hlp_text_len
         jsr write_out
         bcs eh_fail
+        lda used_ptr & $ffff
+        beq ehptr_ok
         ldx #(hlp_text_ptr & $ffff)
         ldy #hlp_text_ptr_len
         jsr write_out
         bcs eh_fail
+ehptr_ok:
         lda used_long & $ffff
         beq eh32_ok
         ldx #(hlp_text32 & $ffff)
@@ -8234,6 +8247,7 @@ lhs_ty:       .word 0               ; type of lhs operand at a binop level
 val_sv:       .word 0               ; compile-time save of runtime value lo
 val_svh:      .word 0               ; compile-time save of runtime value hi
 used_long:    .word 0               ; program uses 32-bit types -> emit 32-bit helpers
+used_ptr:     .word 0
 lhs32:        .word 0               ; 1 if lhs is 32-bit
 uns16:        .word 0               ; 1 if a 16-bit binop is unsigned
 lbl_do:       .word 0               ; do-while: body-top label

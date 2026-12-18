@@ -2863,3 +2863,25 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   forwarded pointers, caller-local arrays, EOF, invalid-fd error returns,
   DBR restoration, tagged write read-back, close errors, and the oversize
   image rejection. No full build was run.
+
+## D162 — cc816: emit pointer helpers only when used (2026-12-18)
+
+- Symptom: PR #85 CI stopped at `t05cc` with the first program still exiting
+  48 but its assembly CRC changed from `E4728816` to `FADDE221`. G1 emitted
+  all four bank-decoding pointer helpers unconditionally, changing even
+  pointer-free assembly and its golden checksums.
+- The four generic dereference/store emitters now set `used_ptr` through a
+  preserving helper, and `emit_helpers` emits `hlp_text_ptr` only when that
+  flag is set. This follows the existing `used_long` pattern and leaves
+  pointer-free output byte-identical to `origin/main`.
+- Only five pointer-using `t05cc` CRCs need new golden values: `t05ce`
+  `FB7DCA27`, `t05cg` `5472363F`, `t05ch` `57B5EE35`, `t05cj` `5AFBEA32`,
+  and `t05ck` `EF07D667`. The `t05cc`, `t05cb`, `t05cd`, `t05cf`, and
+  `t05ci` CRCs remain at their original values.
+- Verified: targeted ca65/ld65 build of cc816 is clean at 35,665 bytes;
+  `node tests/t06stackptr.js` still passes with 675 bytes in 86,000,000
+  steps. A minimal 70,000,000-step compile run reproduced all ten CRC
+  values above and repeated pointer-free `t05cc` with the same original CRC.
+  A separate 80,000,000-step targeted run assembled, linked, and ran the
+  five changed programs with their original results (29, 42, 42, 42, 42).
+  No full build was run.
