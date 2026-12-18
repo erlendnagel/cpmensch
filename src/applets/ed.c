@@ -15,6 +15,7 @@ int  pool_used;
 char cmdbuf[128];
 char linebuf[128];
 char io_buf[256];
+char ch_buf[2];
 char numbuf[16];
 char crlf[2];
 
@@ -79,17 +80,16 @@ int parse_int(char *s) {
 int read_line_fd(int fd, char *dst, int cap) {
     int n;
     int r;
-    char ch;
     n = 0;
     while (n < cap - 1) {
-        r = _sread(fd, &ch, 1);
+        r = _sread(fd, ch_buf, 1);
         if (r <= 0) {
             if (n == 0) return -1;
             break;
         }
-        if (ch == 10) break;
-        if (ch != 13) {
-            dst[n] = ch;
+        if (ch_buf[0] == 10) break;
+        if (ch_buf[0] != 13) {
+            dst[n] = ch_buf[0];
             n = n + 1;
         }
     }
@@ -382,3 +382,4 @@ int main(int ac, char **av) {
     }
     return 0;
 }
+```[cite: 4, 5, 7]
