@@ -710,7 +710,7 @@ pg_pt:  sta var_ty_in & $ffff
 pg_ok1: lda var_cnt & $ffff
         dec a
         sta cur_slot & $ffff
-        jsr emit_gvar_scalar
+        jsr emit_global_decl
         jmp pg_nx
 pg_ns:  lda cur_tok & $ffff
         cmp #TOK_LBRACKET
@@ -728,6 +728,7 @@ pgt4:   jsr lexer_next_token
         beq pg_ok2
         jmp pg_err
 pg_ok2: lda num_val & $ffff
+        sta init_count & $ffff
         sta var_aux_in & $ffff
         sta tmp_b & $ffff
         jsr lexer_next_token
@@ -741,6 +742,7 @@ pgt5:   jsr lexer_next_token
         bne pg_ai
         lda #TY_ACHAR
         lda tmp_b & $ffff
+        inc a
         bra pg_arrsz
 pg_ai:  lda #TY_AINT
         lda tmp_b & $ffff
@@ -761,7 +763,7 @@ pg_ty2: sta var_ty_in & $ffff
         lda var_cnt & $ffff
         dec a
         sta cur_slot & $ffff
-        jsr emit_gvar_array
+        jsr emit_global_decl
         bra pg_nx
 pg_sc:  lda decl_ty & $ffff
         cmp #TY_VOID
@@ -782,13 +784,8 @@ pg_scn: stz var_aux_in & $ffff
         lda var_cnt & $ffff
         dec a
         sta cur_slot & $ffff
-        jsr emit_gvar_scalar
-pg_nx:  lda cur_tok & $ffff
-        cmp #TOK_ASSIGN
-        bne pg_noinit
-        jsr lexer_next_token
-        jsr skip_expr               ; no global initializers in 6d
-        bcs pg_err
+        jsr emit_global_decl
+pg_nx:
 pg_noinit:
         lda cur_tok & $ffff
         cmp #TOK_COMMA
@@ -802,6 +799,469 @@ pg_c:   jsr lexer_next_token
 pg_ok:  jsr lexer_next_token
         clc
         rts
+
+; Initialized globals are emitted in DATA; unsupported nonconstant values fail.
+emit_global_decl:
+        lda cur_tok & $ffff
+        cmp #TOK_ASSIGN
+        beq egd_init
+        lda cur_slot & $ffff
+        jsr get_var_ty
+        cmp #TY_ACHAR
+        beq egd_array_zero
+        cmp #TY_AINT
+        beq egd_array_zero
+        jmp emit_gvar_scalar
+egd_array_zero:
+        jmp emit_gvar_array
+egd_init:
+        lda cur_slot & $ffff
+        sta init_slot & $ffff
+        jsr get_var_ty
+        sta init_ty & $ffff
+        lda #1
+        sta init_global & $ffff
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_STRING
+        bne egd_label
+        lda init_ty & $ffff
+        cmp #TY_PCHAR
+        beq egd_ptr_string
+        cmp #TY_PVOID
+        bne egd_label
+egd_ptr_string:
+        jmp egd_string_ptr
+egd_label:
+        ldx #(as_seg_data & $ffff)
+        ldy #as_seg_data_len
+        jsr write_out
+        lda init_slot & $ffff
+        jsr emit_sym_label
+        lda init_ty & $ffff
+        cmp #TY_ACHAR
+        beq egd_array
+        cmp #TY_AINT
+        beq egd_array
+        lda cur_tok & $ffff
+        cmp #TOK_AND
+        beq egd_address
+        jsr parse_init_const
+        ldx init_ty & $ffff
+        cpx #TY_CHAR
+        bne egd_scalar_value
+        and #$00FF
+egd_scalar_value:
+        sta init_value & $ffff
+        ldx #(as_word_pre & $ffff)
+        ldy #as_word_pre_len
+        jsr write_out
+        lda init_value & $ffff
+        jsr emit_dec16
+        jsr emit_init_newline
+        lda init_ty & $ffff
+        jsr is32ty
+        beq egd_done
+        ldx #(as_word_pre & $ffff)
+        ldy #as_word_pre_len
+        jsr write_out
+        lda init_negative & $ffff
+        beq egd_hi_zero
+        lda init_value & $ffff
+        beq egd_hi_zero
+        lda #$FFFF
+        bra egd_hi
+egd_hi_zero:
+        lda #0
+egd_hi: jsr emit_dec16
+        jsr emit_init_newline
+        bra egd_done
+egd_array:
+        jsr parse_array_init
+egd_done:
+        ldx #(as_seg_code & $ffff)
+        ldy #as_seg_code_len
+        jmp write_out
+egd_address:
+        lda init_ty & $ffff
+        cmp #TY_PCHAR
+        beq egd_address_ok
+        cmp #TY_PINT
+        beq egd_address_ok
+        cmp #TY_PVOID
+        beq egd_address_ok
+        cmp #TY_PPCHAR
+        beq egd_address_ok
+        cmp #TY_PPVOID
+        beq egd_address_ok
+        jmp fail_syntax
+egd_address_ok:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq egd_address_name
+        jmp fail_syntax
+egd_address_name:
+        ldx #(as_word_pre & $ffff)
+        ldy #as_word_pre_len
+        jsr write_out
+        ldx #(as_uscore & $ffff)
+        ldy #as_uscore_len
+        jsr write_out
+        ldx #(cur_tok_str & $ffff)
+        jsr emit_strz
+        jsr emit_init_newline
+        jsr lexer_next_token
+        bra egd_done
+egd_string_ptr:
+        ldx #(as_seg_data & $ffff)
+        ldy #as_seg_data_len
+        jsr write_out
+        jsr emit_init_string_label
+        ldx #(as_colon & $ffff)
+        ldy #as_colon_len
+        jsr write_out
+        jsr emit_init_newline
+        lda #TY_ACHAR
+        sta init_ty & $ffff
+        stz init_index & $ffff
+        lda num_val & $ffff
+        sta init_strlen & $ffff
+egd_str_loop:
+        lda init_index & $ffff
+        cmp init_strlen & $ffff
+        bcs egd_str_end
+        tax
+        sep #$20
+        lda cur_tok_str & $ffff,x
+        rep #$30
+        and #$00FF
+        jsr emit_init_value
+        inc init_index & $ffff
+        bra egd_str_loop
+egd_str_end:
+        lda #0
+        jsr emit_init_value
+        lda init_slot & $ffff
+        jsr emit_sym_label
+        ldx #(as_word_pre & $ffff)
+        ldy #as_word_pre_len
+        jsr write_out
+        jsr emit_init_string_label
+        jsr emit_init_newline
+        inc str_cnt & $ffff
+        jsr lexer_next_token
+        jmp egd_done
+emit_init_string_label:
+        ldx #(as_uscore & $ffff)
+        ldy #as_uscore_len
+        jsr write_out
+        ldx #(str_prefix & $ffff)
+        jsr emit_strz
+        lda str_cnt & $ffff
+        jmp emit_dec16
+
+; 16-bit integer constant expressions for static initializers.
+parse_init_const:
+        stz init_negative & $ffff
+        jmp pic_add
+pic_add:
+        jsr pic_mul
+pic_add_loop:
+        ldx cur_tok & $ffff
+        cpx #TOK_PLUS
+        beq pic_add_op
+        cpx #TOK_MINUS
+        bne pic_add_done
+pic_add_op:
+        pha
+        phx
+        lda init_ty & $ffff
+        jsr is32ty
+        beq pic_add_width_ok
+        jmp fail_syntax
+pic_add_width_ok:
+        jsr lexer_next_token
+        jsr pic_mul
+        sta init_rhs & $ffff
+        plx
+        pla
+        cpx #TOK_PLUS
+        bne pic_sub
+        clc
+        adc init_rhs & $ffff
+        bra pic_add_sign
+pic_sub:
+        sec
+        sbc init_rhs & $ffff
+pic_add_sign:
+        jsr pic_set_sign
+        bra pic_add_loop
+pic_add_done:
+        rts
+pic_mul:
+        jsr pic_unary
+pic_mul_loop:
+        ldx cur_tok & $ffff
+        cpx #TOK_STAR
+        bne pic_mul_done
+        pha
+        lda init_ty & $ffff
+        jsr is32ty
+        beq pic_mul_width_ok
+        jmp fail_syntax
+pic_mul_width_ok:
+        jsr lexer_next_token
+        jsr pic_unary
+        sta init_rhs & $ffff
+        pla
+        sta init_lhs & $ffff
+        stz init_product & $ffff
+pic_mul_bits:
+        lda init_rhs & $ffff
+        beq pic_mul_result
+        lsr init_rhs & $ffff
+        bcc pic_mul_shift
+        lda init_product & $ffff
+        clc
+        adc init_lhs & $ffff
+        sta init_product & $ffff
+pic_mul_shift:
+        asl init_lhs & $ffff
+        bra pic_mul_bits
+pic_mul_result:
+        lda init_product & $ffff
+        jsr pic_set_sign
+        bra pic_mul_loop
+pic_mul_done:
+        rts
+pic_set_sign:
+        stz init_negative & $ffff
+        cmp #$8000
+        bcc pic_sign_done
+        inc init_negative & $ffff
+pic_sign_done:
+        rts
+pic_unary:
+        lda cur_tok & $ffff
+        cmp #TOK_MINUS
+        bne pic_plus
+        jsr lexer_next_token
+        jsr pic_unary
+        eor #$FFFF
+        inc a
+        beq pic_neg_done
+        pha
+        lda init_negative & $ffff
+        eor #1
+        sta init_negative & $ffff
+        pla
+pic_neg_done:
+        rts
+pic_plus:
+        cmp #TOK_PLUS
+        bne pic_value
+        jsr lexer_next_token
+        jmp pic_unary
+pic_value:
+        lda cur_tok & $ffff
+        cmp #TOK_LPAREN
+        beq pic_paren
+        cmp #TOK_INT
+        beq pic_num
+        cmp #TOK_CHARLIT
+        beq pic_num
+        jmp fail_syntax
+pic_num:
+        lda num_val & $ffff
+        pha
+        jsr lexer_next_token
+        pla
+        rts
+pic_paren:
+        jsr lexer_next_token
+        jsr pic_add
+        pha
+        lda cur_tok & $ffff
+        cmp #TOK_RPAREN
+        beq pic_close
+        jmp fail_syntax
+pic_close:
+        jsr lexer_next_token
+        pla
+        rts
+
+; Array initializers accept a brace list or a string for char arrays.
+; init_count is the declared element count, not the padded storage size.
+parse_array_init:
+        stz init_index & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_STRING
+        bne pai_brace
+        lda init_ty & $ffff
+        cmp #TY_ACHAR
+        beq pai_string
+        jmp fail_syntax
+pai_string:
+        lda num_val & $ffff
+        cmp init_count & $ffff
+        beq pai_str_size_ok
+        bcc pai_str_size_ok
+        jmp fail_syntax
+pai_str_size_ok:
+        sta init_strlen & $ffff
+pai_str_loop:
+        lda init_index & $ffff
+        cmp init_strlen & $ffff
+        bcs pai_str_done
+        tax
+        sep #$20
+        lda cur_tok_str & $ffff,x
+        rep #$30
+        and #$00FF
+        jsr emit_init_value
+        inc init_index & $ffff
+        bra pai_str_loop
+pai_str_done:
+        jsr lexer_next_token
+        jmp pai_fill
+pai_brace:
+        cmp #TOK_LBRACE
+        beq pai_start
+        jmp fail_syntax
+pai_start:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_RBRACE
+        bne pai_item
+        jmp fail_syntax
+pai_item:
+        lda init_index & $ffff
+        cmp init_count & $ffff
+        bcc pai_item_ok
+        jmp fail_syntax
+pai_item_ok:
+        lda init_global & $ffff
+        bne pai_const
+        jsr parse_expr
+        jsr emit_init_store
+        bra pai_next
+pai_const:
+        jsr parse_init_const
+        jsr emit_init_value
+pai_next:
+        inc init_index & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_RBRACE
+        beq pai_close
+        cmp #TOK_COMMA
+        beq pai_comma
+        jmp fail_syntax
+pai_comma:
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_RBRACE
+        bne pai_item
+pai_close:
+        jsr lexer_next_token
+pai_fill:
+        lda init_index & $ffff
+        cmp init_count & $ffff
+        bcs pai_pad
+        lda #0
+        jsr emit_init_value
+        inc init_index & $ffff
+        bra pai_fill
+pai_pad:
+        lda init_global & $ffff
+        beq pai_done
+        lda init_ty & $ffff
+        cmp #TY_ACHAR
+        bne pai_done
+        lda init_count & $ffff
+        and #1
+        beq pai_done
+        lda #0
+        jsr emit_init_value
+pai_done:
+        rts
+
+; Emit a constant element globally, or load it and store to the local array.
+emit_init_value:
+        sta init_value & $ffff
+        lda init_global & $ffff
+        beq eiv_local
+        lda init_ty & $ffff
+        cmp #TY_ACHAR
+        bne eiv_word
+        ldx #(as_byte_pre & $ffff)
+        ldy #as_byte_pre_len
+        jsr write_out
+        lda init_value & $ffff
+        and #$00FF
+        bra eiv_number
+eiv_word:
+        ldx #(as_word_pre & $ffff)
+        ldy #as_word_pre_len
+        jsr write_out
+        lda init_value & $ffff
+eiv_number:
+        jsr emit_dec16
+        jmp emit_init_newline
+eiv_local:
+        ldx #(as_lda_pre & $ffff)
+        ldy #as_lda_pre_len
+        jsr write_out
+        lda init_value & $ffff
+        jsr emit_hex16
+        jsr emit_init_newline
+        jmp emit_init_store
+
+; Runtime A holds the element value. Calculate its bank-zero frame address.
+emit_init_store:
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        lda init_slot & $ffff
+        jsr slot_off16
+        clc
+        adc init_index & $ffff
+        ldx init_ty & $ffff
+        cpx #TY_AINT
+        bne eis_offset
+        clc
+        adc init_index & $ffff
+eis_offset:
+        pha
+        ldx #(as_load_fp & $ffff)
+        ldy #as_load_fp_len
+        jsr write_out
+        ldx #(as_clc & $ffff)
+        ldy #as_clc_len
+        jsr write_out
+        ldx #(as_adc & $ffff)
+        ldy #as_adc_len
+        jsr write_out
+        pla
+        jsr emit_hex16
+        jsr emit_init_newline
+        ldx #(as_tax & $ffff)
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_pla & $ffff)
+        ldy #as_pla_len
+        jsr write_out
+        lda init_ty & $ffff
+        cmp #TY_ACHAR
+        beq eis_byte
+        jmp emit_sta_at_word_b0
+eis_byte:
+        jmp emit_sta_at_char_b0
+
+emit_init_newline:
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jmp write_out
 
 ; emit_gvar_scalar: cur_slot = global scalar -> "DATA: _name: .word 0 : CODE"
 emit_gvar_scalar:
@@ -944,6 +1404,7 @@ sd_ns:  lda cur_tok & $ffff
         cmp #TY_CHAR
         bne sd_ai
         lda tmp_b & $ffff
+        inc a
         bra sd_pad
 sd_ai:  lda tmp_b & $ffff
         asl a
@@ -982,15 +1443,21 @@ sd_err: sec
 
 ; skip_expr: skip tokens until ',' or ';' at paren depth 0
 skip_expr:
-        stz tmp_a & $ffff                 ; depth
+        stz skip_paren & $ffff
+        stz skip_brace & $ffff
 se_l:   lda cur_tok & $ffff
         cmp #TOK_EOF
         beq se_err
+        cmp #TOK_LBRACE
+        beq se_lb
+        cmp #TOK_RBRACE
+        beq se_rb
         cmp #TOK_LPAREN
         beq se_p
         cmp #TOK_RPAREN
         beq se_rp
-        lda tmp_a & $ffff
+        lda skip_paren & $ffff
+        ora skip_brace & $ffff
         bne se_n
         lda cur_tok & $ffff
         cmp #TOK_COMMA
@@ -999,15 +1466,20 @@ se_l:   lda cur_tok & $ffff
         beq se_done
 se_n:   jsr lexer_next_token
         bra se_l
-se_p:   lda tmp_a & $ffff
-        inc a
-        sta tmp_a & $ffff
+se_p:   inc skip_paren & $ffff
         jsr lexer_next_token
         bra se_l
-se_rp:  lda tmp_a & $ffff
+se_rp:  lda skip_paren & $ffff
         beq se_err
-        dec a
-        sta tmp_a & $ffff
+        dec skip_paren & $ffff
+        jsr lexer_next_token
+        bra se_l
+se_lb:  inc skip_brace & $ffff
+        jsr lexer_next_token
+        bra se_l
+se_rb:  lda skip_brace & $ffff
+        beq se_err
+        dec skip_brace & $ffff
         jsr lexer_next_token
         bra se_l
 se_done: clc
@@ -1109,6 +1581,7 @@ pdt4:   jsr lexer_next_token
         jmp pd_err
 rng0_681:
         lda num_val & $ffff
+        sta init_count & $ffff
         sta tmp_b & $ffff
         jsr lexer_next_token
         lda cur_tok & $ffff
@@ -1123,6 +1596,7 @@ rng0_687:
         lda #TY_ACHAR
         sta var_ty_in & $ffff
         lda tmp_b & $ffff
+        inc a
         bra pd_arrsz
 pd_ai:  lda #TY_AINT
         sta var_ty_in & $ffff
@@ -1168,6 +1642,12 @@ pd_2:   lda var_cnt & $ffff
         lda cur_tok & $ffff
         cmp #TOK_ASSIGN
         bne pd_nx
+        lda cur_slot & $ffff
+        jsr get_var_ty
+        cmp #TY_ACHAR
+        beq pd_array_init
+        cmp #TY_AINT
+        beq pd_array_init
         jsr lexer_next_token
         jsr parse_expr              ; A = init value (X = hi if 32-bit)
         lda cur_slot & $ffff
@@ -1194,6 +1674,14 @@ pd2_st: lda tmp_r & $ffff
         jsr emit_store_var
         bcc pd_nx
         jmp fail_io
+pd_array_init:
+        sta init_ty & $ffff
+        lda cur_slot & $ffff
+        sta init_slot & $ffff
+        stz init_global & $ffff
+        jsr lexer_next_token
+        jsr parse_array_init
+        jmp pd_nx
 pd_nx:  lda cur_tok & $ffff
         cmp #TOK_COMMA
         beq pd_c
@@ -4809,6 +5297,8 @@ rng0_2974:
         and #$00FF
         cmp #$002F
         beq rng0_2981
+        cmp #$002A
+        beq lnt_block_start
         jmp lnt_sl_tok
 rng0_2981:
         inc src_pos & $ffff
@@ -4823,6 +5313,25 @@ lnt_cmt_c:
         bra lnt_cmt
 lnt_cmt_e:
         jmp lnt_ws
+lnt_block_start:
+        inc src_pos & $ffff
+        inc src_pos & $ffff
+lnt_block:
+        jsr l_peek_ch
+        bcc lnt_block_char
+        jmp fail_syntax
+lnt_block_char:
+        inc src_pos & $ffff
+        cmp #$002A
+        bne lnt_block
+        jsr l_peek_ch
+        bcs lnt_block_err
+        cmp #$002F
+        bne lnt_block
+        inc src_pos & $ffff
+        jmp lnt_ws
+lnt_block_err:
+        jmp fail_syntax
 ; lnt_str: '"' ... '"' -> cur_tok_str (max 30), num_val = length, TOK_STRING
 lnt_str: inc src_pos & $ffff
         stz cur_tok_len & $ffff
@@ -4860,7 +5369,6 @@ lnt_st4: cmp #$005C              ; \\
         bne lnt_strc
         lda #$005C
 lnt_stesc:
-        inc src_pos & $ffff
         bra lnt_strput
 lnt_strc:
         jsr l_peek_ch
@@ -5756,6 +6264,19 @@ lab_names:    .res 16 * 32
 lab_ids:      .res 16 * 2
 sub_ty:       .word 0
 sub_glob:     .word 0
+skip_paren:   .word 0
+skip_brace:   .word 0
+init_count:   .word 0
+init_index:   .word 0
+init_slot:    .word 0
+init_ty:      .word 0
+init_global:  .word 0
+init_value:   .word 0
+init_negative:.word 0
+init_strlen:  .word 0
+init_rhs:     .word 0
+init_lhs:     .word 0
+init_product: .word 0
 ptr_base:     .word 0
 addr_ty:      .word 0
 post_ty:      .word 0
@@ -6042,6 +6563,8 @@ as_seg_code: .byte "        .segment ", 34, "CODE", 34, 13, 10
 as_seg_code_len = *-as_seg_code
 as_word0: .byte "        .word 0", 13, 10
 as_word0_len = *-as_word0
+as_word_pre: .byte "        .word "
+as_word_pre_len = *-as_word_pre
 as_res_pre: .byte "        .res "
 as_res_pre_len = *-as_res_pre
 as_uscore: .byte "_"

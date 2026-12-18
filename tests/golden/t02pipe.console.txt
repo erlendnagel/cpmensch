@@ -13,11 +13,11 @@ RC LINE 4
 RC LINE 5
 /> echo hello world | wc
 1 2 13
-/> echo x|cat
+/> echo x|cat|cat
 x
 /> cat /src/libc_io.asm|wc
 61 253 1664
-/> echo x|cat
+/> echo x|cat|cat
 x
 /> echo x|cat
 x

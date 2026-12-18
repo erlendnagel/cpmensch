@@ -191,6 +191,8 @@ K_SECS       = $0D00             ; u32 wall seconds (canvas 24: tick-seeded, rtc
                                 ; KDP cell: $40+ of KDP doubles as a task DP page, and
                                 ; ktick runs in IRQ context while that task is live.
 K_T100       = $0D04             ; ticks mod 100 for the K_SECS increment
+K_BOOT_TIME  = $0D08             ; optional emulator boot time, u32
+K_BOOT_MAGIC = $0D0C             ; emulator boot time present when $6D74
 ; NB: $40-$9F of KDP doubles as a task DP page (the shell runs with DP=$0200),
 ; and the kernel owns task-DP $40+ (FDTBL $40, cwd $60). SD/IO working cells
 ; therefore live at $A8+ so they can never alias a task's fd table or cwd
@@ -355,10 +357,17 @@ si_mb:  sta a:0,x
         stz a:KDP+K_CONH
         stz a:KDP+K_CONTAIL
         stz a:K_SECS
-        stz a:K_SECS+1
         stz a:K_SECS+2
-        stz a:K_SECS+3
         stz a:K_T100
+        lda a:K_BOOT_MAGIC
+        cmp #$6D74
+        bne si_no_boot_time
+        lda a:K_BOOT_TIME
+        sta a:K_SECS
+        lda a:K_BOOT_TIME+2
+        sta a:K_SECS+2
+        stz a:K_BOOT_MAGIC
+si_no_boot_time:
         stz a:KDP+K_PIPE_FREE
         stz a:KDP+K_FS_MOUNTED
         ; zero per-task name slots (scratch page +$60..$6F) so a reused slot
@@ -745,11 +754,7 @@ kt_sl:  inc a:K_T100            ; wall clock: K_SECS++ every 100 ticks (canvas 2
         stz a:K_T100
         inc a:K_SECS
         bne kt_sec
-        inc a:K_SECS+1
-        bne kt_sec
         inc a:K_SECS+2
-        bne kt_sec
-        inc a:K_SECS+3
 kt_sec: lda K_SLEEP_HEAD
         cmp #$FFFF
         beq kt_sl_done
@@ -1195,9 +1200,6 @@ oft_index:
         asl a
         asl a                   ; *4
         sta K_TMP
-        txa
-        asl a
-        asl a
         asl a                   ; *8
         clc
         adc K_TMP               ; *12 = byte offset
@@ -4688,9 +4690,15 @@ fw_no_carry:
         adc K_L3
         sta K_L3
         jmp fw_l
-fw_upd: ; update size/mtime if grew (size re-read from inode; cur on stack:
-        ; K_L* die inside the write loop, D46)
+fw_nospc:
+fw_upd: ; update size and mtime after any bytes written
         pla                     ; drop stacked ino
+        lda K_L7
+        cmp K_L2
+        bne fw_changed
+        stz K_L2
+        rts
+fw_changed:
         lda K_P11
         pha                     ; current high offset
         lda K_L1
@@ -4700,25 +4708,21 @@ fw_upd: ; update size/mtime if grew (size re-read from inode; cur on stack:
         jsr fs_inode_read
         lds 3                   ; current high word
         cmp a:INOBUF+6
-        bcc fw_noupd
+        bcc fw_stamp
         bne fw_setsize
         lds 1                   ; current low word
         cmp a:INOBUF+4
-        bcc fw_noupd
-        beq fw_noupd
+        bcc fw_stamp
 fw_setsize:
         lds 1
         sta a:INOBUF+4
         lds 3
         sta a:INOBUF+6
-        lda K_P8                ; would drop the size high byte (ledger D17)
+fw_stamp:
+        jsr fs_stamp_mtime
+        lda K_P8
         sta K_P3
-        lda K_TICKS
-        sta a:INOBUF+32
-        lda K_TICKS+1
-        sta a:INOBUF+34
         jsr fs_inode_write
-fw_noupd:
         pla                     ; drop current low offset
         pla                     ; drop current high offset
         lda K_L7
@@ -4736,12 +4740,15 @@ fs_write16:
         pla
         sta K_P11
         rts
-fw_nospc:
-        pla                     ; balance ino push
-        lda K_L7
-        sec
-        sbc K_L2
-        sta K_L2
+; Snapshot the wall clock without a tick interrupt between the two words.
+fs_stamp_mtime:
+        php
+        sei
+        lda a:K_SECS
+        sta a:INOBUF+32
+        lda a:K_SECS+2
+        sta a:INOBUF+34
+        plp
         rts
 
 ; fw_alloc_table: allocate and zero one indirect-table chunk; A = base block.
@@ -5077,10 +5084,7 @@ fs_create_inode:
         sta a:INOBUF
         lda #1
         sta a:INOBUF+2          ; nlink
-        lda K_TICKS
-        sta a:INOBUF+32
-        lda K_TICKS+1
-        sta a:INOBUF+34
+        jsr fs_stamp_mtime
         jsr fs_inode_write
         ; build dirent (byte-wise, ledger D11)
         sep #$30
@@ -5327,8 +5331,7 @@ fs_free_inode:
         stz a:INOBUF
         stz a:INOBUF+1
         sta K_P3
-        jsr fs_inode_write
-        rts
+        jmp fs_inode_write
 
 ; fs_unlink_path: PATHBUF -> C=0/1 (K_P9)
 fs_unlink_path:
@@ -5481,6 +5484,7 @@ ft_z:   sta a:INOBUF,y
         cpy #28
         bne ft_z
         rep #$30
+        jsr fs_stamp_mtime
         pla
         sta K_P3
         jsr fs_inode_write
@@ -5490,10 +5494,8 @@ ft_z:   sta a:INOBUF,y
 ; get_dbr: A = caller DBR (handler runs with caller's DBR active)
 get_dbr:                        ; -> A = caller's DBR (handlers run with DBR=0)
         rep #$30
-        lda #0
-        sep #$20
         lda K_CDBR              ; dp: D = KDP in handlers
-        rep #$30
+        and #$00FF
         rts
 
 ; fd_to_oft: A = fd -> X = OFT byte offset, C=1 EBADF
@@ -6167,17 +6169,15 @@ krp_n: sta K_P0                ; n
         ldy #0
 krp_l:  cpy K_P0
         bcs krp_ld
+        sep #$20
         lda [K_PTR]
         sta [K_PTR2]
+        rep #$20
         inc K_PTR
         lda K_PTR
         and #$00FF
         bne krp_a
-        lda K_L5                ; ring wrap: prevent carry into the next pipe's ring
-        phy
-        ldy #0
-        jsr pipe_ring_ptr
-        ply
+        jsr pipe_ring_wrap
 krp_a:  inc K_PTR2
         bne krp_b
         inc K_PTR2+1
@@ -6221,6 +6221,16 @@ pipe_ring_ptr:
         sta K_PTR
         stz K_PTR+2
         rep #$30
+        rts
+
+; Reset the ring pointer after its low byte wraps, preserving Y.
+pipe_ring_wrap:
+        lda K_L5
+        xba
+        and #$FF00
+        clc
+        adc #PIPERINGS
+        sta K_PTR
         rts
 
 ; Wake WAIT tasks matching the pipe-wait class in K_TMP4.
@@ -6415,13 +6425,13 @@ kw_rtc: ; rtc (dev 3): write = set wall seconds from 4 B LE in buf (canvas 24)
         bcc kw_rtc_n
         lda #4
 kw_rtc_n:sta K_P0               ; n = min(len, 4)
-        lda #0
-        sta K_P1               ; dst bank 0
-        lda #K_SECS             ; bank-0 abs of the seconds cell
-        sta K_P2
         jsr get_dbr
-        sta K_P3               ; src bank = caller DBR
+        sta K_P1               ; src bank = caller DBR
         lda K_L1
+        sta K_P2
+        lda #0
+        sta K_P3               ; dst bank 0
+        lda #K_SECS
         sta K_P4
         jsr copy24
         lda K_P0
@@ -6455,7 +6465,8 @@ kw_pipe:
         cmp K_P7
         bcc kwp_n
         lda K_P7
-        beq kwp_block
+        bne kwp_n
+        jmp kwp_block
 kwp_n: sta K_P0                ; n
         ; copy buf -> ring[tail..]
         jsr get_dbr
@@ -6468,17 +6479,15 @@ kwp_n: sta K_P0                ; n
         ldy #0
 kwp_l:  cpy K_P0
         bcs kwp_ld
+        sep #$20
         lda [K_PTR2]
         sta [K_PTR]
+        rep #$20
         inc K_PTR
         lda K_PTR
         and #$00FF
         bne kwp_a
-        lda K_L5                ; ring wrap: prevent carry into the next pipe's ring
-        phy
-        ldy #0
-        jsr pipe_ring_ptr
-        ply
+        jsr pipe_ring_wrap
 kwp_a:  inc K_PTR2
         bne kwp_b
         inc K_PTR2+1
@@ -6513,13 +6522,13 @@ kwp_blk: lda #$6000
 
 ; pipe_block: A = wait-channel class; record the pipe I/O arguments and block.
 pipe_block:
-        sta K_TMP4
+        pha
         ldx K_CUR
         sep #$20
         lda #S_WAIT
         sta a:PCB_POOL+P_STATE,x
         rep #$30
-        lda K_TMP4
+        pla
         clc
         adc K_L5
         sta K_TMP
@@ -6792,13 +6801,11 @@ kpp_try:
 kpp_found:
         tya
         sta K_L0
-        pha
         lda bitmask,y
         sep #$20
         ora K_PIPE_FREE
         sta K_PIPE_FREE
         rep #$30
-        pla
         ; zero ring head/tail
         lda K_L0
         jsr pipe_tab_ptr
@@ -6806,9 +6813,6 @@ kpp_found:
         lda #0
         sta (K_TMP),y
         iny
-        sta (K_TMP),y
-        iny
-        sta (K_TMP),y
         iny
         sta (K_TMP),y
         ; read-side OFT entry

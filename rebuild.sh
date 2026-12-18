@@ -40,6 +40,8 @@ for f in \
   tests/t05cpp.js \
   tests/t05ld.js \
   tests/t05ar.js \
+  tests/t05bigarchive.js \
+  tests/input/t05libdep.asm \
   tests/input/t05ar.txt \
   tests/golden/t05ar.console.txt \
   tests/t05lib.js \
@@ -53,6 +55,13 @@ for f in \
   tests/input/t05cg.c \
   tests/input/t05ch.c \
   tests/input/t05ci.c \
+  tests/input/t05cj.c \
+  tests/input/t05ck.c \
+  tests/input/t05cl.c \
+  tests/input/t05cm.c \
+  tests/input/t05cn.c \
+  tests/input/t05co.c \
+  tests/input/t05cp.c \
   tests/golden/t05cc.console.txt \
   src/libc/crt0.asm \
   src/applets/cc816.asm \
@@ -81,6 +90,9 @@ for f in \
   tests/t02utils.js \
   tests/t02cp.js \
   tests/t02fs32.js \
+  tests/t02mtime.t65 \
+  tests/t02mtime.js \
+  tests/t02sources.js \
   tests/t02sys.js \
   tests/t02for.js \
   tests/input/t02for.txt \

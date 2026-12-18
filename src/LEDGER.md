@@ -1929,9 +1929,8 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   reach EOF after returning data.
 - Limit: 16,515 blocks (8,455,680 B) from the current 3 direct + 128 single +
   128x128 double pointer layout; triple-indirect remains unsupported.
-- The standard 8 MiB development image still omits very large source blobs to
-  stay within its aggregate disk budget; this is separate from the filesystem
-  per-file limit.
+- The standard development image is now 16 MiB and includes source files
+  previously omitted by the 67,072-byte cutoff.
 
 ## D106 — shell: LINE_DP collided with kernel-owned DP $00 (errno) / $01 (flags) (2026-12-07)
 
@@ -2546,7 +2545,27 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   (bank-0 stack) must not be passed to _swrite etc.; use globals (image bank).
 - Regression: t06arg + t06lsc byte-exact; full rebuild.sh green (26 tests).
 
-## D149 — pipe endpoint lifetime, modes, and shared kernel helpers (2026-12-18)
+## D149 — streamed archives and indexed library linking (2026-12-17)
+
+- `ar` no longer buffers entire members or archives. It creates version 2
+  `.a65` files with u32 member sizes and an export index mapping names to
+  absolute member offsets and sizes; listing and extraction still accept v1.
+  Extraction stages paths before the DP fd table and rejects traversal names.
+- `ld816` searches v2 indexes for unresolved symbols, repeatedly pulling
+  required members, then streams object sections and relocated output through
+  512-byte windows. Its previous 2 KiB object and 4 KiB output buffers are gone;
+  the one-bank image, module-count and symbol-table limits remain.
+- Full pipe writes can return EAGAIN. Both tools retry after yielding, saving
+  DBR across the scheduler's yield path, which otherwise resumes with DBR zero.
+  The pipe copy loops now transfer one byte per iteration rather than
+  overwriting the next ring or caller-buffer byte, and wrap to the correct
+  ring for nonzero pipe IDs.
+- Regression: t05ar checks the index and links through a library.
+  t05bigarchive covers a 147 KiB archive, u32 offsets, object tables past
+  64 KiB, reverse-order transitive dependencies, relocations crossing a
+  512-byte output boundary, a backpressured pipe, and malformed inputs.
+
+## D150 — pipe endpoint lifetime, modes, and shared kernel helpers (2026-12-18)
 
 - `k_pipe` allocates separate read-only and write-only OFT entries. Readers
   detect EOF when the final writer closes; wrong-direction I/O returns EBADF.

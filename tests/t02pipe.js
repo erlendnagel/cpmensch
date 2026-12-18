@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /* t02pipe.js — Phase 2 Step 4 acceptance script (streaming pipes,
  * canvas §13 Phase 2 / §26c): boot the kernel, run a wc pipeline followed by
- * repeated pipelines and a file larger than the ring to check slot reuse and
- * ring wrap. Compare output byte-exact against tests/golden/t02pipe.console.txt.
+ * repeated multi-stage pipelines and a file larger than the ring to check slot
+ * reuse and ring wrap. Compare byte-exact with tests/golden/t02pipe.console.txt.
  * Golden output is committed; a passing test means byte-exact console match.
  * Run directly (node tests/t02pipe.js) or via rebuild.sh.
  */

@@ -24,9 +24,9 @@ mem: 880 of 1024 KB free
 mem: slots 4 used, 28
 mem: region base 128 len 64 KB
 /> fsck
-fsck: clean (16384 blocks)
+fsck: clean (32768 blocks)
 /> date
-date: 2000-1-1 0:1:12
+date: 2000-1-1 0:2:23
 /> type ls
 ls: /bin/ls.x65 (image)
 /> type echo

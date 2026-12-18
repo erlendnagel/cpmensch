@@ -49,13 +49,7 @@ for a in src/applets/*.asm src/shell/*.asm; do
   "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
   APPLETS="$APPLETS $n=build/$n.x65"
-  # Keep large source blobs out of the fixed 8 MiB development image; hd6fs
-  # itself supports up to 8455680 B per file, but allocates in 4 KiB chunks.
-  if [ "$(wc -c < "$a")" -le 67072 ]; then
-    SRCS="$SRCS src/$n.asm=$a"
-  else
-    echo "build: src/$n.asm too large for the image (>$(echo 67072)), skipped"
-  fi
+  SRCS="$SRCS src/$n.asm=$a"
 done
 # acceptance-test applets (canvas 26c .t65 scripts): built to build/<n>.x65
 # for the tests/ drivers; never packed into the golden sd.img.
@@ -166,7 +160,7 @@ ar t /tmp/l.a65
 ar x /tmp/l.a65 /tmp
 crc32 /tmp/a.o65
 crc32 /tmp/b.o65
-ld816 /tmp/a.o65 /tmp/b.o65 > /o
+ld816 /tmp/a.o65 /tmp/l.a65 > /o
 cp /o /bin/o.x65
 o
 echo $?
@@ -174,6 +168,82 @@ strip /tmp/a.o65 /tmp/as.o65
 strip /bin/crc32.x65 /tmp/sc.x65
 cp /tmp/sc.x65 /bin/sc.x65
 sc /tmp/l.a65
+CMDEOF
+# Exercise u32 archive offsets and object tables beyond 64 KiB.
+python3 - <<'PYEOF'
+from pathlib import Path
+import struct
+from tools.host.mkldobj import build
+obj = Path("tests/input/t05ld2.o65").read_bytes()
+undef = 27 + struct.unpack_from("<H", obj, 10)[0] + struct.unpack_from("<H", obj, 14)[0]
+assert obj[undef:undef + 2] == b"\0\0"
+Path("build/t05big.o65").write_bytes(
+    obj[:undef] + struct.pack("<H", 300) + (bytes([255]) + b"z" * 255) * 300 + obj[undef + 2:])
+Path("build/t05pad.bin").write_bytes(bytes(range(256)) * 274)
+Path("build/t05mid.o65").write_bytes(
+    build(7, 2, "a92a0020000060", "3412", "helper", "4:80:0", "", "ext_func:2:0,ext_data:3:0"))
+Path("build/t05leaf.o65").write_bytes(build(1, 0, "60", "", "", "", "", "helper:2:0"))
+text = bytearray(i % 251 for i in range(5000))
+text[511:513] = b"\x01\x00"
+Path("build/t05large.o65").write_bytes(
+    build(len(text), 2, text.hex(), "0300", "", "511:82:3", "0:82:2", ""))
+text[511:513] = b"\x04\x00"
+hdr = bytearray(26)
+hdr[0], hdr[2:5], hdr[7] = 1, b"o65", 0x8A
+struct.pack_into("<H", hdr, 10, len(text) + 2)
+Path("build/t05large.ref.x65").write_bytes(hdr + bytes([4, 1, 0, 4, 0, 0, 0]) + text + b"\x05\x00")
+Path("build/t05old.a65").write_bytes(b"a65\x01\x01\x00\x03old\x01\x00\x00\x00x")
+Path("build/t05trunc.a65").write_bytes(b"a65\x01\x01\x00\x04x")
+name = b"../escape"
+Path("build/t05escape.a65").write_bytes(
+    b"a65\x02\x01\x00" + struct.pack("<I", 15 + len(name)) +
+    bytes([len(name)]) + name + bytes(4) + b"\0")
+name = b"ext_func"
+Path("build/t05badindex.a65").write_bytes(
+    b"a65\x02\x00\x00" + struct.pack("<I", 10) +
+    bytes([len(name)]) + name + struct.pack("<II", 0xFFFF0000, 100) + b"\0")
+PYEOF
+"$CA65" -t none -I src/include -o build/t05libdep.o tests/input/t05libdep.asm
+"$LD65" -C src/applets/applet.cfg -o build/t05libdep.bin build/t05ld1.o build/t05libdep.o
+python3 - <<'PYEOF'
+from pathlib import Path
+import struct
+text = Path("build/t05libdep.bin").read_bytes()
+hdr = bytearray(26)
+hdr[0], hdr[2:5], hdr[7] = 1, b"o65", 0x8A
+struct.pack_into("<H", hdr, 10, len(text))
+Path("build/t05libdep.ref.x65").write_bytes(hdr + bytes([4, 1, 0, 4, 0, 0, 0]) + text)
+PYEOF
+cat > build/t05bigar.cmd <<'CMDEOF'
+ar c /tmp/h.a65 /tmp/pad /tmp/big.o65
+echo C$?
+ar t /tmp/h.a65
+echo T$?
+mkdir /tmp/ex
+echo M$?
+ar x /tmp/h.a65 /tmp/ex
+echo X$?
+ld816 /tmp/a.o65 /tmp/h.a65 > /h
+echo L$?
+ar c /tmp/t.a65 /tmp/leaf.o65 /tmp/mid.o65
+ld816 /tmp/a.o65 /tmp/t.a65 > /r
+echo D$?
+ld816 /tmp/large.o65 > /w
+echo W$?
+ld816 /tmp/large.o65 | cat > /z
+echo Z$?
+ar t /tmp/old.a65
+echo O$?
+ar t /tmp/trunc.a65
+echo B$?
+ar x /tmp/escape.a65 /tmp/ex
+echo P$?
+ld816 /tmp/a.o65 /tmp/badidx.a65 > /bad
+echo I$?
+ar c /tmp/empty.a65
+ld816 /tmp/a.o65 /tmp/empty.a65 > /bad
+echo U$?
+echo BIGARCHIVEEND
 CMDEOF
 # Phase 3 step 6a script (tests/t05cc.js): on-target C compile of
 # tests/input/t05cc.c through cc816 -> asm816 -> ld816 (with libc crt0),
@@ -245,6 +315,36 @@ echo L$?
 cp /o /bin/tc9.x65
 tc9
 echo $?
+cc816 < /tmp/t05cj.c > /tmp/t10.s
+echo C$?
+crc32 /tmp/t10.s
+asm816 < /tmp/t10.s > /tmp/t10.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t10.o65 > /o
+echo L$?
+cp /o /bin/tc10.x65
+tc10
+echo $?
+cc816 < /tmp/t05ck.c > /tmp/t11.s
+echo C$?
+crc32 /tmp/t11.s
+asm816 < /tmp/t11.s > /tmp/t11.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t11.o65 > /o
+echo L$?
+cp /o /bin/tc11.x65
+tc11
+echo $?
+cc816 < /tmp/t05cl.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cm.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cn.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05co.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cp.c > /tmp/invalid.s
+echo X$?
 echo DONE
 CMDEOF
 # Phase 3 step 6g script (tests/t06lsc.js): compile a small C tool (ls) with
@@ -302,7 +402,7 @@ for a in src/libc/*.asm; do
   [ -f "$a" ] || continue
   LIBC="$LIBC src/libc_$(basename "$a")=$a"
 done
-python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
   "tmp/t05rng.asm=tests/input/t05rng.asm" \
@@ -317,5 +417,14 @@ python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" $LIBC $DOCS
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/t05cj.c=tests/input/t05cj.c" "tmp/t05ck.c=tests/input/t05ck.c" "tmp/t05cl.c=tests/input/t05cl.c" "tmp/t05cm.c=tests/input/t05cm.c" "tmp/t05cn.c=tests/input/t05cn.c" "tmp/t05co.c=tests/input/t05co.c" "tmp/t05cp.c=tests/input/t05cp.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img
+python3 tools/host/mksd.py build/t05bigar.img 8192 \
+  "bin/main.x65=build/sh.x65" "bin/sh.x65=build/sh.x65" \
+  "bin/ar.x65=build/ar.x65" "bin/ld816.x65=build/ld816.x65" "bin/mkdir.x65=build/mkdir.x65" \
+  "bin/cat.x65=build/cat.x65" \
+  "etc/rc.cmd=build/rc.cmd" "tmp/a.o65=tests/input/t05ld1.o65" \
+  "tmp/pad=build/t05pad.bin" "tmp/big.o65=build/t05big.o65" "tmp/bigar.cmd=build/t05bigar.cmd" \
+  "tmp/leaf.o65=build/t05leaf.o65" "tmp/mid.o65=build/t05mid.o65" "tmp/large.o65=build/t05large.o65" \
+  "tmp/old.a65=build/t05old.a65" "tmp/trunc.a65=build/t05trunc.a65" \
+  "tmp/escape.a65=build/t05escape.a65" "tmp/badidx.a65=build/t05badindex.a65"

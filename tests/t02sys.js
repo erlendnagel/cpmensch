@@ -12,11 +12,11 @@ const path = require("path");
 const { Machine, loadIncludes } = require(path.join(__dirname, "..", "emu", "mensch.js"));
 
 const root = path.join(__dirname, "..");
-const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.join(root, "build", "sd.img"))));
+const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.join(root, "build", "sd.img"))), { rtcSeconds: 0 });
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
 m.uart.inject(fs.readFileSync(path.join(__dirname, "input", "t02sys.txt")));
 m.reset();
-// fsck walks all 8192 blocks; the full 7-command session needs ~3e8 steps
+// fsck walks all 32768 blocks; the full 7-command session needs ~3e8 steps
 // (ledger D55: the old 3e7 budget silently truncated the golden at fsck).
 const steps = m.run(300000000, 300000000);
 
