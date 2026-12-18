@@ -21,6 +21,8 @@
  *                 stdin the console is interactive (type at the prompt,
  *                 Ctrl-C quits)
  * Module: const { Machine, loadIncludes } = require("./mensch.js")
+ * Machine's optional third argument { rtcSeconds } fixes the boot clock in
+ * seconds since 2000-01-01 UTC; otherwise reset samples the host clock.
  */
 "use strict";
 const fs = require("fs");
@@ -143,10 +145,13 @@ class CH376 {
 /* ---------- machine: bus + CPU ------------------------------------------ */
 const C = 0x01, Z = 0x02, I = 0x04, D = 0x08, XF = 0x10, M = 0x20, V = 0x40, N = 0x80;
 const CYCLES_PER_TICK = 36864;   // 3.6864 MHz / 100 Hz (§18: T1 = tick)
+const MENSCH_EPOCH_MS = Date.UTC(2000, 0, 1);
+const BOOT_TIME = 0x0D08, BOOT_TIME_MAGIC = 0x0D0C;
 
 class Machine {
-  constructor(K, sdImage) {
+  constructor(K, sdImage, { rtcSeconds } = {}) {
     this.K = K;
+    this.rtcSeconds = rtcSeconds;
     this.mem = new Uint8Array(0x1000000);      // CS5B: $000000-$0FFFFF linear SRAM
     this.iram = new Uint8Array(0x200);         // internal 512 B SRAM, bank 0 $0000-$01FF
     this.flash = new Uint8Array(0x20000);       // 39SF010A 128Kx8
@@ -224,6 +229,12 @@ class Machine {
   getC() { return (this.p & C) !== 0; }
 
   reset() {
+    const seconds = this.rtcSeconds ?? Math.floor((Date.now() - MENSCH_EPOCH_MS) / 1000);
+    if (!Number.isInteger(seconds) || seconds < 0 || seconds > 0xFFFFFFFF)
+      throw new RangeError("RTC time must fit unsigned 32-bit seconds since 2000-01-01 UTC");
+    this.write16(BOOT_TIME, seconds & 0xFFFF);
+    this.write16(BOOT_TIME + 2, Math.floor(seconds / 0x10000));
+    this.write16(BOOT_TIME_MAGIC, 0x6D74);
     this.p |= I;
     this.dbr = 0; this.pbr = 0;
     this.pc = this.read16(this.K.VEC_RESET);

@@ -90,6 +90,9 @@ for f in \
   tests/t02utils.js \
   tests/t02cp.js \
   tests/t02fs32.js \
+  tests/t02mtime.t65 \
+  tests/t02mtime.js \
+  tests/t02sources.js \
   tests/t02sys.js \
   tests/t02for.js \
   tests/input/t02for.txt \

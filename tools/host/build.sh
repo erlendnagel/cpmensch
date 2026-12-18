@@ -49,13 +49,7 @@ for a in src/applets/*.asm src/shell/*.asm; do
   "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
   APPLETS="$APPLETS $n=build/$n.x65"
-  # Keep large source blobs out of the fixed 8 MiB development image; hd6fs
-  # itself supports up to 8455680 B per file, but allocates in 4 KiB chunks.
-  if [ "$(wc -c < "$a")" -le 67072 ]; then
-    SRCS="$SRCS src/$n.asm=$a"
-  else
-    echo "build: src/$n.asm too large for the image (>$(echo 67072)), skipped"
-  fi
+  SRCS="$SRCS src/$n.asm=$a"
 done
 # acceptance-test applets (canvas 26c .t65 scripts): built to build/<n>.x65
 # for the tests/ drivers; never packed into the golden sd.img.
@@ -408,7 +402,7 @@ for a in src/libc/*.asm; do
   [ -f "$a" ] || continue
   LIBC="$LIBC src/libc_$(basename "$a")=$a"
 done
-python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
   "tmp/t05rng.asm=tests/input/t05rng.asm" \
