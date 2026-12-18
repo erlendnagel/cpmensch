@@ -51,6 +51,30 @@ for a in src/applets/*.asm src/shell/*.asm; do
   APPLETS="$APPLETS $n=build/$n.x65"
   SRCS="$SRCS src/$n.asm=$a"
 done
+# Bootstrap the shipped library with the native assembler and archiver.
+cat > build/syscall-build.cmd <<'CMDEOF'
+asm816 < /src/sysio.asm > /tmp/io.o65
+echo I$?
+asm816 < /src/syspath.asm > /tmp/path.o65
+echo P$?
+asm816 < /src/sysdir.asm > /tmp/dir.o65
+echo D$?
+asm816 < /src/sysproc.asm > /tmp/proc.o65
+echo R$?
+cd /tmp
+echo C$?
+ar c /lib/syscall.a65 io.o65 path.o65 dir.o65 proc.o65
+echo A$?
+echo SYSBUILDEND
+CMDEOF
+python3 tools/host/mksd.py build/syscall-build.img 8192 \
+  "bin/main.x65=build/sh.x65" "bin/sh.x65=build/sh.x65" \
+  "bin/asm816.x65=build/asm816.x65" "bin/ar.x65=build/ar.x65" \
+  "src/sysio.asm=src/libc/sysio.asm" "src/syspath.asm=src/libc/syspath.asm" \
+  "src/sysdir.asm=src/libc/sysdir.asm" "src/sysproc.asm=src/libc/sysproc.asm" \
+  "tmp/build.cmd=build/syscall-build.cmd"
+node tools/host/build-syscall.js
+
 # acceptance-test applets (canvas 26c .t65 scripts): built to build/<n>.x65
 # for the tests/ drivers; never packed into the golden sd.img.
 for t in tests/*.t65; do
@@ -348,18 +372,17 @@ echo X$?
 echo DONE
 CMDEOF
 # Phase 3 step 6g script (tests/t06lsc.js): compile a small C tool (ls) with
-# the on-target cc816, shim syscalls via asm816'd sys816.asm, link with ld816
-# + crt0, run it: it must list the cwd and exit 0.
+# the on-target cc816 and the shipped syscall library.
 cat > build/t06lsc.cmd <<'CMDEOF'
 cc816 < /tmp/lsc.c > /tmp/ls.s
 echo C$?
 asm816 < /tmp/ls.s > /tmp/ls.o65
 echo A$?
-asm816 < /tmp/sys816.asm > /tmp/sys.o65
+ar t /lib/syscall.a65 > /tmp/syslist
 echo S$?
 asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
 echo R$?
-ld816 /tmp/crt0.o65 /tmp/sys.o65 /tmp/ls.o65 > /o
+ld816 /tmp/crt0.o65 /tmp/ls.o65 /lib/syscall.a65 > /o
 echo L$?
 cp /o /bin/lsc.x65
 echo K$?
@@ -375,19 +398,82 @@ cc816 < /tmp/argt.c > /tmp/a.s
 echo C$?
 asm816 < /tmp/a.s > /tmp/a.o65
 echo A$?
-asm816 < /tmp/sys816.asm > /tmp/s.o65
+ar t /lib/syscall.a65 > /tmp/syslist
 echo S$?
 asm816 < /src/libc_string.asm > /tmp/t.o65
 echo T$?
 asm816 < /src/libc_crt0.asm > /tmp/c.o65
 echo R$?
-ld816 /tmp/c.o65 /tmp/s.o65 /tmp/t.o65 /tmp/a.o65 > /o
+ld816 /tmp/c.o65 /tmp/t.o65 /tmp/a.o65 /lib/syscall.a65 > /o
 echo L$?
 cp /o /bin/argt.x65
 echo K$?
 argt alpha beta
 echo E$?
 echo DONE
+CMDEOF
+cat > build/t06syscall.cmd <<'CMDEOF'
+cc816 < /tmp/t06syscall.c > /tmp/sc.s
+echo C$?
+asm816 < /tmp/sc.s > /tmp/sc.o65
+echo A$?
+asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
+echo R$?
+ld816 /tmp/crt0.o65 /tmp/sc.o65 /lib/syscall.a65 > /o
+echo L$?
+cp /o /bin/sct.x65
+echo K$?
+sct
+echo E$?
+cc816 < /tmp/t06sysproc.c > /tmp/sp.s
+echo B$?
+asm816 < /tmp/sp.s > /tmp/sp.o65
+echo F$?
+ld816 /tmp/crt0.o65 /tmp/sp.o65 /lib/syscall.a65 > /o
+echo G$?
+cp /o /bin/spt.x65
+echo H$?
+spt
+echo J$?
+cc816 < /tmp/t06sysipc.c > /tmp/si.s
+echo M$?
+asm816 < /tmp/si.s > /tmp/si.o65
+echo N$?
+ld816 /tmp/crt0.o65 /tmp/si.o65 /lib/syscall.a65 > /o
+echo O$?
+cp /o /bin/sit.x65
+echo P$?
+sit
+echo Q$?
+cc816 < /tmp/t06syschild.c > /tmp/ch.s
+echo T$?
+asm816 < /tmp/ch.s > /tmp/ch.o65
+echo U$?
+ld816 /tmp/crt0.o65 /tmp/ch.o65 > /o
+echo V$?
+cp /o /bin/chd.x65
+echo W$?
+cc816 < /tmp/t06sysargv.c > /tmp/sv.s
+echo X$?
+asm816 < /tmp/sv.s > /tmp/sv.o65
+echo Y$?
+ld816 /tmp/crt0.o65 /tmp/sv.o65 /lib/syscall.a65 > /o
+echo Z$?
+cp /o /bin/svt.x65
+echo D$?
+svt
+echo S$?
+cc816 < /tmp/t06sysbound.c > /tmp/sb.s
+echo B$?
+asm816 < /tmp/sb.s > /tmp/sb.o65
+echo F$?
+ld816 /tmp/crt0.o65 /tmp/sb.o65 /lib/syscall.a65 > /o
+echo G$?
+cp /o /bin/sbt.x65
+echo H$?
+sbt
+echo J$?
+echo SYSCALLEND
 CMDEOF
 # boot script (Phase 2): /etc/rc.cmd runs once at shell startup (5 commands,
 # Phase 2 step 6 acceptance)
@@ -402,7 +488,7 @@ for a in src/libc/*.asm; do
   [ -f "$a" ] || continue
   LIBC="$LIBC src/libc_$(basename "$a")=$a"
 done
-python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=build/syscall.a65" "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
   "tmp/t05rng.asm=tests/input/t05rng.asm" \
@@ -417,7 +503,8 @@ python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "etc/rc.cmd=build/r
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/t05cj.c=tests/input/t05cj.c" "tmp/t05ck.c=tests/input/t05ck.c" "tmp/t05cl.c=tests/input/t05cl.c" "tmp/t05cm.c=tests/input/t05cm.c" "tmp/t05cn.c=tests/input/t05cn.c" "tmp/t05co.c=tests/input/t05co.c" "tmp/t05cp.c=tests/input/t05cp.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" $LIBC $DOCS
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/t05cj.c=tests/input/t05cj.c" "tmp/t05ck.c=tests/input/t05ck.c" "tmp/t05cl.c=tests/input/t05cl.c" "tmp/t05cm.c=tests/input/t05cm.c" "tmp/t05cn.c=tests/input/t05cn.c" "tmp/t05co.c=tests/input/t05co.c" "tmp/t05cp.c=tests/input/t05cp.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" \
+  "tmp/t06syscall.c=tests/input/t06syscall.c" "tmp/t06sysproc.c=tests/input/t06sysproc.c" "tmp/t06sysipc.c=tests/input/t06sysipc.c" "tmp/t06syschild.c=tests/input/t06syschild.c" "tmp/t06sysargv.c=tests/input/t06sysargv.c" "tmp/t06sysbound.c=tests/input/t06sysbound.c" "tmp/sc.cmd=build/t06syscall.cmd" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img
 python3 tools/host/mksd.py build/t05bigar.img 8192 \
   "bin/main.x65=build/sh.x65" "bin/sh.x65=build/sh.x65" \

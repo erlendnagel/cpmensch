@@ -2574,3 +2574,16 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   descriptor cleanup preserve their loop indices.
 - `t02pipe` checks slot reuse across sequential pipelines and ring wrap with
   a 1664-byte file.
+
+## D151 — C-callable system-call library (2026-12-18)
+
+- Build `/lib/syscall.a65` with the native assembler and archiver, using four
+  indexed object members for file, pathname, directory and process calls.
+  Link `crt0` first and the library after the C object. Increase ld816's
+  export capacity to 32 so C programs can pull all four groups.
+- Path calls and getwd stage bank-zero kernel buffers on the stack; C-facing
+  buffers remain image-bank-relative. Path staging detects overlong names.
+  Yield and sleep preserve DBR across scheduler transitions.
+- Regression: t06lsc and t06arg link the shipped archive. t06syscall compiles
+  C programs on target and exercises file and directory operations, errors,
+  pipe I/O, process creation and waiting, yielding, sleep, and exit.
