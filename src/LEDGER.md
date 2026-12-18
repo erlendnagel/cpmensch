@@ -2545,3 +2545,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Kernel ABI note: syscall buffer pointers are caller-DBR-relative, so C locals
   (bank-0 stack) must not be passed to _swrite etc.; use globals (image bank).
 - Regression: t06arg + t06lsc byte-exact; full rebuild.sh green (26 tests).
+
+## D149 — streamed archives and indexed library linking (2026-12-17)
+
+- `ar` no longer buffers entire members or archives. It creates version 2
+  `.a65` files with u32 member sizes and an export index mapping names to
+  absolute member offsets and sizes; listing and extraction still accept v1.
+  Extraction stages paths before the DP fd table and rejects traversal names.
+- `ld816` searches v2 indexes for unresolved symbols, repeatedly pulling
+  required members, then streams object sections and relocated output through
+  512-byte windows. Its previous 2 KiB object and 4 KiB output buffers are gone;
+  the one-bank image, module-count and symbol-table limits remain.
+- Full pipe writes can return EAGAIN. Both tools retry after yielding, saving
+  DBR across the scheduler's yield path, which otherwise resumes with DBR zero.
+  The pipe copy loops now transfer one byte per iteration rather than
+  overwriting the next ring or caller-buffer byte, and wrap to the correct
+  ring for nonzero pipe IDs.
+- Regression: t05ar checks the index and links through a library.
+  t05bigarchive covers a 147 KiB archive, u32 offsets, object tables past
+  64 KiB, reverse-order transitive dependencies, relocations crossing a
+  512-byte output boundary, a backpressured pipe, and malformed inputs.

@@ -6154,25 +6154,19 @@ krp_n: sta K_P0                ; n
         ldy #0
 krp_l:  cpy K_P0
         bcs krp_ld
+        sep #$20
         lda [K_PTR]
         sta [K_PTR2]
+        rep #$20
         inc K_PTR
         lda K_PTR
         and #$00FF
         bne krp_a
-        lda K_L5                ; ring wrap: snap hi back to $A0+id, lo = 0 (ledger D73:
-        asl a                   ; the 3-byte carry ran into the next pipe's ring)
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
+        lda K_L5                ; ring wrap: PIPERINGS + id*256
+        xba
+        and #$FF00
         clc
-        adc #$A0
-        sta K_PTR+1
-        lda #0
+        adc #PIPERINGS
         sta K_PTR
 krp_a:  inc K_PTR2
         bne krp_b
@@ -6425,7 +6419,8 @@ kw_pipe:
         cmp K_P7
         bcc kwp_n
         lda K_P7
-        beq kwp_block
+        bne kwp_n
+        jmp kwp_block
 kwp_n: sta K_P0                ; n
         ; copy buf -> ring[tail..]
         jsr get_dbr
@@ -6450,25 +6445,19 @@ kwp_n: sta K_P0                ; n
         ldy #0
 kwp_l:  cpy K_P0
         bcs kwp_ld
+        sep #$20
         lda [K_PTR2]
         sta [K_PTR]
+        rep #$20
         inc K_PTR
         lda K_PTR
         and #$00FF
         bne kwp_a
-        lda K_L5                ; ring wrap: snap hi back to $A0+id, lo = 0 (ledger D73)
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
+        lda K_L5                ; ring wrap: PIPERINGS + id*256
+        xba
+        and #$FF00
         clc
-        adc #$A0
-        sta K_PTR+1
-        lda #0
+        adc #PIPERINGS
         sta K_PTR
 kwp_a:  inc K_PTR2
         bne kwp_b

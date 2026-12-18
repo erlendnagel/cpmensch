@@ -40,6 +40,8 @@ for f in \
   tests/t05cpp.js \
   tests/t05ld.js \
   tests/t05ar.js \
+  tests/t05bigarchive.js \
+  tests/input/t05libdep.asm \
   tests/input/t05ar.txt \
   tests/golden/t05ar.console.txt \
   tests/t05lib.js \
