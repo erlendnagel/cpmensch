@@ -83,9 +83,9 @@ void print_entry(char *b, int long_fmt) {
         _swrite(1, " ", 1);
     }
 
-    nlen = 0;
-    while (nlen < 16 && b[nlen] != 0) nlen = nlen + 1;
-    _swrite(1, b, nlen);
+    nlen = b[0];
+    if (nlen > 28) nlen = 28;
+    _swrite(1, b + 4, nlen);
     put_crlf();
 }
 

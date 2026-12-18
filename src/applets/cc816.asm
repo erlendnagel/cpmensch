@@ -1319,8 +1319,6 @@ emit_init_store:
         clc
         adc init_index & $ffff
 eis_offset:
-        pha
-        pla
         jsr emit_fp_plus
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
@@ -1772,7 +1770,6 @@ pd_ok:  jsr lexer_next_token
         clc
         rts
 pd_err: jmp fail_syntax
-        rts
 
 ; -------------------------------------------------------------------
 ; statements
@@ -1831,13 +1828,14 @@ ps_maybe_label:
         bne psml_no
         ; label definition: name is in pb_str
         ldy #0
+        sep #$20
 psml_cp: lda pb_str & $ffff,y
         sta cur_tok_str & $ffff,y
         beq psml_cd
         iny
-        cpy #31
-        bcc psml_cp
-psml_cd: jsr lab_lookup            ; A = label id (created if new)
+        bra psml_cp
+psml_cd: rep #$30
+        jsr lab_lookup            ; A = label id (created if new)
         jsr emit_label_here
         jsr lexer_next_token      ; past ':'
         jsr parse_stmt            ; the labeled statement
@@ -1900,16 +1898,15 @@ ll_new: lda lab_cnt & $ffff
         adc #(lab_names & $ffff)
         tax                     ; X = &lab_names[lab_cnt]
         ldy #0
-ll_cp:  lda cur_tok_str & $ffff,y
         sep #$20
+ll_cp:  lda cur_tok_str & $ffff,y
         sta a:$0000,x
-        rep #$30
         beq ll_cd
         inx
         iny
-        cpy #31
-        bcc ll_cp
-ll_cd:  jsr emit_new_label      ; A = new id
+        bra ll_cp
+ll_cd:  rep #$30
+        jsr emit_new_label      ; A = new id
         pha
         lda lab_cnt & $ffff
         asl a
@@ -2279,12 +2276,14 @@ psf_cond_done:
         lda cur_tok & $ffff
         sta save_tok & $ffff
         ldy #0
+        sep #$20
 psf_scp: lda cur_tok_str & $ffff,y
         sta save_str & $ffff,y
         beq psf_sdn
         iny
         bra psf_scp
 psf_sdn:
+        rep #$30
         lda incr_pos & $ffff
         sta src_pos & $ffff
         stz pb_valid & $ffff
@@ -2300,12 +2299,14 @@ psf_sdn:
         lda save_tok & $ffff
         sta cur_tok & $ffff
         ldy #0
+        sep #$20
 psf_rcp: lda save_str & $ffff,y
         sta cur_tok_str & $ffff,y
         beq psf_rdn
         iny
         bra psf_rcp
 psf_rdn:
+        rep #$30
         jsr loop_peek_top
         jsr emit_jmp
         jsr loop_peek_brk
@@ -2558,15 +2559,14 @@ rng0_1117:
         ; save LHS name to var_name_sv (pushback pb_str may be clobbered
         ; by nested lexer_save calls while parsing the rhs)
         ldy #0
+        sep #$20
 pa_sv:  lda cur_tok_str & $ffff,y
-        and #$00FF
         sta var_name_sv & $ffff,y
         beq pa_svd
         iny
-        cpy #31
-        bcc pa_sv
-        stz var_name_sv+31 & $ffff
+        bra pa_sv
 pa_svd:
+        rep #$30
         jsr lexer_save
         jsr lexer_next_token
         lda cur_tok & $ffff
@@ -2598,7 +2598,9 @@ pa_psh: lda var_name_sv & $ffff,y
         jsr parse_assign              ; A = value
         ldy #0
 pa_pop: pla
+        sep #$20
         sta var_name_sv & $ffff,y
+        rep #$30
         iny
         cpy #32
         bne pa_pop
@@ -2620,14 +2622,14 @@ pac_psh: lda var_name_sv & $ffff,y
         bpl pac_psh
         ; load var value first
         ldy #0
+        sep #$20
 pac_cp: lda var_name_sv & $ffff,y
-        and #$00FF
         sta cur_tok_str & $ffff,y
         beq pac_cpd
         iny
-        cpy #31
-        bcc pac_cp
+        bra pac_cp
 pac_cpd:
+        rep #$30
         jsr add_var_lookup
         bcs pac_err
         sta cur_slot & $ffff
@@ -2645,7 +2647,9 @@ pac_cpd:
         jsr emit_binop_lvl          ; A = var OP rhs
         ldy #0
 pac_pop: pla
+        sep #$20
         sta var_name_sv & $ffff,y
+        rep #$30
         iny
         cpy #32
         bne pac_pop
@@ -2692,14 +2696,14 @@ pa_arr_as:
         jsr lexer_next_token       ; cur = '['
 pa_arr_go:
         ldy #0
+        sep #$20
 paar_cp: lda var_name_sv & $ffff,y
-        and #$00FF
         sta cur_tok_str & $ffff,y
         beq paar_cpd
         iny
-        cpy #31
-        bcc paar_cp
+        bra paar_cp
 paar_cpd:
+        rep #$30
         jsr add_var_lookup
         bcs paar_err
         sta cur_slot & $ffff
@@ -3054,25 +3058,24 @@ pu_addr: jsr lexer_next_token
         jmp pua_err
 pua_ident:
         ldy #0
+        sep #$20
 pua_sv: lda cur_tok_str & $ffff,y
-        and #$00FF
         sta var_name_sv & $ffff,y
         beq pua_svd
         iny
-        cpy #31
-        bcc pua_sv
-        stz var_name_sv+31 & $ffff
+        bra pua_sv
 pua_svd:
+        rep #$30
         jsr lexer_next_token
         ldy #0
+        sep #$20
 pua_cp: lda var_name_sv & $ffff,y
-        and #$00FF
         sta cur_tok_str & $ffff,y
         beq pua_cpd
         iny
-        cpy #31
-        bcc pua_cp
+        bra pua_cp
 pua_cpd:
+        rep #$30
         jsr add_var_lookup
         bcs pua_err
         sta cur_slot & $ffff
@@ -3278,15 +3281,14 @@ pp_str: jsr emit_strlit
 pp_var: ; save ident name in var_name_sv (NOT the pushback: an enclosing
         ; assignment reads pb_str in emit_store_var_pb)
         ldy #0
+        sep #$20
 ppv_sv: lda cur_tok_str & $ffff,y
-        and #$00FF
         sta var_name_sv & $ffff,y
         beq ppv_svd
         iny
-        cpy #31
-        bcc ppv_sv
-        stz var_name_sv+31 & $ffff
+        bra ppv_sv
 ppv_svd:
+        rep #$30
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_LPAREN
@@ -3294,14 +3296,14 @@ ppv_svd:
         jmp pp_call
 ppv_nc: ; plain variable: restore name into cur_tok_str and look up
         ldy #0
+        sep #$20
 ppv_rs: lda var_name_sv & $ffff,y
-        and #$00FF
         sta cur_tok_str & $ffff,y
         beq ppv_rsd
         iny
-        cpy #31
-        bcc ppv_rs
+        bra ppv_rs
 ppv_rsd:
+        rep #$30
         jsr add_var_lookup
         bcc ppv_1
         jmp fail_syntax
@@ -3958,8 +3960,6 @@ emit_addr_global:
 emit_addr_local:
         pha
         jsr slot_off16
-        pha
-        pla
         jsr emit_fp_plus
         pla
         rts
@@ -3988,8 +3988,6 @@ elv32_g:
 ; emit_load_local32: A=slot -> A=lo, X=hi
 emit_load_local32:
         jsr slot_off16             ; (slot also in tmp_r; stack must stay balanced)
-        pha
-        pla
         jsr emit_fp_plus
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
@@ -4076,8 +4074,6 @@ esv32_g:
 ; emit_store_local32: A=slot; value on stack [hi][lo] (top=lo)
 emit_store_local32:
         jsr slot_off16             ; (slot also in tmp_r; stack must stay balanced)
-        pha
-        pla
         jsr emit_fp_plus
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
@@ -4226,6 +4222,7 @@ eb_add: ldx #(as_stx_tmp & $ffff)
         ldx #(as_adc_mem & $ffff)
         ldy #as_adc_mem_len
         jmp write_out
+; Runtime A = rhs and X = lhs; negate rhs - lhs to obtain lhs - rhs.
 eb_sub: ldx #(as_stx_tmp & $ffff)
         ldy #as_stx_tmp_len
         jsr write_out
@@ -5234,10 +5231,13 @@ avl_cm: lda (tmp_a & $ffff),y
         cmp cur_tok_str & $ffff,y
         bne avl_next
         iny
+        cpy #VAR_LEN-1
+        beq avl_match
         bra avl_cm
 avl_cend:
         lda cur_tok_str & $ffff,y
         bne avl_next
+avl_match:
         rep #$30
         lda var_idx & $ffff
         clc
@@ -5261,12 +5261,14 @@ lexer_save:                     ; push current token
         lda src_pos & $ffff
         sta pb_pos & $ffff
         ldy #0
+        sep #$20
 ls_cp:  lda cur_tok_str & $ffff,y
         sta pb_str & $ffff,y
         beq ls_cpd
         iny
         bra ls_cp
-ls_cpd: lda #1
+ls_cpd: rep #$30
+        lda #1
         sta pb_valid & $ffff
         rts
 
@@ -5276,12 +5278,14 @@ lexer_restore:
         lda pb_pos & $ffff
         sta src_pos & $ffff
         ldy #0
+        sep #$20
 lr_cp:  lda pb_str & $ffff,y
         sta cur_tok_str & $ffff,y
         beq lr_done
         iny
         bra lr_cp
-lr_done: stz pb_valid & $ffff
+lr_done: rep #$30
+        stz pb_valid & $ffff
         rts
 
 lexer_next_token:
@@ -5936,14 +5940,15 @@ li_l:   jsr l_peek_ch
         jsr l_is_ident_char
         bcc li_done
         lda cur_tok_len & $ffff
-        cmp #32
-        bcs li_done
+        cmp #31
+        bcs li_skip
         lda tmp_a & $ffff
         ldx cur_tok_len & $ffff
         sep #$20
         sta cur_tok_str & $ffff,x
         rep #$30
         inc cur_tok_len & $ffff
+li_skip:
         inc src_pos & $ffff
         bra li_l
 li_done: ldx cur_tok_len & $ffff
@@ -6428,8 +6433,6 @@ emit_fn_header:                 ; per function: .global _name / _name:
         jsr write_out
         clc
         rts
-        clc
-        rts
 
 emit_prologue:
         ; lda _fp / pha / tsc / sta _fp ; if frame>0: sec / sbc #frame / tcs
@@ -6487,21 +6490,11 @@ emit_jmp:                       ; A = label id
 emit_jmp_label:
         jmp emit_jmp
 
-emit_cond_false_jmp:            ; A = cond; emits cmp #0 / beq Lc<id> (id in A on entry? no:)
-        ; caller passes label id in A before? We use lbl arg in A on entry to
-        ; emit_cond_false_jmp? Redefine: on entry A = cond value, label id in
-        ; cond_lbl cell. Emits: pha? -- cond in A; cmp #0; beq Lc<cond_lbl>
-        sta tmp_a & $ffff               ; save cond (cmp clobbers A)
+emit_cond_false_jmp:            ; runtime A = condition; cond_lbl = false target
         jsr emit_cond_pre
         ldx #(as_cmp0 & $ffff)
         ldy #as_cmp0_len
         jsr write_out
-        lda tmp_a & $ffff
-        cmp #0
-        beq ecf_taken
-        ; cond nonzero: fall through (no jump) -- but we always emit the beq;
-        ; the branch is emitted unconditionally as text, so always emit:
-ecf_taken:
         ; range-safe: the loop/if exit label may be >127 B away, so a short
         ; beq would overflow; emit bne Lskip / jmp Lend / Lskip: instead
         jsr emit_new_label
@@ -6574,8 +6567,6 @@ emit_fp_plus:
 emit_load_local:                ; A = slot -> emits load; runtime value in A
         pha
         jsr slot_off16
-        pha
-        pla
         jsr emit_fp_plus
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
@@ -6589,8 +6580,6 @@ emit_load_local:                ; A = slot -> emits load; runtime value in A
 emit_store_local:               ; A = slot; runtime value on top of stack
         pha
         jsr slot_off16
-        pha
-        pla
         jsr emit_fp_plus
         ldx #(as_tax & $ffff)
         ldy #as_tax_len
@@ -6606,14 +6595,15 @@ emit_store_local:               ; A = slot; runtime value on top of stack
 
 emit_store_var_pb:              ; runtime value in A (X=hi if 32-bit); store to var in var_name_sv
         ldy #0
+        sep #$20
 esvp_cp:
         lda var_name_sv & $ffff,y
-        and #$00FF
         sta cur_tok_str & $ffff,y
         beq esvp_cd
         iny
         bra esvp_cp
 esvp_cd:
+        rep #$30
         jsr add_var_lookup
         bcc esvp_1
         jmp fail_syntax

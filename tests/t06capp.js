@@ -28,7 +28,7 @@ try {
     steps += m.run(1000000, 1000000);
   }
   const transcript = Buffer.from(m.uart.console).toString("latin1");
-  if (m.halted || !transcript.includes("\r\nR42\r\nCAPPEND\r\n")) {
+  if (m.halted || !transcript.includes("\r\nbootR42\r\nCAPPEND\r\n")) {
     throw new Error(`target-built applet failed: ${transcript.slice(-1000)}`);
   }
   const previous = fs.readFileSync(output);
@@ -51,7 +51,37 @@ try {
       !fs.readFileSync(output).equals(previous)) {
     throw new Error("failed target link did not preserve the previous output");
   }
-  console.log("t06capp: PASS (native compile, syscall link, execution, failure handling)");
+  const lsc = path.join(work, "lsc.x65");
+  execFileSync(process.execPath, ["tools/host/build-c-applet.js", "src/applets/lsc.c", lsc], {
+    cwd: root, stdio: "pipe",
+  });
+  const names = [
+    "ar.x65", "asm816.x65", "cat.x65", "cc816.x65", "cp.x65", "cpp.x65",
+    "crc32.x65", "date.x65", "fsck.x65", "hd.x65", "head.x65", "hello.x65",
+    "ld816.x65", "ls.x65", "make.x65", "mem.x65", "mkdir.x65", "mv.x65",
+    "pas816.x65", "ps.x65", "rm.x65", "rmdir.x65", "sleep.x65", "strings.x65",
+    "strip.x65", "type.x65", "wc.x65", "sh.x65", "lsc.x65", "t.rc",
+  ];
+  fs.writeFileSync(cmd, "lsc /bin\necho L$?\necho LSCEND\n");
+  execFileSync("python3", ["tools/host/mksd.py", image, "8192",
+    "bin/main.x65=build/sh.x65",
+    ...names.map(name => `bin/${name}=${name === "lsc.x65" ? lsc : "build/sh.x65"}`),
+    `tmp/test.cmd=${cmd}`], { cwd: root, stdio: "pipe" });
+  const lm = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(image)));
+  lm.loadFlashPage0(fs.readFileSync(path.join(root, "build/kernel.bin")));
+  lm.uart.inject(Buffer.from("/tmp/test.cmd\n"));
+  lm.reset();
+  steps = 0;
+  while (steps < 30000000 && !lm.halted &&
+         !Buffer.from(lm.uart.console).includes(Buffer.from("LSCEND\r\n"))) {
+    steps += lm.run(1000000, 1000000);
+  }
+  const listing = Buffer.from(lm.uart.console).toString("latin1");
+  const expected = ["main.x65", ...names, "L0", "LSCEND"].join("\r\n") + "\r\n";
+  if (lm.halted || !listing.includes(expected)) {
+    throw new Error(`lsc /bin failed: ${listing.slice(-2000)}`);
+  }
+  console.log("t06capp: PASS (native compile, syscall link, execution, failure handling, lsc /bin)");
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }
