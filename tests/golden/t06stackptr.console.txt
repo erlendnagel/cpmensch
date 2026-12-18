@@ -12,6 +12,8 @@ P0
 T0
 C0
 A0
+D0
+E0
 L0
 R42
 ld816: C image exceeds $BFFF

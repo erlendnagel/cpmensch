@@ -32,11 +32,34 @@ __snonblock:
 __sclose:
         lda 3,s
         cop #62
-        bcs io_error
+        bcc sclose_ok
+        jmp io_error
+sclose_ok:
         lda #0
         rts
 
 __sread:
+        lda 5,s
+        cmp #$c000
+        bcc sread_image
+        and #$7fff
+        tax
+        lda 3,s
+        tay
+        phb
+        sep #$20
+        lda #0
+        pha
+        plb
+        rep #$30
+        lda 8,s
+        cop #64
+        tax
+        plb
+        txa
+        bcs io_error
+        rts
+sread_image:
         lda 3,s
         tay
         lda 5,s
@@ -47,6 +70,27 @@ __sread:
         rts
 
 __swrite:
+        lda 5,s
+        cmp #$c000
+        bcc swrite_image
+        and #$7fff
+        tax
+        lda 3,s
+        tay
+        phb
+        sep #$20
+        lda #0
+        pha
+        plb
+        rep #$30
+        lda 8,s
+        cop #66
+        tax
+        plb
+        txa
+        bcs io_error
+        rts
+swrite_image:
         lda 3,s
         tay
         lda 5,s

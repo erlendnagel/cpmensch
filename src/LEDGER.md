@@ -2838,3 +2838,28 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   arguments and returns, local-array decay, char/word loads and stores, and
   pointer arithmetic return 42. A synthetic valid 60,001-byte C object is
   rejected with status 2. No full build was run.
+
+## D161 — cc816 Step G2: tagged stack buffers for syscall I/O (2026-12-18)
+
+- Symptom: G1 generic dereferences worked, but `_sread(fd, &ch, 1)` returned
+  one while leaving the local `ch` unchanged; the global-buffer control
+  passed. Root cause: `__sread`/`__swrite` passed the tagged stack offset to
+  the kernel with the image DBR, so the transfer targeted the image bank.
+- The wrappers now detect bit 15, clear it, save the image DBR with `PHB`,
+  and select bank 0 with an 8-bit zero `PHA`/`PLB` pair. The saved byte
+  shifts stack arguments by one, so `fd` is reloaded from `8,s` after the
+  mode restore. After the COP, X preserves the result while `PLB` restores
+  the image DBR; A and Carry then follow the existing success/error contract.
+  Image-pointer paths are unchanged. `__sclose` uses a local error-branch
+  trampoline because the added code moved `io_error` out of short range.
+- Other path, output-array, status-pointer, and handwritten assembly
+  contracts remain image-bank-only until separately made tag-aware.
+- The acceptance program is split into two C objects to remain below
+  `asm816`'s 256-symbol limit; their cross-object helper name also respects
+  `ld816`'s 12-character undefined-reference limit.
+- Verified: `node tests/t06stackptr.js` passes with 675 console bytes
+  byte-exact in 86,000,000 steps. Coverage includes the G1 pointer checks,
+  global read/write controls, the exact `read_line_fd` local-`ch` pattern,
+  forwarded pointers, caller-local arrays, EOF, invalid-fd error returns,
+  DBR restoration, tagged write read-back, close errors, and the oversize
+  image rejection. No full build was run.

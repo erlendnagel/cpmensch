@@ -87,10 +87,13 @@ functions directly; integer arguments and return values are 16-bit. Except
 | `_syield()`, `_ssleep(ticks)` | Yield or sleep in kernel ticks; return zero. |
 | `_sexit(status)` | Terminate the process without returning. |
 
-Buffers, paths, output arrays and status pointers must point into the C image
-bank (for example, global arrays), not stack locals. Pathnames are copied to
-bank zero and must contain a NUL within 128 bytes. Nonblocking I/O can return
-`-1` with errno 11 (`EAGAIN`); callers must handle retries and short writes.
+`_sread` and `_swrite` accept image-bank buffers and cc816 tagged stack
+buffers, including `&local`, local arrays, and pointers forwarded through C
+functions. Other buffers, paths, output arrays and status pointers must point
+into the C image bank (for example, global arrays), not stack locals.
+Pathnames are copied to bank zero and must contain a NUL within 128 bytes.
+Nonblocking I/O can return `-1` with errno 11 (`EAGAIN`); callers must handle
+retries and short writes.
 
 ### `IO_OPEN` (60) — Open a File
 Opens the file specified by a bank-0 absolute pathname.

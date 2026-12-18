@@ -55,10 +55,12 @@ comment of `src/shell/sh.asm`):
 C pointers use the same word-sized representation across calls. Image
 pointers are DBR offsets below `$C000`. A pointer produced from a task
 stack address (`$4000`–`$7FFF`) has bit 15 set (`$C000`–`$FFFF`);
-generated C dereferences clear that bit and access bank 0. Handwritten
-assembly receiving a C pointer must perform the same tag check or
-explicitly restrict its contract to image pointers. `ld816` rejects
-C images larger than `$C000` bytes so the two ranges cannot alias.
+generated C dereferences clear that bit and access bank 0. The cc816
+`_sread`/`_swrite` wrappers also decode the tag and run the COP with DBR 0
+for stack buffers. Other handwritten assembly receiving a C pointer must
+perform the same tag check or explicitly restrict its contract to image
+pointers. `ld816` rejects C images larger than `$C000` bytes so the two
+ranges cannot alias.
 
 ## 3. The COP syscall mechanism (canvas §15)
 

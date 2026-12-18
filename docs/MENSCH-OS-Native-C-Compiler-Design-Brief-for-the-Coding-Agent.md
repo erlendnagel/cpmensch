@@ -68,7 +68,10 @@ single 64 KB bank, addressed via DBR/PBR within that bank. Therefore:
   `$4000`–`$7FFF`; taking a stack address sets bit 15, representing it as
   `$C000`–`$FFFF`. Generated dereferences clear bit 15 and use bank-0
   long addressing for these tags, so the representation survives calls,
-  returns, and pointer arithmetic without widening stack arguments.
+  returns, and pointer arithmetic without widening stack arguments. The
+  `_sread`/`_swrite` libc wrappers decode the same tags for kernel buffers;
+  other handwritten assembly interfaces remain image-bank-only unless they
+  explicitly implement the tag check.
 - `ld816` rejects images exporting `_main` when their combined text/data
   exceeds `$C000` bytes, preventing image pointers from aliasing stack
   tags. No `far`/`huge` keywords exist; larger C images need a future

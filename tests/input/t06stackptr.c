@@ -9,7 +9,7 @@ int write_int(int *p, int v) {
 int *same_int(int *p) {
     return p;
 }
-int main(void) {
+int ptr_test(void) {
     int x;
     int y;
     int *p;
