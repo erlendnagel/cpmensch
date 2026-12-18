@@ -20,6 +20,7 @@ MAX_VARS   = 32
 MAX_FUNCS  = 32
 MAX_STRUCTS= 8
 MAX_MEMBERS= 16
+MAX_TYPEDEFS= 8
 VAR_LEN    = 16
 EAGAIN     = 11
 
@@ -106,6 +107,7 @@ TOK_KW_SHORT=65
 TOK_KW_STRUCT=66
 TOK_DOT     = 67
 TOK_ARROW   = 68
+TOK_KW_TYPEDEF= 69
 
 ; var types
 TY_INT   = 1                     ; 2 bytes
@@ -151,6 +153,7 @@ start:
         stz line_base & $ffff
         stz struct_cnt & $ffff
         stz memb_cnt & $ffff
+        stz typedef_cnt & $ffff
         jsr lexer_next_token
         jsr parse_program
         bcc pp_ok
@@ -178,6 +181,8 @@ ppf_l:  lda cur_tok & $ffff
         jmp ppf_done
 ppf_ne: jsr source_compact
         lda cur_tok & $ffff
+        cmp #TOK_KW_TYPEDEF
+        beq ppf_typedef
         cmp #TOK_KW_INT
         beq ppf_ty
         cmp #TOK_KW_VOID
@@ -194,6 +199,15 @@ ppf_ne: jsr source_compact
         beq ppf_ty
         cmp #TOK_KW_STRUCT
         beq ppf_ty
+        cmp #TOK_IDENT
+        bne ppf_ne_err
+        jsr find_typedef
+        bcs ppf_ne_err
+        bra ppf_ty
+ppf_typedef:
+        jsr parse_typedef
+        bcc ppf_l
+ppf_ne_err:
         sec
         rts
 ppf_ty: ; function def or global decl? look ahead through type and stars
@@ -225,7 +239,9 @@ ppf_look_name:
 ppf_look_err:
         jsr lexer_restore
         jsr parse_global_decl
-        bcc ppf_l
+        bcs ppf_look_fail
+        jmp ppf_l
+ppf_look_fail:
         sec
         rts
 ppf_fn: jsr lexer_restore
@@ -266,7 +282,10 @@ ppf_cp: lda cur_tok_str & $ffff,y
         sep #$20
         stz fn_name+31 & $ffff
         rep #$30
-ppf_cpd: lda var_cnt & $ffff
+ppf_cpd:
+        jsr find_typedef
+        bcc ppf_fnerr
+        lda var_cnt & $ffff
         jsr register_function
         bcc ppf_regok
         jmp ppf_err
@@ -354,7 +373,11 @@ ppf_cnt: lda cur_tok & $ffff
         beq ppf_cd
         cmp #TOK_KW_STRUCT
         beq ppf_cd
+        cmp #TOK_IDENT
         bne ppf_cnt_done
+        jsr find_typedef
+        bcs ppf_cnt_done
+        bra ppf_cd
 ppf_cd: jsr skip_decl
         bcc ppf_cnt
         sec
@@ -646,6 +669,8 @@ parse_ptr_stars:
         beq pps_ppvoid_direct
         cmp #TY_PINT
         beq pps_err
+        cmp #TY_PSTRUCT
+        beq pps_err
         cmp #TY_PPCHAR
         beq pps_err
         cmp #TY_PPVOID
@@ -708,6 +733,28 @@ pps_err:
         sec
         rts
 
+pts_typedef:
+        jsr find_typedef
+        bcs pts_no
+        sta decl_ty & $ffff
+        asl a
+        tax
+        lda typedef_aux & $ffff,x
+        sta decl_aux & $ffff
+        lda decl_ty & $ffff
+        tax
+        sep #$20
+        lda typedef_tys & $ffff,x
+        rep #$30
+        and #$00FF
+        sta decl_ty & $ffff
+        jsr lexer_next_token
+        lda decl_ty & $ffff
+        clc
+        rts
+pts_no: sec
+        rts
+
 ; parse_type_spec: cur = first type keyword -> A = TY_*, consumes type tokens
 parse_type_spec:
         stz decl_aux & $ffff    ; cleared; parse_struct_spec sets it for TY_STRUCT
@@ -728,6 +775,10 @@ parse_type_spec:
         beq pts_signed
         cmp #TOK_KW_STRUCT
         beq pts_struct
+        cmp #TOK_IDENT
+        bne pts_not_ident
+        jmp pts_typedef
+pts_not_ident:
         sec
         rts
 pts_struct:
@@ -811,6 +862,69 @@ pts_done:
         jsr lexer_next_token
         pla
         clc
+        rts
+
+find_typedef:
+        stz tmp_r & $ffff
+ft_l:   lda tmp_r & $ffff
+        cmp typedef_cnt & $ffff
+        bcs ft_no
+        lda tmp_r & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(typedef_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+ft_cmp: lda (tmp_a & $ffff),y
+        cmp cur_tok_str & $ffff,y
+        bne ft_next
+        cmp #0
+        beq ft_found
+        iny
+        cpy #VAR_LEN
+        bcc ft_cmp
+ft_found:
+        rep #$30
+        lda tmp_r & $ffff
+        clc
+        rts
+ft_next: rep #$30
+        inc tmp_r & $ffff
+        bra ft_l
+ft_no:  rep #$30
+        sec
+        rts
+
+parse_typedef:
+        jsr lexer_next_token
+        jsr parse_type_spec
+        bcs td_err
+        sta decl_ty & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        bne td_name
+        lda decl_ty & $ffff
+        jsr parse_ptr_stars
+        bcs td_err
+        sta decl_ty & $ffff
+td_name:
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        bne td_err
+        jsr add_typedef
+        bcs td_err
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne td_err
+        jsr lexer_next_token
+        clc
+        rts
+td_err: sec
         rts
 
 ; -------------------------------------------------------------------
@@ -2168,6 +2282,12 @@ pb_l:   lda cur_tok & $ffff
         beq pb_decl
         cmp #TOK_KW_STRUCT
         beq pb_decl
+        cmp #TOK_IDENT
+        bne pb_stmt
+        jsr find_typedef
+        bcs pb_stmt
+        bra pb_decl
+pb_stmt:
         jsr parse_stmt
         bcc pb_l
         sec
@@ -6268,10 +6388,64 @@ ero_tail:
 ; -------------------------------------------------------------------
 ; symbol table (locals): name -> slot index
 ; -------------------------------------------------------------------
+add_typedef:
+        lda typedef_cnt & $ffff
+        cmp #MAX_TYPEDEFS
+        bcs at_full
+        jsr find_typedef
+        bcc at_dup
+        jsr add_var_lookup
+        bcc at_dup
+        ldx #(cur_tok_str & $ffff)
+        jsr lookup_function
+        bcc at_dup
+        lda typedef_cnt & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(typedef_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+at_cp:  lda cur_tok_str & $ffff,y
+        beq at_cpd
+        sta (tmp_a & $ffff),y
+        iny
+        cpy #VAR_LEN-1
+        bcc at_cp
+        lda #0
+        sta (tmp_a & $ffff),y
+        bra at_ok
+at_cpd: lda #0
+        sta (tmp_a & $ffff),y
+at_ok:  rep #$30
+        lda typedef_cnt & $ffff
+        tax
+        sep #$20
+        lda decl_ty & $ffff
+        sta typedef_tys & $ffff,x
+        rep #$30
+        lda typedef_cnt & $ffff
+        asl a
+        tax
+        lda decl_aux & $ffff
+        sta typedef_aux & $ffff,x
+        inc typedef_cnt & $ffff
+        clc
+        rts
+at_dup: sec
+        rts
+at_full: sec
+        rts
+
 add_var:                        ; cur_tok_str = name; returns C=1 if duplicate/full
         lda var_cnt & $ffff
         cmp #MAX_VARS
         bcs av_full
+        jsr find_typedef
+        bcc av_dup
         jsr add_var_lookup
         bcc av_dup
         lda var_cnt & $ffff
@@ -7171,8 +7345,12 @@ kwmI:   ldx #(kw_short & $ffff)
         jmp kwt_sht
 kwmJ:   ldx #(kw_struct & $ffff)
         jsr str_eq
-        bcc kwmZ
+        bcc kwmK
         jmp kwt_struct
+kwmK:   ldx #(kw_typedef & $ffff)
+        jsr str_eq
+        bcc kwmZ
+        jmp kwt_typedef
 kwmZ:   lda #TOK_IDENT
         rts
 
@@ -7215,6 +7393,8 @@ kwt_sgn: lda #TOK_KW_SIGNED
 kwt_sht: lda #TOK_KW_SHORT
         rts
 kwt_struct: lda #TOK_KW_STRUCT
+        rts
+kwt_typedef: lda #TOK_KW_TYPEDEF
         rts
 
 str_eq:
@@ -8023,6 +8203,10 @@ var_glob:     .res MAX_VARS
 var_ty_in:    .word 0
 var_aux_in:   .word 0
 var_glob_in:  .word 0
+typedef_cnt:   .word 0
+typedef_names: .res MAX_TYPEDEFS * VAR_LEN
+typedef_tys:   .res MAX_TYPEDEFS
+typedef_aux:   .res MAX_TYPEDEFS * 2
 ; struct definition tables (D153 Step A)
 struct_cnt:   .word 0               ; number of defined structs
 struct_names: .res MAX_STRUCTS * VAR_LEN ; struct tag names
@@ -8128,6 +8312,7 @@ kw_unsigned:  .byte "unsigned", 0
 kw_signed:    .byte "signed", 0
 kw_short:     .byte "short", 0
 kw_struct:    .byte "struct", 0
+kw_typedef:   .byte "typedef", 0
 
 hdr1:   .byte " .setcpu ", 34, "65816", 34, 10
 hdr1_len = *-hdr1

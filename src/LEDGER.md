@@ -2779,3 +2779,38 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - The combined legacy t05struct runtime expression is not an E2 golden: its
   pre-E2 portion returns 115 with both the E1 and E2 compilers. The isolated E2
   cases above avoid that older, unrelated expression/setup discrepancy.
+
+## D159 — cc816 Step F: file-scope typedefs (2026-12-18)
+
+- Symptom: `typedef` had no token or symbol-table representation, and
+  `parse_type_spec` accepted only built-in keywords, so no alias could be used
+  in a declaration.
+- Added `TOK_KW_TYPEDEF` and an eight-entry table containing each alias name,
+  type, and auxiliary struct index. `find_typedef`, `add_typedef`, and
+  `parse_typedef` implement registration and lookup; `parse_type_spec` accepts
+  an alias identifier and restores both type and aux, including alias chains.
+- Typedef-aware declaration-start checks now cover file-scope declarations,
+  function frame sizing, and block declarations. Aliases work in globals,
+  locals, parameters, prototypes, function returns, and struct members.
+- Ordinary-namespace collisions are rejected in either order between typedef
+  names and variables/functions. An additional star on a `TY_PSTRUCT` alias is
+  rejected instead of falling through to the scalar-pointer default.
+- Limitations: file-scope typedefs only, one declarator per declaration, eight
+  aliases per translation unit. Block-scope typedefs, shadowing, array/function
+  typedefs, and multiple declarators fail explicitly; existing pointer
+  declarator limits still apply.
+- Verified: targeted ca65/ld65 clean at 34,999 bytes. The expanded 3,101-byte
+  tests/input/t05struct.c compiles on-target with C0 to 9,721 bytes of assembly
+  and assembles with asm816 status A0. Its pre-F version remains byte-identical
+  to the E2 output (7,010 bytes). Typedef and explicit-type versions of the
+  same program also produce byte-identical assembly.
+- Targeted runtime programs covering alias chains, struct/pointer aliases,
+  typedefs in returns/params/locals/globals/members, and combined
+  `typedef struct { ... } name` definitions returned 39 and 23 as expected.
+  Eight typedefs compile; the ninth fails with status 1. Block/array/multi-
+  declarator typedefs, duplicates, variable/function collisions, and an
+  unsupported extra struct-pointer star all fail with status 1.
+- An initial local-pointer runtime case returned 33 with both explicit types
+  under E2 and aliases under F1; their F1 assembly was byte-identical. This is
+  an older frame/layout issue, not a typedef regression. Step F changes no
+  frame code, and the runtime goldens use a known-good pointer setup.
