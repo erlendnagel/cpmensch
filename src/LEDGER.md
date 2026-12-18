@@ -2612,3 +2612,30 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   /bin/fd2test.x65), runs `fd2test` which writes "FD1-OK" to fd 1 and
   "FD2-OK" to fd 2. Before fix: FD1-OK appears, FD2-OK missing (EBADF).
   After fix: both appear. Verified by reverting the fix and re-running.
+
+## D153 — cc816 Step A: struct definitions + global declarations (2026-12-18)
+
+- Added `struct` keyword support to cc816: TOK_KW_STRUCT=66, TOK_DOT=67,
+  TY_STRUCT=14 (var_aux = struct definition index).
+- New tables: struct_names/sizes/mbase/mcnt (MAX_STRUCTS=8), member tables
+  memb_names/offs/tys/sizes (MAX_STRUCTS*MAX_MEMBERS=128 total members).
+- `parse_struct_spec`: handles `struct Name { ... };` (definition, computes
+  member offsets with 2-byte alignment, total sizeof) and `struct Name`
+  (reference, looks up previously defined struct). Returns A=TY_STRUCT,
+  decl_aux=struct index.
+- `parse_struct_member`: parses `type IDENT;` inside struct body, records
+  name/offset/type/size, advances running offset.
+- `get_type_size`: A=type, X=aux -> A=size in bytes (2 for scalars, 4 for
+  long, struct_sizes[aux] for TY_STRUCT, aux for arrays).
+- `parse_global_decl`: TY_STRUCT path sets var_aux_in=decl_aux, emits
+  `.res <size>` via new `emit_gvar_struct`.
+- `parse_program` lookahead: standalone `struct Name { ... };` (no
+  declarator) is detected and consumed without re-parsing (the lookahead
+  parse already defined the struct as a side effect).
+- Local struct variables rejected with syntax error (Step E will add them).
+- Known limitations: `struct Name { ... } var;` (definition+declarator in
+  one statement) fails with duplicate error on re-parse; `struct Name *p;`
+  treats the pointer as TY_PINT (proper pointer-to-struct is Step D);
+  member access (. and ->) not yet supported (Steps B/C/D).
+- Verified: ca65/ld65 assemble+link clean (31,952 bytes, +561 from Step A
+  code). Test file: tests/input/t05struct.c.
