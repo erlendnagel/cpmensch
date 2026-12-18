@@ -3,9 +3,8 @@
  * Boot the kernel and run /tmp/lsc.cmd, which does:
  *   cc816 < /tmp/lsc.c > /tmp/ls.s          (on-target C -> assembly)
  *   asm816 < /tmp/ls.s > /tmp/ls.o65       (C module -> o65)
- *   asm816 < /tmp/sys816.asm > /tmp/sys.o65 (syscall shims -> o65)
  *   asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
- *   ld816 /tmp/crt0.o65 /tmp/sys.o65 /tmp/ls.o65 > /o   (multi-module link)
+ *   ld816 /tmp/crt0.o65 /tmp/ls.o65 /lib/syscall.a65 > /o
  *   cp /o /bin/lsc.x65 ; lsc ; echo $?     (run: must list cwd, exit 0)
  *   echo DONE
  * Console transcript verified byte-exact against tests/golden/t06lsc.console.txt.

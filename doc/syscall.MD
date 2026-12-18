@@ -49,6 +49,49 @@ Unless otherwise specified, system calls adhere to the following register conven
 
 ## SYSTEM CALLS
 
+### C syscall library
+
+The disk image provides `/lib/syscall.a65`, an indexed library of cc816-callable
+wrappers. Assemble `crt0` separately and link it first:
+
+```sh
+cc816 < tool.c > /tmp/tool.s
+asm816 < /tmp/tool.s > /tmp/tool.o65
+asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
+ld816 /tmp/crt0.o65 /tmp/tool.o65 /lib/syscall.a65 > /tmp/tool.x65
+```
+
+`cc816` does not support C prototypes or preprocessor directives. Call these
+functions directly; integer arguments and return values are 16-bit. Except
+`_sexit`, `_syield`, `_ssleep` and `_serrno`, wrappers return `-1` on failure;
+`_serrno()` returns the kernel errno (36 for an overlong pathname).
+
+| C function | Result or operation |
+| --- | --- |
+| `_sopen(path)` | Open read-only, returning a descriptor. |
+| `_sopenf(path, flags)` | Open with flags: read `1`, write `2`, read/write `4`, create `256`, truncate `512`. |
+| `_sclose(fd)` | Close a descriptor; returns zero on success. |
+| `_sread(fd, buf, len)`, `_swrite(fd, buf, len)` | Return bytes transferred; reads can return zero at EOF and writes can be short. |
+| `_sseek(fd, low, high)` | Seek to an absolute u32 byte offset supplied as two words; returns zero. |
+| `_sdup(fd, target)` | Duplicate a descriptor; target `255` selects the lowest free descriptor. |
+| `_spipe(fds)` | Create a pipe and store its read and write descriptors in the two-word array `fds`; returns zero. |
+| `_snonblock(flags)` | Set task I/O flags: bit `1` enables nonblocking input, bit `2` nonblocking output; return the previous two bits. |
+| `_sctl(fd, cmd)` | Descriptor control: `1` gets device, `2` rewinds a directory. Use `_sreaddir` and pathname wrappers for the other commands. |
+| `_sreaddir(fd, entry)` | Copy a 32-byte directory entry; return its inode, zero at EOF, or `-1`. |
+| `_sgetwd(buf)` | Copy the working directory into a buffer of at least 128 bytes and return its inode. |
+| `_schdir(path)`, `_sunlink(path)`, `_smkdir(path)`, `_srmdir(path)` | Change directory, unlink a file, create or remove a directory; return zero. |
+| `_sspawn(name)` | Start a program with no arguments, returning its PID. |
+| `_sspawnv(name, argv, argc)` | Start a program with an image-bank array of up to 16 string pointers. The NUL-terminated strings must total at most 112 bytes; returns its PID. |
+| `_swait(pid, status)` | Wait for a child (`pid = 0` means any), returning its PID; optionally store its status through `status` (or pass zero). |
+| `_sgetpid()` | Return the current PID. |
+| `_syield()`, `_ssleep(ticks)` | Yield or sleep in kernel ticks; return zero. |
+| `_sexit(status)` | Terminate the process without returning. |
+
+Buffers, paths, output arrays and status pointers must point into the C image
+bank (for example, global arrays), not stack locals. Pathnames are copied to
+bank zero and must contain a NUL within 128 bytes. Nonblocking I/O can return
+`-1` with errno 11 (`EAGAIN`); callers must handle retries and short writes.
+
 ### `IO_OPEN` (60) — Open a File
 Opens the file specified by a bank-0 absolute pathname.
 

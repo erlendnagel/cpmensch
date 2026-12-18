@@ -128,6 +128,18 @@ for f in \
   tests/input/sys816.asm \
   tests/golden/t06lsc.console.txt \
   tests/t06arg.js \
+  tests/t06syscall.js \
+  tests/input/t06syscall.c \
+  tests/input/t06sysproc.c \
+  tests/input/t06sysipc.c \
+  tests/input/t06syschild.c \
+  tests/input/t06sysargv.c \
+  tests/input/t06sysbound.c \
+  tools/host/build-syscall.js \
+  src/libc/sysio.asm \
+  src/libc/syspath.asm \
+  src/libc/sysdir.asm \
+  src/libc/sysproc.asm \
   tests/input/t06arg.txt \
   tests/input/argt.c \
   tests/golden/t06arg.console.txt

@@ -3,10 +3,9 @@
  * Boot the kernel and run /tmp/argt.cmd, which does:
  *   cc816 < /tmp/argt.c > /tmp/a.s            (on-target C -> assembly)
  *   asm816 < /tmp/a.s > /tmp/a.o65             (C module -> o65)
- *   asm816 < /tmp/sys816.asm > /tmp/s.o65     (syscall shims -> o65)
  *   asm816 < /src/libc_string.asm > /tmp/t.o65 (_strlen shim -> o65)
  *   asm816 < /src/libc_crt0.asm > /tmp/c.o65   (crt0: relocates argv -> o65)
- *   ld816 /tmp/c.o65 /tmp/s.o65 /tmp/t.o65 /tmp/a.o65 > /o
+ *   ld816 /tmp/c.o65 /tmp/t.o65 /tmp/a.o65 /lib/syscall.a65 > /o
  *   cp /o /bin/argt.x65 ; argt alpha beta ; echo $?
  *   (must print argc=3, alpha, beta, exit 0)
  *   echo DONE
