@@ -75,6 +75,23 @@ python3 tools/host/mksd.py build/syscall-build.img 8192 \
   "tmp/build.cmd=build/syscall-build.cmd"
 node tools/host/build-syscall.js
 
+# Compile C applets using the target tools, never the host C compiler.
+# ed uses pointers to stack locals, which cc816 does not yet support.
+SKIP_C_WIP=" ed "
+for a in src/applets/*.c; do
+  [ -f "$a" ] || continue
+  n="$(basename "$a" .c)"
+  SRCS="$SRCS src/$n.c=$a"
+  case "$SKIP_C_WIP" in *" $n "*) echo "build: skipping WIP C applet $n"; continue;; esac
+  if [ -f "src/applets/$n.asm" ] || [ -f "src/shell/$n.asm" ]; then
+    echo "build: C applet $n conflicts with an assembly applet" >&2
+    exit 1
+  fi
+  echo "build: compiling C applet $n on target"
+  node tools/host/build-c-applet.js "$a" "build/$n.x65"
+  APPLETS="$APPLETS $n=build/$n.x65"
+done
+
 # acceptance-test applets (canvas 26c .t65 scripts): built to build/<n>.x65
 # for the tests/ drivers; never packed into the golden sd.img.
 for t in tests/*.t65; do

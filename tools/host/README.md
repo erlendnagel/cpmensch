@@ -19,3 +19,12 @@ emergencies" — §13, which presupposes a host toolchain during bring-up).
 - Clone/build (host, once per machine):
   `git clone https://github.com/cc65/cc65.git && make -C cc65 -j`
   (produces `cc65/src/ca65/ca65`, `ld65`, `cc65`, `cl65`).
+
+## C applets
+
+`tools/host/build.sh` compiles each `src/applets/*.c` applet with `cc816`,
+`asm816`, and `ld816` inside the target emulator. The target linker uses
+`crt0` and `/lib/syscall.a65`; no host C compiler is used. Successful applets
+are packed into `/bin` and their sources into `/src`. Names listed in
+`SKIP_C_WIP` are shipped as source only; remove a name when the applet is
+ready. A failed compile, assembly, or link stops the build.

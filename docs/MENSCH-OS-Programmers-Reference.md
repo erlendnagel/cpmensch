@@ -13,8 +13,10 @@ disagree, the code wins and the canvas should be corrected (canvas §27).
 - A 65816 native-mode program, linked as a **flat binary at $020000**
   (`src/applets/applet.cfg`), wrapped as an **o65 `.x65` executable**
   (`tools/host/mko65.py`, canvas §10b `simple` mode), and stored on the SD
-  card as **`/bin/<name>.x65`**. `tools/host/build.sh` does all of this
-  automatically for every `src/applets/*.asm` and `src/shell/*.asm`.
+  card as **`/bin/<name>.x65`**. `tools/host/build.sh` builds assembly
+  applets and the shell, and builds eligible `src/applets/*.c` applets
+  with the native compiler, assembler, and linker in the target emulator.
+  C applets listed in `SKIP_C_WIP` are included as source only.
 - The kernel loads the image as one contiguous block into a task-RAM region
   and re-bases all PBR/DBR-relative references; the image always runs with
   **PBR = DBR = its image bank**. There is no bank switching and no shared
