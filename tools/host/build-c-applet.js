@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+const root = path.join(__dirname, "../..");
+const { Machine, loadIncludes } = require(path.join(root, "emu/mensch.js"));
+const { readFile } = require("./hd6fs-read.js");
+
+if (process.argv.length !== 4) throw new Error("usage: build-c-applet.js <source.c> <output.x65>");
+const source = path.resolve(process.argv[2]);
+const output = path.resolve(process.argv[3]);
+const work = fs.mkdtempSync(path.join(root, "build/c-applet-"));
+try {
+  const cmd = path.join(work, "build.cmd");
+  const image = path.join(work, "build.img");
+  fs.writeFileSync(cmd, [
+    "cc816 < /src/input.c > /tmp/input.s",
+    "echo C$?",
+    "asm816 < /tmp/input.s > /tmp/input.o65",
+    "echo A$?",
+    "asm816 < /src/crt0.asm > /tmp/crt0.o65",
+    "echo R$?",
+    "ld816 /tmp/crt0.o65 /tmp/input.o65 /lib/syscall.a65 > /o",
+    "echo L$?",
+    "echo CBUILDEND",
+    "",
+  ].join("\n"));
+  execFileSync("python3", ["tools/host/mksd.py", image, "8192",
+    "bin/main.x65=build/sh.x65", "bin/sh.x65=build/sh.x65",
+    "bin/cc816.x65=build/cc816.x65", "bin/asm816.x65=build/asm816.x65",
+    "bin/ld816.x65=build/ld816.x65", `src/input.c=${source}`,
+    "src/crt0.asm=src/libc/crt0.asm", "lib/syscall.a65=build/syscall.a65",
+    `tmp/build.cmd=${cmd}`], { cwd: root, stdio: "pipe" });
+
+  const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(image)));
+  m.loadFlashPage0(fs.readFileSync(path.join(root, "build/kernel.bin")));
+  m.uart.inject(Buffer.from("/tmp/build.cmd\n"));
+  m.reset();
+  let steps = 0;
+  while (steps < 1000000000 && !m.halted &&
+         !Buffer.from(m.uart.console).includes(Buffer.from("CBUILDEND\r\n"))) {
+    steps += m.run(5000000, 5000000);
+  }
+  const transcript = Buffer.from(m.uart.console).toString("latin1");
+  let pos = 0;
+  for (const result of ["C0", "A0", "R0", "L0", "CBUILDEND"]) {
+    pos = transcript.indexOf(`\r\n${result}\r\n`, pos);
+    if (pos < 0 || m.halted) throw new Error(`target build failed for ${source}: ${transcript.slice(-1500)}`);
+    pos += result.length + 2;
+  }
+  fs.writeFileSync(output, readFile(m.ch.sd, "/o"));
+} finally {
+  fs.rmSync(work, { recursive: true, force: true });
+}

@@ -136,6 +136,8 @@ for f in \
   tests/golden/t06lsc.console.txt \
   tests/t06arg.js \
   tests/t06syscall.js \
+  tests/t06capp.js \
+  tests/input/t06capp.c \
   tests/input/t06syscall.c \
   tests/input/t06sysproc.c \
   tests/input/t06sysipc.c \
@@ -143,6 +145,8 @@ for f in \
   tests/input/t06sysargv.c \
   tests/input/t06sysbound.c \
   tools/host/build-syscall.js \
+  tools/host/build-c-applet.js \
+  tools/host/hd6fs-read.js \
   src/libc/sysio.asm \
   src/libc/syspath.asm \
   src/libc/sysdir.asm \
