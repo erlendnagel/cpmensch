@@ -18,6 +18,9 @@ IO_WRITE   = 66
 MAX_SRC    = 4096
 MAX_VARS   = 32
 MAX_FUNCS  = 32
+MAX_STRUCTS= 8
+MAX_MEMBERS= 16
+MAX_TYPEDEFS= 8
 VAR_LEN    = 16
 EAGAIN     = 11
 
@@ -101,6 +104,10 @@ TOK_KW_LONG = 62
 TOK_KW_UNSIGNED=63
 TOK_KW_SIGNED=64
 TOK_KW_SHORT=65
+TOK_KW_STRUCT=66
+TOK_DOT     = 67
+TOK_ARROW   = 68
+TOK_KW_TYPEDEF= 69
 
 ; var types
 TY_INT   = 1                     ; 2 bytes
@@ -116,6 +123,8 @@ TY_VOID  = 10
 TY_PVOID = 11                    ; pointer to void
 TY_PPCHAR= 12                    ; pointer to pointer to char
 TY_PPVOID= 13                    ; pointer to pointer to void
+TY_STRUCT= 14                    ; struct, var_aux = struct definition index
+TY_PSTRUCT= 15                   ; pointer to struct, var_aux = struct index
 
         .segment "CODE"
 start:
@@ -142,6 +151,9 @@ start:
         stz func_count & $ffff
         stz src_eof & $ffff
         stz line_base & $ffff
+        stz struct_cnt & $ffff
+        stz memb_cnt & $ffff
+        stz typedef_cnt & $ffff
         jsr lexer_next_token
         jsr parse_program
         bcc pp_ok
@@ -169,6 +181,8 @@ ppf_l:  lda cur_tok & $ffff
         jmp ppf_done
 ppf_ne: jsr source_compact
         lda cur_tok & $ffff
+        cmp #TOK_KW_TYPEDEF
+        beq ppf_typedef
         cmp #TOK_KW_INT
         beq ppf_ty
         cmp #TOK_KW_VOID
@@ -183,12 +197,32 @@ ppf_ne: jsr source_compact
         beq ppf_ty
         cmp #TOK_KW_SHORT
         beq ppf_ty
+        cmp #TOK_KW_STRUCT
+        beq ppf_ty
+        cmp #TOK_IDENT
+        bne ppf_ne_err
+        jsr find_typedef
+        bcs ppf_ne_err
+        bra ppf_ty
+ppf_typedef:
+        jsr parse_typedef
+        bcc ppf_l
+ppf_ne_err:
         sec
         rts
 ppf_ty: ; function def or global decl? look ahead through type and stars
         jsr lexer_save
         jsr parse_type_spec
         bcs ppf_look_err
+        ; standalone struct definition: 'struct Name { ... };' — no declarator.
+        ; The lookahead parse already defined the struct; just consume ';'.
+        cmp #TY_STRUCT
+        bne ppf_stars
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne ppf_stars
+        jsr lexer_next_token    ; past ';' (struct already defined by lookahead)
+        jmp ppf_l
 ppf_stars:
         lda cur_tok & $ffff
         cmp #TOK_STAR
@@ -205,7 +239,9 @@ ppf_look_name:
 ppf_look_err:
         jsr lexer_restore
         jsr parse_global_decl
-        bcc ppf_l
+        bcs ppf_look_fail
+        jmp ppf_l
+ppf_look_fail:
         sec
         rts
 ppf_fn: jsr lexer_restore
@@ -221,6 +257,8 @@ ppf_fn: jsr lexer_restore
 ppf_fnname:
         lda ptr_base & $ffff
         sta fn_ret_ty & $ffff
+        cmp #TY_STRUCT
+        beq ppf_fnerr            ; struct returns need a hidden pointer (later)
         jsr is32ty
         beq ppf_retdone
         lda #1
@@ -244,7 +282,10 @@ ppf_cp: lda cur_tok_str & $ffff,y
         sep #$20
         stz fn_name+31 & $ffff
         rep #$30
-ppf_cpd: lda var_cnt & $ffff
+ppf_cpd:
+        jsr find_typedef
+        bcc ppf_fnerr
+        lda var_cnt & $ffff
         jsr register_function
         bcc ppf_regok
         jmp ppf_err
@@ -330,7 +371,13 @@ ppf_cnt: lda cur_tok & $ffff
         beq ppf_cd
         cmp #TOK_KW_SHORT
         beq ppf_cd
+        cmp #TOK_KW_STRUCT
+        beq ppf_cd
+        cmp #TOK_IDENT
         bne ppf_cnt_done
+        jsr find_typedef
+        bcs ppf_cnt_done
+        bra ppf_cd
 ppf_cd: jsr skip_decl
         bcc ppf_cnt
         sec
@@ -479,12 +526,34 @@ ppv_arr_t:
 ppv_reg:
         lda decl_ty & $ffff
         cmp #TY_VOID
+        bne ppv_reg_void_ok
+        jmp ppv_err
+ppv_reg_void_ok:
+        cmp #TY_STRUCT
+        bne ppv_reg_typeok
+        ldx decl_aux & $ffff
+        jsr get_type_size
         beq ppv_err
+        and #1
+        bne ppv_err
+        lda #TY_STRUCT
+ppv_reg_typeok:
         ldx param_cnt & $ffff
         cpx #MAX_VARS
         bcs ppv_err
         sep #$20
         sta param_types & $ffff,x
+        lda #0
+        sta param_aux & $ffff,x
+        lda decl_ty & $ffff
+        cmp #TY_STRUCT
+        beq ppv_paux
+        cmp #TY_PSTRUCT
+        bne ppv_paux_done
+ppv_paux:
+        lda decl_aux & $ffff
+        sta param_aux & $ffff,x
+ppv_paux_done:
         rep #$30
         lda proto_flag & $ffff
         beq ppv_register
@@ -494,8 +563,16 @@ ppv_register:
         stz var_glob_in & $ffff ; params are frame slots, not globals (D148):
         lda decl_ty & $ffff
         sta var_ty_in & $ffff
-        stz var_aux_in & $ffff
-        lda var_ty_in & $ffff
+        cmp #TY_STRUCT
+        beq ppv_rstruct
+        cmp #TY_PSTRUCT
+        bne ppv_rz
+ppv_rstruct:
+        lda decl_aux & $ffff    ; struct or pointer: keep struct index
+        sta var_aux_in & $ffff
+        bra ppv_r1
+ppv_rz: stz var_aux_in & $ffff
+ppv_r1: lda var_ty_in & $ffff
         cmp #TY_LONG
         beq ppv_used
         cmp #TY_ULONG
@@ -542,17 +619,9 @@ ppv_sz:
         lda fn_var_base & $ffff
         clc
         adc tmp_b & $ffff
-        jsr get_var_ty
-        jsr is32ty
-        bne ppv_s32
-        lda tmp_a & $ffff
+        jsr get_var_size
         clc
-        adc #2
-        bra ppv_sn
-ppv_s32:
-        lda tmp_a & $ffff
-        clc
-        adc #4
+        adc tmp_a & $ffff
 ppv_sn:
         sta tmp_a & $ffff
         inc tmp_b & $ffff
@@ -600,6 +669,8 @@ parse_ptr_stars:
         beq pps_ppvoid_direct
         cmp #TY_PINT
         beq pps_err
+        cmp #TY_PSTRUCT
+        beq pps_err
         cmp #TY_PPCHAR
         beq pps_err
         cmp #TY_PPVOID
@@ -608,7 +679,12 @@ parse_ptr_stars:
         beq pps_err
         cmp #TY_ULONG
         beq pps_err
+        cmp #TY_STRUCT
+        beq pps_struct           ; struct Name * -> TY_PSTRUCT (D156 Step D)
         lda #TY_PINT
+        bra pps_first
+pps_struct:
+        lda #TY_PSTRUCT
         bra pps_first
 pps_char:
         lda #TY_PCHAR
@@ -657,8 +733,31 @@ pps_err:
         sec
         rts
 
+pts_typedef:
+        jsr find_typedef
+        bcs pts_no
+        sta decl_ty & $ffff
+        asl a
+        tax
+        lda typedef_aux & $ffff,x
+        sta decl_aux & $ffff
+        lda decl_ty & $ffff
+        tax
+        sep #$20
+        lda typedef_tys & $ffff,x
+        rep #$30
+        and #$00FF
+        sta decl_ty & $ffff
+        jsr lexer_next_token
+        lda decl_ty & $ffff
+        clc
+        rts
+pts_no: sec
+        rts
+
 ; parse_type_spec: cur = first type keyword -> A = TY_*, consumes type tokens
 parse_type_spec:
+        stz decl_aux & $ffff    ; cleared; parse_struct_spec sets it for TY_STRUCT
         lda cur_tok & $ffff
         cmp #TOK_KW_VOID
         beq pts_void
@@ -674,8 +773,16 @@ parse_type_spec:
         beq pts_short
         cmp #TOK_KW_SIGNED
         beq pts_signed
+        cmp #TOK_KW_STRUCT
+        beq pts_struct
+        cmp #TOK_IDENT
+        bne pts_not_ident
+        jmp pts_typedef
+pts_not_ident:
         sec
         rts
+pts_struct:
+        jmp parse_struct_spec
 pts_char:
         lda #TY_CHAR
         jmp pts_done
@@ -757,6 +864,523 @@ pts_done:
         clc
         rts
 
+find_typedef:
+        stz tmp_r & $ffff
+ft_l:   lda tmp_r & $ffff
+        cmp typedef_cnt & $ffff
+        bcs ft_no
+        lda tmp_r & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(typedef_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+ft_cmp: lda (tmp_a & $ffff),y
+        cmp cur_tok_str & $ffff,y
+        bne ft_next
+        cmp #0
+        beq ft_found
+        iny
+        cpy #VAR_LEN
+        bcc ft_cmp
+ft_found:
+        rep #$30
+        lda tmp_r & $ffff
+        clc
+        rts
+ft_next: rep #$30
+        inc tmp_r & $ffff
+        bra ft_l
+ft_no:  rep #$30
+        sec
+        rts
+
+parse_typedef:
+        jsr lexer_next_token
+        jsr parse_type_spec
+        bcs td_err
+        sta decl_ty & $ffff
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        bne td_name
+        lda decl_ty & $ffff
+        jsr parse_ptr_stars
+        bcs td_err
+        sta decl_ty & $ffff
+td_name:
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        bne td_err
+        jsr add_typedef
+        bcs td_err
+        jsr lexer_next_token
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        bne td_err
+        jsr lexer_next_token
+        clc
+        rts
+td_err: sec
+        rts
+
+; -------------------------------------------------------------------
+; Struct support (D153 Step A): parse struct definitions and references
+; -------------------------------------------------------------------
+
+; find_struct: cur_tok_str = name -> A = struct index, C=1 if not found
+find_struct:
+        stz tmp_r & $ffff
+fs_l:   lda tmp_r & $ffff
+        cmp struct_cnt & $ffff
+        bcs fs_no
+        ; compare name: struct_names[idx*VAR_LEN] vs cur_tok_str
+        lda tmp_r & $ffff
+        asl a
+        asl a
+        asl a
+        asl a                   ; idx * 16 = idx * VAR_LEN
+        clc
+        adc #(struct_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+fs_cmp: lda (tmp_a & $ffff),y
+        cmp cur_tok_str & $ffff,y
+        bne fs_next
+        cmp #0
+        beq fs_found
+        iny
+        cpy #VAR_LEN
+        bcc fs_cmp
+fs_found:
+        rep #$30
+        lda tmp_r & $ffff
+        clc
+        rts
+fs_next: rep #$30
+        inc tmp_r & $ffff
+        bra fs_l
+fs_no:  rep #$30
+        sec
+        rts
+
+; find_member: A = struct index, cur_tok_str = member name
+; Returns: C=0 and fm_off=byte offset, fm_ty=member type if found; C=1 if not.
+find_member:
+        sta fm_struct & $ffff
+        ; compute member range [base, base+count)
+        asl a
+        sta tmp_a & $ffff       ; idx*2
+        clc
+        adc #(struct_mbase & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y   ; A = member base index
+        sta fm_cur & $ffff
+        ; recompute for mcnt: idx*2 + struct_mcnt
+        lda fm_struct & $ffff
+        asl a
+        clc
+        adc #(struct_mcnt & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y   ; A = member count
+        clc
+        adc fm_cur & $ffff      ; A = end index (base + count)
+        sta fm_end & $ffff
+fm_loop:
+        lda fm_cur & $ffff
+        cmp fm_end & $ffff
+        bcs fm_notfound
+        ; compare name: memb_names[fm_cur * VAR_LEN] vs cur_tok_str
+        lda fm_cur & $ffff
+        asl a
+        asl a
+        asl a
+        asl a                   ; idx * VAR_LEN(16)
+        clc
+        adc #(memb_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+fm_cmp: lda (tmp_a & $ffff),y
+        cmp cur_tok_str & $ffff,y
+        bne fm_next
+        cmp #0
+        beq fm_found
+        iny
+        cpy #VAR_LEN
+        bcc fm_cmp
+fm_found:
+        rep #$30
+        ; load offset: memb_offs[fm_cur * 2]
+        lda fm_cur & $ffff
+        asl a
+        clc
+        adc #(memb_offs & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y
+        sta fm_off & $ffff
+        ; load type: memb_tys[fm_cur]
+        lda fm_cur & $ffff
+        clc
+        adc #(memb_tys & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+        lda (tmp_a & $ffff),y
+        and #$00FF
+        rep #$30
+        sta fm_ty & $ffff
+        clc
+        rts
+fm_next: rep #$30
+        inc fm_cur & $ffff
+        bra fm_loop
+fm_notfound:
+        rep #$30
+        sec
+        rts
+
+; get_type_size: A = type, X = aux -> A = size in bytes
+get_type_size:
+        cmp #TY_LONG
+        beq gts_4
+        cmp #TY_ULONG
+        beq gts_4
+        cmp #TY_STRUCT
+        beq gts_struct
+        cmp #TY_ACHAR
+        beq gts_aux
+        cmp #TY_AINT
+        beq gts_aux
+        lda #2                  ; int, char, pointers: 2 bytes
+        rts
+gts_4:  lda #4
+        rts
+gts_aux: txa                    ; array: aux = byte count
+        rts
+gts_struct:
+        ; aux = struct index -> size = struct_sizes[aux]
+        txa
+        asl a
+        clc
+        adc #(struct_sizes & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y
+        rts
+
+; parse_struct_spec: cur = TOK_KW_STRUCT
+;   struct IDENT '{' member_decls '}'  -> define struct, A = TY_STRUCT, X = idx
+;   struct IDENT                        -> reference,   A = TY_STRUCT, X = idx
+; Returns C=1 on error. On success A = TY_STRUCT, X = struct index (aux).
+parse_struct_spec:
+        jsr lexer_next_token    ; past 'struct'
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq pss_name
+        sec                     ; anonymous struct not supported in Step A
+        rts
+pss_name:
+        ; save the struct name
+        ldy #0
+pss_cp: lda cur_tok_str & $ffff,y
+        and #$00FF
+        sta var_name_sv & $ffff,y
+        beq pss_cpd
+        iny
+        cpy #VAR_LEN-1
+        bcc pss_cp
+        lda #0
+        sta var_name_sv & $ffff,y
+pss_cpd:
+        jsr lexer_next_token    ; past IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_LBRACE
+        beq pss_def
+        ; reference: struct Name — look up in table. Preserve the token
+        ; after the tag: for 'struct Name var' it is the declarator name.
+        ldy #0
+pss_svp: lda cur_tok_str & $ffff,y
+        and #$00FF
+        sta struct_decl_str & $ffff,y
+        beq pss_svpd
+        iny
+        cpy #VAR_LEN-1
+        bcc pss_svp
+        lda #0
+        sta struct_decl_str & $ffff,y
+pss_svpd:
+        ; restore name into cur_tok_str for find_struct
+        ldy #0
+pss_rcp: lda var_name_sv & $ffff,y
+        and #$00FF
+        sta cur_tok_str & $ffff,y
+        beq pss_rcpd
+        iny
+        cpy #VAR_LEN-1
+        bcc pss_rcp
+        lda #0
+        sta cur_tok_str & $ffff,y
+pss_rcpd:
+        jsr find_struct
+        bcc pss_ref_ok
+        sec                     ; undefined struct
+        rts
+pss_ref_ok:
+        sta decl_aux & $ffff    ; preserve index across the string restore
+        ; restore the declarator token string clobbered by the tag lookup
+        ldy #0
+pss_rsp: lda struct_decl_str & $ffff,y
+        and #$00FF
+        sta cur_tok_str & $ffff,y
+        beq pss_rspd
+        iny
+        cpy #VAR_LEN-1
+        bcc pss_rsp
+        lda #0
+        sta cur_tok_str & $ffff,y
+pss_rspd:
+        ldx decl_aux & $ffff    ; X = struct index (aux)
+        lda #TY_STRUCT
+        clc
+        rts
+pss_def:
+        ; struct Name { ... } — definition
+        ; check for duplicate
+        ldy #0
+pss_dcp: lda var_name_sv & $ffff,y
+        and #$00FF
+        sta cur_tok_str & $ffff,y
+        beq pss_dcpd
+        iny
+        cpy #VAR_LEN-1
+        bcc pss_dcp
+        lda #0
+        sta cur_tok_str & $ffff,y
+pss_dcpd:
+        jsr find_struct
+        bcs pss_not_dup         ; not found -> proceed with definition
+        sec                     ; found -> duplicate error
+        rts
+pss_not_dup:
+        ; register new struct
+        lda struct_cnt & $ffff
+        cmp #MAX_STRUCTS
+        bcc pss_reg_ok
+        sec                     ; struct table full
+        rts
+pss_reg_ok:
+        sta cur_struct & $ffff
+        ; copy name into struct_names[idx*VAR_LEN]
+        lda cur_struct & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(struct_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+pss_ncp: lda var_name_sv & $ffff,y
+        sta (tmp_a & $ffff),y
+        beq pss_ncpd
+        iny
+        cpy #VAR_LEN-1
+        bcc pss_ncp
+        lda #0
+        sta (tmp_a & $ffff),y
+pss_ncpd:
+        rep #$30
+        ; record member base = memb_cnt
+        lda cur_struct & $ffff
+        asl a
+        clc
+        adc #(struct_mbase & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda memb_cnt & $ffff
+        sta (tmp_a & $ffff),y
+        ; zero member count and running offset
+        lda cur_struct & $ffff
+        asl a
+        clc
+        adc #(struct_mcnt & $ffff)
+        sta tmp_a & $ffff
+        lda #0
+        sta (tmp_a & $ffff),y
+        stz cur_memb_off & $ffff
+        jsr lexer_next_token    ; past '{'
+        ; parse member declarations until '}'
+pss_ml: lda cur_tok & $ffff
+        cmp #TOK_RBRACE
+        beq pss_mdone
+        jsr parse_struct_member
+        bcc pss_ml
+        sec
+        rts
+pss_mdone:
+        jsr lexer_next_token    ; past '}'
+        ; store total size = cur_memb_off
+        lda cur_struct & $ffff
+        asl a
+        clc
+        adc #(struct_sizes & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda cur_memb_off & $ffff
+        sta (tmp_a & $ffff),y
+        ; increment struct_cnt
+        inc struct_cnt & $ffff
+        ; return TY_STRUCT with aux = struct index
+        ldx cur_struct & $ffff
+        stx decl_aux & $ffff
+        lda #TY_STRUCT
+        clc
+        rts
+
+; parse_struct_member: parse one member declaration inside a struct.
+;   type_spec IDENT ';'  — adds member to current struct, advances offset.
+; Returns C=1 on error, C=0 on success (cur_tok past ';').
+parse_struct_member:
+        jsr parse_type_spec
+        bcc psm_tyok
+        sec
+        rts
+psm_tyok:
+        ; A = member type. Struct by value rejected; pointer OK (D156 Step D).
+        cmp #TY_STRUCT
+        bne psm_nostruct
+        ldx cur_tok & $ffff
+        cpx #TOK_STAR
+        beq psm_nostruct         ; A still = TY_STRUCT; parse_ptr_stars maps it
+        sec
+        rts
+psm_nostruct:
+        sta tmp_r & $ffff       ; save member type
+        ; handle pointer stars
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        bne psm_name
+        lda tmp_r & $ffff
+        jsr parse_ptr_stars
+        bcc psm_ptr
+        sec
+        rts
+psm_ptr:
+        sta tmp_r & $ffff
+psm_name:
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq psm_ident
+        sec
+        rts
+psm_ident:
+        ; compute member size from type
+        lda tmp_r & $ffff
+        ldx #0                  ; aux = 0 for scalars
+        jsr get_type_size
+        sta tmp_b & $ffff       ; save member size
+        ; align offset to 2 bytes
+        lda cur_memb_off & $ffff
+        and #$FFFE
+        sta cur_memb_off & $ffff
+        ; record member: index = memb_cnt
+        lda memb_cnt & $ffff
+        ; check member table capacity
+        ; max = MAX_STRUCTS * MAX_MEMBERS
+        cmp #(MAX_STRUCTS * MAX_MEMBERS)
+        bcc psm_cap_ok
+        sec                     ; member table full
+        rts
+psm_cap_ok:
+        ; store name: memb_names[memb_cnt * VAR_LEN]
+        pha                     ; save memb_cnt
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(memb_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+psm_ncp: lda cur_tok_str & $ffff,y
+        sta (tmp_a & $ffff),y
+        beq psm_ncpd
+        iny
+        cpy #VAR_LEN-1
+        bcc psm_ncp
+        lda #0
+        sta (tmp_a & $ffff),y
+psm_ncpd:
+        rep #$30
+        pla                     ; restore memb_cnt
+        ; store offset: memb_offs[memb_cnt * 2]
+        pha
+        asl a
+        clc
+        adc #(memb_offs & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda cur_memb_off & $ffff
+        sta (tmp_a & $ffff),y
+        pla
+        ; store type: memb_tys[memb_cnt]
+        pha
+        clc
+        adc #(memb_tys & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+        lda tmp_r & $ffff
+        sta (tmp_a & $ffff),y
+        rep #$30
+        pla
+        ; store size: memb_sizes[memb_cnt * 2]
+        pha
+        asl a
+        clc
+        adc #(memb_sizes & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda tmp_b & $ffff
+        sta (tmp_a & $ffff),y
+        pla
+        ; advance: memb_cnt++, cur_struct's mcnt++, cur_memb_off += size
+        inc memb_cnt & $ffff
+        lda cur_struct & $ffff
+        asl a
+        clc
+        adc #(struct_mcnt & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y
+        inc a
+        sta (tmp_a & $ffff),y
+        lda cur_memb_off & $ffff
+        clc
+        adc tmp_b & $ffff
+        sta cur_memb_off & $ffff
+        ; consume member name and expect ';'
+        jsr lexer_next_token    ; past IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_SEMI
+        beq psm_semi
+        sec
+        rts
+psm_semi:
+        jsr lexer_next_token    ; past ';'
+        clc
+        rts
+
 ; parse_global_decl: type declarator (',' declarator)* ';'
 ; registers globals (var_glob=1) and emits their DATA records inline
 parse_global_decl:
@@ -790,8 +1414,13 @@ pg_1x:  lda #1
         bcc pg_pt
         jmp pg_err
 pg_pt:  sta var_ty_in & $ffff
-        stz var_aux_in & $ffff
-        jsr add_var
+        cmp #TY_PSTRUCT
+        bne pg_ptz
+        lda decl_aux & $ffff    ; pointer to struct: keep struct index (D156)
+        sta var_aux_in & $ffff
+        bra pg_pt1
+pg_ptz: stz var_aux_in & $ffff
+pg_pt1: jsr add_var
         bcc pg_ok1
         jmp pg_err
 pg_ok1: lda var_cnt & $ffff
@@ -858,11 +1487,25 @@ pg_sc:  lda decl_ty & $ffff
         jmp pg_err
 pg_scok:
         sta var_ty_in & $ffff
+        cmp #TY_STRUCT
+        beq pg_struct
+        cmp #TY_PSTRUCT
+        beq pg_struct           ; struct Name *p: aux = struct index (D156)
         cmp #TY_LONG
         beq pg_ul
         cmp #TY_ULONG
         beq pg_ul
         bra pg_scn
+pg_struct:
+        lda decl_aux & $ffff
+        sta var_aux_in & $ffff
+        jsr add_var
+        bcs pg_err
+        lda var_cnt & $ffff
+        dec a
+        sta cur_slot & $ffff
+        jsr emit_global_decl
+        bra pg_nx
 pg_ul:  lda #1
         sta used_long & $ffff
 pg_scn: stz var_aux_in & $ffff
@@ -898,7 +1541,11 @@ emit_global_decl:
         beq egd_array_zero
         cmp #TY_AINT
         beq egd_array_zero
+        cmp #TY_STRUCT
+        beq egd_struct_zero
         jmp emit_gvar_scalar
+egd_struct_zero:
+        jmp emit_gvar_struct
 egd_array_zero:
         jmp emit_gvar_array
 egd_init:
@@ -906,6 +1553,10 @@ egd_init:
         sta init_slot & $ffff
         jsr get_var_ty
         sta init_ty & $ffff
+        cmp #TY_STRUCT
+        bne egd_init_scalar
+        jmp fail_syntax          ; aggregate initializers are not supported
+egd_init_scalar:
         lda #1
         sta init_global & $ffff
         jsr lexer_next_token
@@ -1387,6 +2038,41 @@ emit_gvar_array:
         jsr write_out
         rts
 
+; emit_gvar_struct: cur_slot = global struct -> "DATA: _name: .res N : CODE"
+; N = struct_sizes[var_aux[slot]]
+emit_gvar_struct:
+        ldx #(as_seg_data & $ffff)
+        ldy #as_seg_data_len
+        jsr write_out
+        lda cur_slot & $ffff
+        jsr emit_sym_label
+        ldx #(as_res_pre & $ffff)
+        ldy #as_res_pre_len
+        jsr write_out
+        ; A = struct index from var_aux[slot]
+        lda cur_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y
+        ; A = struct index -> size = struct_sizes[idx*2]
+        asl a
+        clc
+        adc #(struct_sizes & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y
+        jsr emit_dec16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        ldx #(as_seg_code & $ffff)
+        ldy #as_seg_code_len
+        jsr write_out
+        rts
+
 ; emit_sym_label: A = slot -> writes "_<name>:" + CRLF
 emit_sym_label:
         pha
@@ -1486,7 +2172,12 @@ sd_ai:  lda tmp_b & $ffff
 sd_pad: and #$FFFE
         bra sd_add
 sd_sc:  lda decl_ty & $ffff
-        cmp #TY_LONG
+        cmp #TY_STRUCT
+        bne sd_sc2
+        ldx decl_aux & $ffff    ; local struct: size from its definition (D157)
+        jsr get_type_size
+        bra sd_add
+sd_sc2: cmp #TY_LONG
         beq sd_sz4
         cmp #TY_ULONG
         beq sd_sz4
@@ -1589,6 +2280,14 @@ pb_l:   lda cur_tok & $ffff
         beq pb_decl
         cmp #TOK_KW_SHORT
         beq pb_decl
+        cmp #TOK_KW_STRUCT
+        beq pb_decl
+        cmp #TOK_IDENT
+        bne pb_stmt
+        jsr find_typedef
+        bcs pb_stmt
+        bra pb_decl
+pb_stmt:
         jsr parse_stmt
         bcc pb_l
         sec
@@ -1633,8 +2332,13 @@ jsr parse_ptr_stars
 bcc pd_pt
 jmp pd_err
 pd_pt:  sta var_ty_in & $ffff
-        stz var_aux_in & $ffff
-        lda #2
+        cmp #TY_PSTRUCT
+        bne pd_ptz
+        lda decl_aux & $ffff    ; pointer to struct: keep struct index (D156)
+        sta var_aux_in & $ffff
+        bra pd_pt1
+pd_ptz: stz var_aux_in & $ffff
+pd_pt1: lda #2
         sta tmp_r & $ffff
         jmp pd_reg
 pd_ns:  lda cur_tok & $ffff
@@ -1687,9 +2391,26 @@ pd_sc:  lda decl_ty & $ffff
         bne pd_scok
         jmp pd_err
 pd_scok:
-        lda decl_ty & $ffff
+pd_scok2:
         sta var_ty_in & $ffff
+        cmp #TY_STRUCT
+        beq pd_struct_aux
+        cmp #TY_PSTRUCT
+        bne pd_scok3
+pd_struct_aux:
+        lda decl_aux & $ffff    ; struct or pointer to struct: keep index (D157)
+        sta var_aux_in & $ffff
+        bra pd_scok4
+pd_scok3:
         stz var_aux_in & $ffff
+pd_scok4:
+        lda var_ty_in & $ffff
+        cmp #TY_STRUCT
+        bne pd_scok5
+        ldx decl_aux & $ffff
+        jsr get_type_size
+        bra pd_sz
+pd_scok5:
         cmp #TY_LONG
         beq pd_sz4
         cmp #TY_ULONG
@@ -1719,6 +2440,10 @@ pd_2:   lda var_cnt & $ffff
         bne pd_nx
         lda cur_slot & $ffff
         jsr get_var_ty
+        cmp #TY_STRUCT
+        bne pd_init_scalar
+        jmp pd_err              ; aggregate initializers are not supported (D157)
+pd_init_scalar:
         cmp #TY_ACHAR
         beq pd_array_init
         cmp #TY_AINT
@@ -2570,6 +3295,14 @@ pa_svd:
         jsr lexer_save
         jsr lexer_next_token
         lda cur_tok & $ffff
+        cmp #TOK_DOT
+        bne rng0_not_dot
+        jmp pa_mem_check
+rng0_not_dot:
+        cmp #TOK_ARROW
+        bne rng0_not_arrow
+        jmp pa_arrow_check
+rng0_not_arrow:
         cmp #TOK_ASSIGN
         beq pa_eq
         cmp #TOK_LBRACKET
@@ -2609,6 +3342,210 @@ pa_pop: pla
         jmp pa_ok
 rng0_1160:
         jmp fail_io
+; pa_mem_check: cur = '.', might be s.member = expr (D155 Step C)
+; Lookahead: consume '.', member IDENT, check for '='. If not an assignment,
+; fall through to pa_or2 which restores the lexer and parses as expression.
+pa_mem_check:
+        jsr lexer_next_token       ; past '.', expect member IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq pamc_isident
+        jmp pa_or2                 ; not member access, parse as expression
+pamc_isident:
+        ; save member name to mem_name
+        ldy #0
+        sep #$20
+pamc_sv: lda cur_tok_str & $ffff,y
+        sta mem_name & $ffff,y
+        beq pamc_svd
+        iny
+        bra pamc_sv
+pamc_svd:
+        rep #$30
+        jsr lexer_next_token       ; past member IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_ASSIGN
+        beq pamc_isassign
+        jmp pa_or2                 ; not '=', rvalue member access (Step B)
+pamc_isassign:
+; pa_mem_eq: s.member = expr  (cur = '=', var_name_sv=struct, mem_name=member)
+pa_mem_eq:
+        ; look up struct variable
+        ldy #0
+        sep #$20
+pame_cp: lda var_name_sv & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq pame_cd
+        iny
+        bra pame_cp
+pame_cd:
+        rep #$30
+        jsr add_var_lookup
+        bcc pame_vok
+        jmp fail_syntax
+pame_vok:
+        sta mem_slot & $ffff
+        ; verify it's a struct
+        jsr get_var_ty
+        cmp #TY_STRUCT
+        beq pame_isstruct
+        jmp fail_syntax
+pame_isstruct:
+        ; get struct index from var_aux[slot]
+        lda mem_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y      ; A = struct index
+        ; look up member by name (mem_name -> cur_tok_str)
+        pha                         ; save struct index
+        ldy #0
+        sep #$20
+pame_mcp: lda mem_name & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq pame_mcd
+        iny
+        bra pame_mcp
+pame_mcd:
+        rep #$30
+        pla                         ; restore struct index
+        jsr find_member
+        bcc pame_mfound
+        jmp fail_syntax
+pame_mfound:
+        lda fm_off & $ffff
+        sta mem_off & $ffff
+        ; reject 32-bit members in Step C
+        lda fm_ty & $ffff
+        jsr is32ty
+        beq pame_16
+        jmp fail_syntax
+pame_16:
+        lda mem_slot & $ffff
+        jsr get_var_glob
+        bne pame_global_store
+        ; local/param member: emit and push its address before the rhs parse
+        lda mem_slot & $ffff
+        jsr emit_local_member_addr
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        jsr lexer_next_token        ; past '='
+        jsr parse_assign            ; A = value
+        jsr emit_plx                ; X = member address
+        jsr emit_sta_at_word_b0     ; sta a:$0000,x
+        jmp pa_ok
+pame_global_store:
+        ; protect mem_slot + mem_off across the rhs parse
+        lda mem_off & $ffff
+        pha
+        lda mem_slot & $ffff
+        pha
+        jsr lexer_next_token        ; past '='
+        jsr parse_assign            ; A = value
+        pla
+        sta mem_slot & $ffff
+        pla
+        sta mem_off & $ffff
+        lda mem_slot & $ffff
+        jsr emit_sta_global_member
+        jmp pa_ok
+; pa_arrow_check: cur = '->', might be p->member = expr (D156 Step D)
+; Lookahead: consume '->', member IDENT, check for '='. If not an assignment,
+; fall through to pa_or2 which restores the lexer and parses as expression
+; (pp_arrow handles the rvalue case).
+pa_arrow_check:
+        jsr lexer_next_token       ; past '->', expect member IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq paac_isident
+        jmp pa_or2                 ; not member access, parse as expression
+paac_isident:
+        ; save member name to mem_name
+        ldy #0
+        sep #$20
+paac_sv: lda cur_tok_str & $ffff,y
+        sta mem_name & $ffff,y
+        beq paac_svd
+        iny
+        bra paac_sv
+paac_svd:
+        rep #$30
+        jsr lexer_next_token       ; past member IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_ASSIGN
+        beq paac_isassign
+        jmp pa_or2                 ; not '=', rvalue member access
+paac_isassign:
+; pa_arrow_eq: p->member = expr  (cur = '=', var_name_sv=ptr, mem_name=member)
+pa_arrow_eq:
+        ; look up pointer variable
+        ldy #0
+        sep #$20
+paae_cp: lda var_name_sv & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq paae_cd
+        iny
+        bra paae_cp
+paae_cd:
+        rep #$30
+        jsr add_var_lookup
+        bcc paae_vok
+        jmp fail_syntax
+paae_vok:
+        sta mem_slot & $ffff
+        ; verify it's a pointer to struct
+        jsr get_var_ty
+        cmp #TY_PSTRUCT
+        beq paae_isptr
+        jmp fail_syntax
+paae_isptr:
+        ; get struct index from var_aux[slot]
+        lda mem_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y      ; A = struct index
+        ; look up member by name (mem_name -> cur_tok_str)
+        pha                         ; save struct index
+        ldy #0
+        sep #$20
+paae_mcp: lda mem_name & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq paae_mcd
+        iny
+        bra paae_mcp
+paae_mcd:
+        rep #$30
+        pla                         ; restore struct index
+        jsr find_member
+        bcc paae_mfound
+        jmp fail_syntax
+paae_mfound:
+        lda fm_off & $ffff
+        sta mem_off & $ffff
+        ; reject 32-bit members in Step D
+        lda fm_ty & $ffff
+        jsr is32ty
+        beq paae_16
+        jmp fail_syntax
+paae_16:
+        ; emit address computation before the rhs parse: load ptr, add offset
+        lda mem_slot & $ffff
+        jsr emit_load_var           ; A = ptr value (target runtime)
+        jsr emit_ptr_plus_imm       ; A = ptr + mem_off = &member
+        ldx #(as_pha & $ffff)       ; push addr on target stack
+        ldy #as_pha_len
+        jsr write_out
+        jsr lexer_next_token        ; past '='
+        jsr parse_assign            ; A = value (target stack balanced)
+        jsr emit_plx                ; X = addr
+        jsr emit_sta_at_word        ; sta d:$0000,x (DBR)
+        jmp pa_ok
 ; pa_cop: compound assignment  var op= rhs   (plain IDENT lhs only)
 pa_cop: lda cur_tok & $ffff
         sec
@@ -3098,7 +4035,12 @@ pua_ty: lda addr_ty & $ffff
         beq pua_ppc
         cmp #TY_PVOID
         beq pua_ppv
+        cmp #TY_STRUCT
+        beq pua_pstruct         ; &struct_var -> TY_PSTRUCT (D156 Step D)
         lda #TY_PINT
+        bra pua_st
+pua_pstruct:
+        lda #TY_PSTRUCT
         bra pua_st
 pua_pc: lda #TY_PCHAR
         bra pua_st
@@ -3308,6 +4250,18 @@ ppv_rsd:
         bcc ppv_1
         jmp fail_syntax
 ppv_1: sta cur_slot & $ffff
+        ; struct member access?
+        lda cur_tok & $ffff
+        cmp #TOK_DOT
+        bne ppv_nodot
+        jmp pp_member
+ppv_nodot:
+        ; pointer-to-struct member access? (D156 Step D)
+        lda cur_tok & $ffff
+        cmp #TOK_ARROW
+        bne ppv_noarrow
+        jmp pp_arrow
+ppv_noarrow:
         ; array subscript?
         lda cur_tok & $ffff
         cmp #TOK_LBRACKET
@@ -3318,6 +4272,10 @@ ppv_plain:
         lda cur_slot & $ffff
         jsr get_var_ty
         sta expr_ty & $ffff
+        cmp #TY_STRUCT
+        bne ppv_scalar
+        jmp fail_syntax          ; aggregate rvalues need a specialised path
+ppv_scalar:
         cmp #TY_ACHAR
         beq ppv_decay
         cmp #TY_AINT
@@ -3342,6 +4300,119 @@ ppv_dt: sta expr_ty & $ffff
 ppv_ga: lda cur_slot & $ffff
         jsr emit_addr_global
         rts
+
+; pp_member: struct member access '.' for rvalues (D153 Step B)
+; Entry: cur_slot = struct variable slot, cur_tok = TOK_DOT
+; Looks up member in the struct's member table, emits load with offset.
+; Only global struct variables and 16-bit members supported in Step B.
+pp_member:
+        ; verify the variable is a struct
+        lda cur_slot & $ffff
+        jsr get_var_ty
+        cmp #TY_STRUCT
+        beq ppm_isstruct
+        jmp fail_syntax
+ppm_isstruct:
+        ; get struct index from var_aux[slot]
+        lda cur_slot & $ffff
+        sta mem_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y   ; A = struct index
+        ; consume '.' and expect member name
+        pha                     ; save struct index
+        jsr lexer_next_token    ; past '.'
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq ppm_ident
+        pla
+        jmp fail_syntax
+ppm_ident:
+        pla                     ; restore struct index
+        jsr find_member         ; cur_tok_str = member name
+        bcc ppm_found
+        jmp fail_syntax
+ppm_found:
+        ; save member offset and type
+        lda fm_off & $ffff
+        sta mem_off & $ffff
+        lda fm_ty & $ffff
+        sta expr_ty & $ffff
+        ; reject 32-bit members in Step B
+        jsr is32ty
+        beq ppm_16
+        jmp fail_syntax
+ppm_16:
+        lda mem_slot & $ffff
+        jsr get_var_glob
+        bne ppm_global
+        lda mem_slot & $ffff
+        jsr emit_load_local_member  ; locals and params use frame addressing
+        bra ppm_consume
+ppm_global:
+        ; emit "lda _name+offset & $ffff"
+        lda mem_slot & $ffff
+        jsr emit_lda_global_member
+ppm_consume:
+        ; consume member name
+        jsr lexer_next_token    ; past member IDENT
+        jmp ppv_postfix
+
+; pp_arrow: pointer-to-struct member access '->' for rvalues (D156 Step D)
+; Entry: cur_slot = pointer variable slot, cur_tok = TOK_ARROW.
+; Emits: load ptr, clc + adc #offset, deref word (DBR). Works for global
+; and local pointer variables. 16-bit members only; no postfix ++/--.
+pp_arrow:
+        ; verify the variable is a pointer to struct
+        lda cur_slot & $ffff
+        jsr get_var_ty
+        cmp #TY_PSTRUCT
+        beq ppa_isptr
+        jmp fail_syntax
+ppa_isptr:
+        lda cur_slot & $ffff
+        sta mem_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y   ; A = struct index
+        ; consume '->' and expect member name
+        pha                     ; save struct index
+        jsr lexer_next_token    ; past '->'
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        beq ppa_ident
+        pla
+        jmp fail_syntax
+ppa_ident:
+        pla                     ; restore struct index
+        jsr find_member         ; cur_tok_str = member name
+        bcc ppa_found
+        jmp fail_syntax
+ppa_found:
+        lda fm_off & $ffff
+        sta mem_off & $ffff
+        lda fm_ty & $ffff
+        sta expr_ty & $ffff
+        ; reject 32-bit members in Step D
+        jsr is32ty
+        beq ppa_16
+        jmp fail_syntax
+ppa_16:
+        ; emit: load ptr value, add member offset, deref word
+        lda mem_slot & $ffff
+        jsr emit_load_var       ; A = ptr value (target runtime)
+        jsr emit_ptr_plus_imm   ; A = ptr + mem_off
+        jsr emit_deref_word     ; A = member value (DBR)
+        ; consume member name
+        jsr lexer_next_token    ; past member IDENT
+        rts                     ; no postfix on '->' members (limitation)
+
 ppv_postfix:
         lda cur_tok & $ffff
         cmp #TOK_INC
@@ -3648,10 +4719,17 @@ parse_call_args:
         cmp #TOK_RPAREN
         bne pca_l
         jmp pca_done
-pca_l:  jsr parse_expr
-        jsr expected_arg_type
-        bcc pca_expected
+pca_l:  jsr expected_arg_type
+        bcs pca_pre_err
+        cmp #TY_STRUCT
+        bne pca_scalar
+        jmp pca_struct
+pca_pre_err:
         jmp pca_bad
+pca_scalar:
+        jsr parse_expr
+        jsr expected_arg_type
+        bcs pca_pre_err
 pca_expected:
         cmp #0
         beq pca_actual
@@ -3684,7 +4762,7 @@ pca_16:
         clc
         adc #2
         sta arg_bytes & $ffff
-        bra pca_next
+        jmp pca_next
 pca_32:
         ldx #(as_phx & $ffff)
         ldy #as_phx_len
@@ -3696,6 +4774,58 @@ pca_32:
         clc
         adc #4
         sta arg_bytes & $ffff
+        bra pca_next
+pca_struct:
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        bne pca_struct_err
+        jsr add_var_lookup
+        bcs pca_struct_err
+        sta arg_slot & $ffff
+        jsr get_var_ty
+        cmp #TY_STRUCT
+        bne pca_struct_err
+        lda arg_slot & $ffff
+        jsr get_var_aux
+        cmp arg_aux & $ffff
+        bne pca_struct_err
+        lda arg_slot & $ffff
+        jsr get_var_size
+        beq pca_struct_err
+        sta arg_size & $ffff
+        and #1
+        bne pca_struct_err
+        lda arg_size & $ffff
+        sta arg_off & $ffff
+pca_struct_loop:
+        lda arg_off & $ffff
+        sec
+        sbc #2
+        sta arg_off & $ffff
+        sta mem_off & $ffff
+        lda arg_slot & $ffff
+        jsr get_var_glob
+        bne pca_struct_global
+        lda arg_slot & $ffff
+        jsr emit_load_local_member
+        bra pca_struct_push
+pca_struct_global:
+        lda arg_slot & $ffff
+        jsr emit_lda_global_member
+pca_struct_push:
+        ldx #(as_pha & $ffff)
+        ldy #as_pha_len
+        jsr write_out
+        lda arg_off & $ffff
+        bne pca_struct_loop
+        jsr lexer_next_token
+        lda arg_bytes & $ffff
+        clc
+        adc arg_size & $ffff
+        sta arg_bytes & $ffff
+        jmp pca_next
+pca_struct_err:
+        jmp pca_bad
 pca_next:
         inc nargs & $ffff
         lda cur_tok & $ffff
@@ -3721,6 +4851,7 @@ pca_bad:
 
 ; A=0 for an unchecked call or no remaining argument; carry means too many.
 expected_arg_type:
+        stz arg_aux & $ffff
         lda call_depth & $ffff
         dec a
         tax
@@ -3749,6 +4880,11 @@ expected_arg_type:
         clc
         adc nargs & $ffff
         tax
+        sep #$20
+        lda func_param_aux & $ffff,x
+        rep #$30
+        and #$00FF
+        sta arg_aux & $ffff
         sep #$20
         lda func_params & $ffff,x
         rep #$30
@@ -3881,6 +5017,15 @@ rs_compare:
         clc
         adc #(func_params & $ffff)
         sta tmp_b & $ffff
+        txa
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(func_param_aux & $ffff)
+        sta tmp_r & $ffff
         ldy #0
         lda param_cnt & $ffff
         beq rs_ok
@@ -3891,8 +5036,15 @@ rs_loop:
         bne rs_store
         cmp (tmp_b & $ffff),y
         bne rs_mismatch
+        lda param_aux & $ffff,y
+        cmp (tmp_r & $ffff),y
+        bne rs_mismatch
+        bra rs_next
 rs_store:
         sta (tmp_b & $ffff),y
+        lda param_aux & $ffff,y
+        sta (tmp_r & $ffff),y
+rs_next:
         rep #$30
         iny
         cpy param_cnt & $ffff
@@ -3915,6 +5067,30 @@ get_var_ty:
         rep #$30
         and #$00FF
         rts
+get_var_aux:
+        asl a
+        tax
+        lda var_aux & $ffff,x
+        rts
+get_var_size:
+        jsr get_var_ty
+        cmp #TY_STRUCT
+        bne gvs_scalar
+        txa
+        asl a
+        tax
+        lda var_aux & $ffff,x
+        asl a
+        tax
+        lda struct_sizes & $ffff,x
+        rts
+gvs_scalar:
+        jsr is32ty
+        beq gvs_2
+        lda #4
+        rts
+gvs_2:  lda #2
+        rts
 ; get_var_glob: A=slot -> A=var_glob[slot]
 get_var_glob:
         tax
@@ -3933,6 +5109,59 @@ emit_lda_global:
         jsr emit_name_slot
         ldx #(as_sym_post_abs & $ffff)
         ldy #as_sym_post_abs_len
+        jmp write_out
+; emit_lda_global_member: A=slot, mem_off=byte offset
+;   -> "lda _name+off & $ffff" (16-bit member load)
+emit_lda_global_member:
+        pha
+        ldx #(as_lda_sym & $ffff)
+        ldy #as_lda_sym_len
+        jsr write_out
+        pla
+        pha
+        jsr emit_name_slot
+        ldx #(as_plus & $ffff)
+        ldy #as_plus_len
+        jsr write_out
+        lda mem_off & $ffff
+        jsr emit_dec16
+        ldx #(as_sym_post_abs & $ffff)
+        ldy #as_sym_post_abs_len
+        jsr write_out
+        pla
+        rts
+; emit_sta_global_member: A=slot, mem_off=byte offset -> "sta _name+off & $ffff"
+emit_sta_global_member:
+        pha
+        ldx #(as_sta_sym & $ffff)
+        ldy #as_sta_sym_len
+        jsr write_out
+        pla
+        pha
+        jsr emit_name_slot
+        ldx #(as_plus & $ffff)
+        ldy #as_plus_len
+        jsr write_out
+        lda mem_off & $ffff
+        jsr emit_dec16
+        ldx #(as_sym_post_abs & $ffff)
+        ldy #as_sym_post_abs_len
+        jsr write_out
+        pla
+        rts
+; emit_ptr_plus_imm: mem_off = byte offset -> "clc" + "adc #$<hex>"
+; Target runtime: A = A + mem_off (member address from struct pointer).
+emit_ptr_plus_imm:
+        ldx #(as_clc & $ffff)
+        ldy #as_clc_len
+        jsr write_out
+        ldx #(as_adc & $ffff)
+        ldy #as_adc_len
+        jsr write_out
+        lda mem_off & $ffff
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
         jmp write_out
 ; emit_sta_global: A=slot -> "sta _name & $ffff"
 emit_sta_global:
@@ -3963,6 +5192,19 @@ emit_addr_local:
         jsr emit_fp_plus
         pla
         rts
+; emit_local_member_addr: A=slot, mem_off=offset -> target A = fp+off+member
+emit_local_member_addr:
+        jsr emit_addr_local
+        jmp emit_ptr_plus_imm
+; emit_load_local_member: A=slot, mem_off=offset -> target A = member word
+emit_load_local_member:
+        jsr emit_local_member_addr
+        ldx #(as_tax & $ffff)
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_lda_absx & $ffff)
+        ldy #as_lda_absx_len
+        jmp write_out
 ; emit_load_var: A=slot -> scalar value in A (X=hi for 32-bit) (no array decay)
 emit_load_var:
         sta tmp_r & $ffff
@@ -5146,10 +6388,64 @@ ero_tail:
 ; -------------------------------------------------------------------
 ; symbol table (locals): name -> slot index
 ; -------------------------------------------------------------------
+add_typedef:
+        lda typedef_cnt & $ffff
+        cmp #MAX_TYPEDEFS
+        bcs at_full
+        jsr find_typedef
+        bcc at_dup
+        jsr add_var_lookup
+        bcc at_dup
+        ldx #(cur_tok_str & $ffff)
+        jsr lookup_function
+        bcc at_dup
+        lda typedef_cnt & $ffff
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(typedef_names & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        sep #$20
+at_cp:  lda cur_tok_str & $ffff,y
+        beq at_cpd
+        sta (tmp_a & $ffff),y
+        iny
+        cpy #VAR_LEN-1
+        bcc at_cp
+        lda #0
+        sta (tmp_a & $ffff),y
+        bra at_ok
+at_cpd: lda #0
+        sta (tmp_a & $ffff),y
+at_ok:  rep #$30
+        lda typedef_cnt & $ffff
+        tax
+        sep #$20
+        lda decl_ty & $ffff
+        sta typedef_tys & $ffff,x
+        rep #$30
+        lda typedef_cnt & $ffff
+        asl a
+        tax
+        lda decl_aux & $ffff
+        sta typedef_aux & $ffff,x
+        inc typedef_cnt & $ffff
+        clc
+        rts
+at_dup: sec
+        rts
+at_full: sec
+        rts
+
 add_var:                        ; cur_tok_str = name; returns C=1 if duplicate/full
         lda var_cnt & $ffff
         cmp #MAX_VARS
         bcs av_full
+        jsr find_typedef
+        bcc av_dup
         jsr add_var_lookup
         bcc av_dup
         lda var_cnt & $ffff
@@ -5317,8 +6613,12 @@ lnt_c5d: cmp #$005D             ; ']'
         lda #TOK_RBRACKET
         jmp lnt_set
 lnt_c3a: cmp #$003A             ; ':'
-        bne lnt_c25
+        bne lnt_c2e
         lda #TOK_COLON
+        jmp lnt_set
+lnt_c2e: cmp #$002E             ; '.'
+        bne lnt_c25
+        lda #TOK_DOT
         jmp lnt_set
 lnt_c25: cmp #$0025             ; '%'
         bne lnt_c7b
@@ -5569,6 +6869,12 @@ lnt_c2d: cmp #$002D             ; '-'
         bne s1123
         jmp lnt_dec
 s1123:
+        cmp #$003E             ; '->' (D156 Step D)
+        bne s1124
+        inc src_pos & $ffff
+        lda #TOK_ARROW
+        jmp lnt_set2
+s1124:
         cmp #$003D
         bne lnt_minus
         inc src_pos & $ffff
@@ -6035,8 +7341,16 @@ kwmH:   ldx #(kw_signed & $ffff)
         jmp kwt_sgn
 kwmI:   ldx #(kw_short & $ffff)
         jsr str_eq
-        bcc kwmZ
+        bcc kwmJ
         jmp kwt_sht
+kwmJ:   ldx #(kw_struct & $ffff)
+        jsr str_eq
+        bcc kwmK
+        jmp kwt_struct
+kwmK:   ldx #(kw_typedef & $ffff)
+        jsr str_eq
+        bcc kwmZ
+        jmp kwt_typedef
 kwmZ:   lda #TOK_IDENT
         rts
 
@@ -6077,6 +7391,10 @@ kwt_uns: lda #TOK_KW_UNSIGNED
 kwt_sgn: lda #TOK_KW_SIGNED
         rts
 kwt_sht: lda #TOK_KW_SHORT
+        rts
+kwt_struct: lda #TOK_KW_STRUCT
+        rts
+kwt_typedef: lda #TOK_KW_TYPEDEF
         rts
 
 str_eq:
@@ -6609,6 +7927,10 @@ esvp_cd:
         jmp fail_syntax
 esvp_1: sta cur_slot & $ffff
         jsr get_var_ty
+        cmp #TY_STRUCT
+        bne esvp_scalar
+        jmp fail_syntax          ; whole-struct assignment is not supported
+esvp_scalar:
         sta lhs_ty & $ffff
         jsr is32ty
         bne esvp_32
@@ -6842,8 +8164,10 @@ func_idx:     .word 0
 func_types:   .res MAX_FUNCS
 func_arity:   .res MAX_FUNCS
 func_params:  .res MAX_FUNCS * MAX_VARS
+func_param_aux: .res MAX_FUNCS * MAX_VARS
 func_names:   .res MAX_FUNCS * 32
 param_types:  .res MAX_VARS
+param_aux:    .res MAX_VARS
 param_unspec: .word 0
 sig_new:      .word 0
 nlocals:      .word 0
@@ -6879,7 +8203,34 @@ var_glob:     .res MAX_VARS
 var_ty_in:    .word 0
 var_aux_in:   .word 0
 var_glob_in:  .word 0
+typedef_cnt:   .word 0
+typedef_names: .res MAX_TYPEDEFS * VAR_LEN
+typedef_tys:   .res MAX_TYPEDEFS
+typedef_aux:   .res MAX_TYPEDEFS * 2
+; struct definition tables (D153 Step A)
+struct_cnt:   .word 0               ; number of defined structs
+struct_names: .res MAX_STRUCTS * VAR_LEN ; struct tag names
+struct_sizes: .res MAX_STRUCTS * 2  ; total size in bytes
+struct_mbase: .res MAX_STRUCTS * 2  ; first member index in member tables
+struct_mcnt:  .res MAX_STRUCTS * 2  ; member count
+memb_cnt:     .word 0               ; total members across all structs
+memb_names:   .res MAX_STRUCTS * MAX_MEMBERS * VAR_LEN
+memb_offs:    .res MAX_STRUCTS * MAX_MEMBERS * 2 ; byte offset within struct
+memb_tys:     .res MAX_STRUCTS * MAX_MEMBERS     ; member type
+memb_sizes:   .res MAX_STRUCTS * MAX_MEMBERS * 2 ; member size in bytes
+cur_struct:   .word 0               ; struct index being defined
+cur_memb_off: .word 0               ; running member offset during definition
+struct_decl_str: .res 32            ; declarator token preserved across tag lookup
+fm_struct:    .word 0               ; find_member: struct index
+fm_cur:       .word 0               ; find_member: current member index
+fm_end:       .word 0               ; find_member: end member index
+fm_off:       .word 0               ; find_member: result offset
+fm_ty:        .word 0               ; find_member: result type
+mem_slot:     .word 0               ; pp_member: struct variable slot
+mem_off:      .word 0               ; pp_member: member byte offset
+mem_name:     .res 32               ; pa_mem_eq: member name saved across rhs parse
 decl_ty:      .word 0               ; base type across lexer calls (tmp_a is clobbered)
+decl_aux:     .word 0               ; struct index when decl_ty == TY_STRUCT
 loop_depth:   .word 0
 loop_cont:    .res 16
 loop_brk:     .res 16
@@ -6929,6 +8280,10 @@ frame_used:   .word 0
 param_cnt:    .word 0
 nargs:        .word 0
 arg_bytes:    .word 0
+arg_aux:      .word 0
+arg_slot:     .word 0
+arg_size:     .word 0
+arg_off:      .word 0
 var_off_in:   .word 0
 var_name_sv:  .res 32
 call_depth:   .word 0
@@ -6956,6 +8311,8 @@ kw_long:      .byte "long", 0
 kw_unsigned:  .byte "unsigned", 0
 kw_signed:    .byte "signed", 0
 kw_short:     .byte "short", 0
+kw_struct:    .byte "struct", 0
+kw_typedef:   .byte "typedef", 0
 
 hdr1:   .byte " .setcpu ", 34, "65816", 34, 10
 hdr1_len = *-hdr1
@@ -7140,6 +8497,8 @@ as_sta_sym2: .byte " sta _"
 as_sta_sym2_len = *-as_sta_sym2
 as_plus2_post: .byte "+2 & $ffff", 10
 as_plus2_post_len = *-as_plus2_post
+as_plus: .byte "+"
+as_plus_len = *-as_plus
 as_jsr_add32: .byte " jsr _add32", 10
 as_jsr_add32_len = *-as_jsr_add32
 as_jsr_sub32: .byte " jsr _sub32", 10

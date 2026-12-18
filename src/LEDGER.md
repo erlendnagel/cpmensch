@@ -2612,3 +2612,205 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   /bin/fd2test.x65), runs `fd2test` which writes "FD1-OK" to fd 1 and
   "FD2-OK" to fd 2. Before fix: FD1-OK appears, FD2-OK missing (EBADF).
   After fix: both appear. Verified by reverting the fix and re-running.
+
+## D153 — cc816 Step A: struct definitions + global declarations (2026-12-18)
+
+- Added `struct` keyword support to cc816: TOK_KW_STRUCT=66, TOK_DOT=67,
+  TY_STRUCT=14 (var_aux = struct definition index).
+- New tables: struct_names/sizes/mbase/mcnt (MAX_STRUCTS=8), member tables
+  memb_names/offs/tys/sizes (MAX_STRUCTS*MAX_MEMBERS=128 total members).
+- `parse_struct_spec`: handles `struct Name { ... };` (definition, computes
+  member offsets with 2-byte alignment, total sizeof) and `struct Name`
+  (reference, looks up previously defined struct). Returns A=TY_STRUCT,
+  decl_aux=struct index.
+- `parse_struct_member`: parses `type IDENT;` inside struct body, records
+  name/offset/type/size, advances running offset.
+- `get_type_size`: A=type, X=aux -> A=size in bytes (2 for scalars, 4 for
+  long, struct_sizes[aux] for TY_STRUCT, aux for arrays).
+- `parse_global_decl`: TY_STRUCT path sets var_aux_in=decl_aux, emits
+  `.res <size>` via new `emit_gvar_struct`.
+- `parse_program` lookahead: standalone `struct Name { ... };` (no
+  declarator) is detected and consumed without re-parsing (the lookahead
+  parse already defined the struct as a side effect).
+- Local struct variables rejected with syntax error (Step E will add them).
+- Known limitations: `struct Name { ... } var;` (definition+declarator in
+  one statement) fails with duplicate error on re-parse; `struct Name *p;`
+  treats the pointer as TY_PINT (proper pointer-to-struct is Step D);
+  member access (. and ->) not yet supported (Steps B/C/D).
+- Verified: ca65/ld65 assemble+link clean (31,952 bytes, +561 from Step A
+  code). Test file: tests/input/t05struct.c.
+
+## D154 — cc816 Step B: struct member access (.) for rvalues (2026-12-18)
+
+- Added `.` member access for reading struct members: `p.x` where `p` is a
+  global struct variable.
+- `find_member`: A=struct index, cur_tok_str=member name -> C=0 + fm_off=
+  byte offset, fm_ty=member type; C=1 if not found. Iterates the struct's
+  member range [struct_mbase[idx], struct_mbase[idx]+struct_mcnt[idx]).
+- `emit_lda_global_member`: A=slot, mem_off=offset -> emits
+  `lda _name+off & $ffff` (new `as_plus` fragment + `emit_dec16`).
+- `pp_member`: hooked into `pp_var` after `add_var_lookup` when cur_tok is
+  TOK_DOT. Verifies TY_STRUCT, looks up member, emits load, sets expr_ty
+  to member type, continues to `ppv_postfix`.
+- Limitations (Step B scope): global structs only (locals = Step E), 16-bit
+  members only (32-bit members rejected with syntax error), rvalues only
+  (lvalue member stores = Step C), no `->` (Step D), no chained member
+  access (`a.b.c`).
+- Verified: ca65/ld65 clean at 32,260 bytes (+308 from Step A).
+
+## D155 — cc816 Step C: struct member access (.) for lvalues (2026-12-18)
+
+- Added `.` member access for writing struct members: `p.x = 5;` where `p`
+  is a global struct variable.
+- `parse_assign` lookahead: after IDENT + lexer_save, checks for TOK_DOT.
+  If found, `pa_mem_check` consumes `.` + member IDENT and checks for `=`.
+  If `=` follows, branches to `pa_mem_eq`; otherwise falls through to
+  `pa_or2` (lexer_restore + parse as expression, Step B handles rvalue).
+- `pa_mem_eq`: looks up struct var (var_name_sv), verifies TY_STRUCT and
+  global scope, gets struct index from var_aux, looks up member (mem_name)
+  via find_member, verifies 16-bit member type. Pushes mem_slot + mem_off
+  on the compile-time stack across the RHS parse, then pops and calls
+  `emit_sta_global_member`.
+- `emit_sta_global_member`: A=slot, mem_off=offset -> emits
+  `sta _name+off & $ffff` (mirrors `emit_lda_global_member` with as_sta_sym).
+- New DATA cell: `mem_name: .res 32` (member name saved across lookahead).
+- Limitations (Step C scope): global structs only (locals = Step E), 16-bit
+  members only, no compound assignment on members (`p.x += 5`), no `->`
+  (Step D), no chained member access.
+- Verified: ca65/ld65 clean at 32,529 bytes (+269 from Step B).
+
+## D156 — cc816 Step D: pointer-to-struct member access (->) (2026-12-18)
+
+- Added `->` member access for pointer-to-struct variables: `p->x` reads and
+  `p->x = v` writes, where `p` is declared `struct Name *p`.
+- New token TOK_ARROW=68 (lexer: `-` followed by `>` in lnt_c2d) and new
+  type TY_PSTRUCT=15 (var_aux = struct definition index; get_type_size and
+  is32ty need no changes: pointers default to 2 bytes, not 32-bit).
+- `parse_ptr_stars`: TY_STRUCT base + single `*` -> TY_PSTRUCT (was TY_PINT);
+  `struct Name **p` still rejected. decl_aux (struct index) survives.
+- Declaration paths store var_aux = decl_aux for TY_PSTRUCT: parse_global_decl
+  (pg_scok shares pg_struct; pg_pt conditional), parse_decl locals (pd_pt,
+  pd_scok2), parse_params (ppv_register). Local and param pointer variables
+  therefore work with `->` (unlike `.` which needs global struct storage).
+- `parse_struct_member`: struct-by-value members still rejected, but
+  `struct A *m;` pointer members now allowed (check moved after STAR peek).
+- `pu_addr`: `&struct_var` yields TY_PSTRUCT (was TY_PINT).
+- `pp_arrow` (rvalue): hooked into pp_var on TOK_ARROW. Verifies TY_PSTRUCT,
+  reads struct index from var_aux[slot], find_member, rejects 32-bit members,
+  emits load ptr + `clc`/`adc #<off>` + deref word (DBR, same convention as
+  `*p` and pointer array subscripts). Sets expr_ty = member type. Ends with
+  rts (no postfix ++/-- on `->` members).
+- `pa_arrow_check`/`pa_arrow_eq` (lvalue): hooked into parse_assign on
+  TOK_ARROW after the IDENT lexer_save. Lookahead consumes `->` + member
+  IDENT and checks for `=`; if not `=`, pa_or2 restores the lexer and the
+  expression parser reaches pp_arrow (rvalue). On `=`: verifies TY_PSTRUCT,
+  find_member, then emits address computation (load ptr + add offset) BEFORE
+  the rhs parse, pushes addr on the target stack, parses rhs, `plx`,
+  `sta d:$0000,x`. No compile-time cells needed across the rhs parse.
+- New helper `emit_ptr_plus_imm`: mem_off -> emits `clc` + `adc #$<hex>`
+  (uses existing as_clc/as_adc/emit_hex16, mirrors ppc_clean).
+- Limitations (Step D scope): 16-bit members only; no chained access
+  (`n.pt->x`, `p->a.b`); no postfix ++/-- on `->` members (pp_member/Step B
+  has the same gap for `.` members); self-referential structs still fail
+  (find_struct iterates to struct_cnt, incremented after member parse);
+  pointer arithmetic/postfix scaling on TY_PSTRUCT is not struct-size aware;
+  no compound assignment on `->` members.
+- Verified: ca65/ld65 clean at 32,955 bytes (+426 from Step C). Test file:
+  tests/input/t05struct.c (global/local/param pointers, &struct_var,
+  pointer member, rvalue and lvalue `->`).
+
+## D157 — cc816 Step E1: local structs and declarator-name fix (2026-12-18)
+
+- Symptom: the first on-target struct acceptance compile failed. A plain
+  `struct tag var;` registered `var` under `tag`, so globals had the wrong
+  symbols and a local with the same tag failed as a duplicate. Root cause:
+  `parse_struct_spec` replaced `cur_tok_str` with the tag for `find_struct`
+  and did not restore the following declarator token string.
+- Fix: preserve the post-tag token in `struct_decl_str` and restore it after
+  a successful reference lookup, preserving the struct index in `decl_aux`.
+- Added local `struct tag var;` declarations to both frame-sizing passes.
+  `skip_decl` and `parse_decl` obtain the byte size from `struct_sizes` and
+  registration keeps the struct index in `var_aux`. `parse_block` and the
+  function declaration counter now recognise `struct` as a declaration start.
+- `pp_member` emits frame-relative loads for local structs;
+  `pa_mem_eq` computes and pushes a local member address before parsing the
+  rhs, then stores through X. Global member code generation is unchanged.
+- New `emit_local_member_addr` / `emit_load_local_member` helpers reuse
+  `emit_addr_local` and `emit_ptr_plus_imm`.
+- Unsupported aggregate operations now fail explicitly instead of emitting
+  scalar code: whole-struct rvalues/assignment/initializers, struct returns,
+  and by-value struct parameters (the latter arrive in Step E2).
+- Limitations: local struct definitions and aggregate initializers are not
+  supported; declarations reference an already-defined tag. Existing member
+  postfix and chained-access limitations remain.
+- Verified: compiler ca65/ld65 clean at 33,167 bytes. A minimal target image
+  booted the new cc816 and compiled tests/input/t05struct.c with status C0,
+  producing 4,339 bytes of assembly; emitted globals use `_p`, `_r`, `_n`
+  and local members use the expected fp offsets.
+
+## D158 — cc816 Step E2: by-value struct parameters and calls (2026-12-18)
+
+- Symptom: Step E1 rejected `TY_STRUCT` parameters, so global and local
+  aggregates could be accessed but not passed to functions by value.
+- `param_aux` and `func_param_aux` now preserve struct identity for `TY_STRUCT`
+  and `TY_PSTRUCT`. `register_signature` compares the auxiliary tag as well as
+  the scalar type, and `expected_arg_type` supplies it to call parsing.
+- New `get_var_aux` / `get_var_size` helpers let `ppv_offsets` use actual
+  aggregate sizes while retaining the existing left-to-right argument push
+  convention and 2/4-byte scalar layout. `ppv_reg` registers the struct index
+  in `var_aux`; empty and odd-sized by-value aggregates are rejected.
+- `parse_call_args` has a dedicated plain-identifier struct path. It verifies
+  the argument type and tag, loads global or frame-relative member words from
+  highest offset to lowest, pushes them, and adds the full size to `arg_bytes`.
+  Other whole-struct rvalues still fail explicitly rather than using scalar
+  expression code.
+- Limitations: the argument must be a plain variable with a visible prototype
+  and exactly the same struct tag. Aggregate expressions, initializers,
+  returns, nested by-value members, and odd-sized copies remain unsupported.
+- Verified: targeted compiler ca65/ld65 clean at 34,483 bytes. A minimal target
+  image compiled the expanded tests/input/t05struct.c with C0, producing 7,010
+  bytes of assembly; adding prototypes left that output byte-identical.
+  Emitted frame offsets and caller cleanup match the 4/8-byte argument sizes.
+- Targeted native runtime checks (only asm816/ld816/crt0, no full build):
+  global struct argument = 12, local struct argument = 12, mixed
+  scalar/struct/scalar call with parameter write and by-value check = 22, and
+  four-word struct argument = 10. Wrong argument tag and conflicting prototype
+  tag both fail with status 1.
+- The combined legacy t05struct runtime expression is not an E2 golden: its
+  pre-E2 portion returns 115 with both the E1 and E2 compilers. The isolated E2
+  cases above avoid that older, unrelated expression/setup discrepancy.
+
+## D159 — cc816 Step F: file-scope typedefs (2026-12-18)
+
+- Symptom: `typedef` had no token or symbol-table representation, and
+  `parse_type_spec` accepted only built-in keywords, so no alias could be used
+  in a declaration.
+- Added `TOK_KW_TYPEDEF` and an eight-entry table containing each alias name,
+  type, and auxiliary struct index. `find_typedef`, `add_typedef`, and
+  `parse_typedef` implement registration and lookup; `parse_type_spec` accepts
+  an alias identifier and restores both type and aux, including alias chains.
+- Typedef-aware declaration-start checks now cover file-scope declarations,
+  function frame sizing, and block declarations. Aliases work in globals,
+  locals, parameters, prototypes, function returns, and struct members.
+- Ordinary-namespace collisions are rejected in either order between typedef
+  names and variables/functions. An additional star on a `TY_PSTRUCT` alias is
+  rejected instead of falling through to the scalar-pointer default.
+- Limitations: file-scope typedefs only, one declarator per declaration, eight
+  aliases per translation unit. Block-scope typedefs, shadowing, array/function
+  typedefs, and multiple declarators fail explicitly; existing pointer
+  declarator limits still apply.
+- Verified: targeted ca65/ld65 clean at 34,999 bytes. The expanded 3,101-byte
+  tests/input/t05struct.c compiles on-target with C0 to 9,721 bytes of assembly
+  and assembles with asm816 status A0. Its pre-F version remains byte-identical
+  to the E2 output (7,010 bytes). Typedef and explicit-type versions of the
+  same program also produce byte-identical assembly.
+- Targeted runtime programs covering alias chains, struct/pointer aliases,
+  typedefs in returns/params/locals/globals/members, and combined
+  `typedef struct { ... } name` definitions returned 39 and 23 as expected.
+  Eight typedefs compile; the ninth fails with status 1. Block/array/multi-
+  declarator typedefs, duplicates, variable/function collisions, and an
+  unsupported extra struct-pointer star all fail with status 1.
+- An initial local-pointer runtime case returned 33 with both explicit types
+  under E2 and aliases under F1; their F1 assembly was byte-identical. This is
+  an older frame/layout issue, not a typedef regression. Step F changes no
+  frame code, and the runtime goldens use a known-good pointer setup.
