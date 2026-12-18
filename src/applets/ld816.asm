@@ -663,7 +663,13 @@ ar_e:   sta ar_delta
         ; first flat delta (tlen+dataoff) wraps to dataoff by design; the real
         ; bound is checked on the final rbase+roff target below
         sta roff
+        ; Gap entries can precede offset zero in module-flat data tables.
+        lda ar_type
+        bne ar_tchk
+        jmp ar_l
+ar_tchk:
         ; ensure 16-bit write at rbase + roff fits within linked image
+        lda roff
         clc
         adc rbase
         bcs ar_bad_off
@@ -675,11 +681,6 @@ ar_e:   sta ar_delta
 ar_bad_off:
         jmp fatal_fmt
 ar_off_ok:
-        ; type 0x00 = gap entry (asm816 delta-splitting, D136): advance only
-        lda ar_type
-        bne ar_tchk
-        jmp ar_l
-ar_tchk:
         ; resolve value
         lda ar_type
         cmp #RT_WORD_TXT

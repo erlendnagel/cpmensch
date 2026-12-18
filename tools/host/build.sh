@@ -245,6 +245,36 @@ echo L$?
 cp /o /bin/tc9.x65
 tc9
 echo $?
+cc816 < /tmp/t05cj.c > /tmp/t10.s
+echo C$?
+crc32 /tmp/t10.s
+asm816 < /tmp/t10.s > /tmp/t10.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t10.o65 > /o
+echo L$?
+cp /o /bin/tc10.x65
+tc10
+echo $?
+cc816 < /tmp/t05ck.c > /tmp/t11.s
+echo C$?
+crc32 /tmp/t11.s
+asm816 < /tmp/t11.s > /tmp/t11.o65
+echo A$?
+ld816 /tmp/crt0.o65 /tmp/t11.o65 > /o
+echo L$?
+cp /o /bin/tc11.x65
+tc11
+echo $?
+cc816 < /tmp/t05cl.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cm.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cn.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05co.c > /tmp/invalid.s
+echo X$?
+cc816 < /tmp/t05cp.c > /tmp/invalid.s
+echo X$?
 echo DONE
 CMDEOF
 # Phase 3 step 6g script (tests/t06lsc.js): compile a small C tool (ls) with
@@ -317,5 +347,5 @@ python3 tools/host/mksd.py build/sd.img 8192 $APPLETS $SRCS "etc/rc.cmd=build/rc
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" $LIBC $DOCS
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/t05cj.c=tests/input/t05cj.c" "tmp/t05ck.c=tests/input/t05ck.c" "tmp/t05cl.c=tests/input/t05cl.c" "tmp/t05cm.c=tests/input/t05cm.c" "tmp/t05cn.c=tests/input/t05cn.c" "tmp/t05co.c=tests/input/t05co.c" "tmp/t05cp.c=tests/input/t05cp.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img
