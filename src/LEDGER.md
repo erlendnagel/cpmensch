@@ -2941,3 +2941,14 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   assembles and links them, and runs a 16-bit division/modulo example.
   `KEEP=1` now snapshots the emulator's modified image and retains it for
   inspecting generated files when the applet builder reports a failure.
+
+## D167 — Support larger text relocation tables (2026-12-19)
+
+- Symptom: the applet builder exposed asm816 pass-2 failures at nm's
+  ` jmp Lc192` and lsc's ` stx _tmp_rhs & $ffff`. Both are valid operands;
+  the 512-entry text relocation table filled before either line.
+- Fix: increase its capacity to 1024. A relocation type landing at a
+  512-byte trailer boundary also entered the spill routine in 8-bit mode;
+  restore 16-bit mode before appending the type.
+- `node tests/t05asm-large.js` assembles and links 520 relocations, forces
+  that boundary case, and compares the object trailer byte-exact.
