@@ -21,7 +21,7 @@ while (archive[pos]) {
 const groups = [
   ["__sclose", "__sread", "__swrite", "__sseek", "__sdup", "__spipe", "__serrno", "__snonblock"],
   ["__sopen", "__sopenf", "__schdir", "__sunlink", "__smkdir", "__srmdir", "__sspawn", "__sspawnv"],
-  ["__sctl", "__sreaddir", "__sgetwd"],
+  ["__sctl", "__sreaddir", "__sstat", "__sgetwd"],
   ["__sexit", "__syield", "__ssleep", "__sgetpid", "__swait"],
 ];
 const members = new Set();

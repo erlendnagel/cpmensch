@@ -78,6 +78,7 @@ functions directly; integer arguments and return values are 16-bit. Except
 | `_snonblock(flags)` | Set task I/O flags: bit `1` enables nonblocking input, bit `2` nonblocking output; return the previous two bits. |
 | `_sctl(fd, cmd)` | Descriptor control: `1` gets device, `2` rewinds a directory. Use `_sreaddir` and pathname wrappers for the other commands. |
 | `_sreaddir(fd, entry)` | Copy a 32-byte directory entry (`length`, `type`, 2-byte inode, 28-byte name); return its inode, zero at EOF, or `-1`. |
+| `_sstat(fd, buf)` | Copy inode metadata to a 12-byte buffer; return the inode number or `-1`. |
 | `_sgetwd(buf)` | Copy the working directory into a buffer of at least 128 bytes and return its inode. |
 | `_schdir(path)`, `_sunlink(path)`, `_smkdir(path)`, `_srmdir(path)` | Change directory, unlink a file, create or remove a directory; return zero. |
 | `_sspawn(name)` | Start a program with no arguments, returning its PID. |
@@ -94,6 +95,11 @@ into the C image bank (for example, global arrays), not stack locals.
 Pathnames are copied to bank zero and must contain a NUL within 128 bytes.
 Nonblocking I/O can return `-1` with errno 11 (`EAGAIN`); callers must handle
 retries and short writes.
+
+`_sstat` writes `[type u16, nlink u8, flags u8, size_lo u16, size_hi u16,
+mtime_lo u16, mtime_hi u16]` at byte offsets 0–11. The type is `1` for a file
+and `2` for a directory; flags are passed through raw. Size and mtime are
+unsigned 32-bit values represented by low and high 16-bit words.
 
 ### `IO_OPEN` (60) — Open a File
 Opens the file specified by a bank-0 absolute pathname.
