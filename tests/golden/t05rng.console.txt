@@ -15,15 +15,12 @@ RC LINE 5
 asm816: syntax or table error line 0004
         BRA FAR
  pass=1 tok=
- srclen=0039
+ srclen=0010
 
 /> asm816 < /tmp/t05rng2.asm
 asm816: syntax or table error line 0001
         BRA FAR
  pass=2 tok=
-        .RES 200
-FAR:
-        RTS
- srclen=0039
+ srclen=0010
 
 /> 

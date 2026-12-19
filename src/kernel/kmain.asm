@@ -5374,7 +5374,7 @@ fu_chk: lda K_L2
         jmp fu_enoent
 brfix0_43:
         lda K_P4
-        sta K_P8                ; dirent offset (A on return = child ino, D43)
+        sta K_TMP5              ; fs_dir_empty clobbers K_P8 during rmdir
         lda K_P3
         sta K_L9                ; child ino
         pla
@@ -5386,7 +5386,7 @@ fu_zero:
         ; zero the dirent
         lda K_L8
         sta K_P3
-        lda K_P8
+        lda K_TMP5
         sta K_P4
         lda #32
         sta K_P5
