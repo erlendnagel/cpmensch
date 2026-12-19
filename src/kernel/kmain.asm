@@ -2859,7 +2859,41 @@ kn_esrch:
         sec
         rts
 
-        .res $C7A               ; pad over the 0xDF00-0xDF1F internal-I/O window
+kc_ctl_extended:
+        cmp #10
+        beq kc_getstat
+        lda #ENOSYS
+        sec
+        rts
+kc_ctl_extended_end:
+
+kc_getstat:
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        pha
+        sta K_P3
+        jsr fs_inode_read
+        lda a:KDP+K_CDP
+        clc
+        adc #$08
+        tay
+        ldx #INOBUF
+        lda #7
+        mvn $00,$00
+        lda a:KDP+K_CDP
+        clc
+        adc #$10
+        tay
+        ldx #(INOBUF+32)
+        lda #3
+        mvn $00,$00
+        pla
+        sts 7
+        clc
+        rts
+kc_getstat_end:
+
+        .res $C7A-(kc_getstat_end-kc_getstat)-(kc_ctl_extended_end-kc_ctl_extended) ; pad over the shadow
                                 ; (must cover image offsets $1F00-$1F1F for the
                                 ; current layout; tools/host/build.sh fails the
                                 ; build otherwise, ledger D14/D15 — resize/move
@@ -6607,9 +6641,7 @@ brfix0_41:
         bne brfix0_42
         jmp kc_rmdir
 brfix0_42:
-        lda #ENOSYS
-        sec
-        rts
+        jmp kc_ctl_extended
 kc2_badf:
         jmp kc_bad
 kc_rd_notdir:

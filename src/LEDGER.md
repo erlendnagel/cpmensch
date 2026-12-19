@@ -2907,3 +2907,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   save/reopen, error handling, full buffers, and long lines. The focused
   target build and `node tests/t06stackptr.js` both pass. No full build was
   run.
+
+## D164 — Expose inode metadata through IO_CTL GETSTAT (2026-12-18)
+
+- Symptom: C callers had no way to query a descriptor's inode type, link
+  count, flags, size, or modification time.
+- Root cause: IO_CTL had no GETSTAT command and libc had no wrapper to copy
+  the kernel's direct-page result into an image-bank buffer.
+- Fix/regression: command 10 reads the descriptor inode and returns its
+  12-byte metadata record; `_sstat` copies it out. `node tests/t06stat.js`
+  checks file and directory descriptors, size and mtime, and untouched output
+  on EBADF. The `make.asm` IO_CTL convention mismatch remains known and
+  deferred; it uses a different convention and is out of scope.

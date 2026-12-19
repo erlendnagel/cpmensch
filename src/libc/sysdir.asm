@@ -3,22 +3,24 @@
         .p816
         .smart on
         .segment "CODE"
-        .global __sctl, __sreaddir, __sgetwd
+        .global __sctl, __sreaddir, __sstat, __sgetwd
 
 __sctl:
         lda 3,s
         tay
         lda 5,s
         cop #70
-        bcs dir_error
+        bcs ctl_error
         rts
+ctl_error:
+        jmp dir_error
 
 ; A directory entry is 32 bytes; EOF leaves the destination unchanged.
 __sreaddir:
         lda 5,s
         ldy #3
         cop #70
-        bcs dir_error
+        bcs sreaddir_error
         cmp #0
         beq dir_done
         sta $02
@@ -42,6 +44,36 @@ dir_copy:
         lda $02
 dir_done:
         rts
+sreaddir_error:
+        jmp dir_error
+
+__sstat:
+        lda 5,s
+        ldy #10
+        cop #70
+        bcs sstat_error
+        sta $02
+        lda 3,s
+        tay
+        tdc
+        clc
+        adc #8
+        tax
+        lda #12
+        sta $04
+stat_copy:
+        sep #$20
+        lda a:$0000,x
+        sta $0000,y
+        rep #$30
+        inx
+        iny
+        dec $04
+        bne stat_copy
+        lda $02
+        rts
+sstat_error:
+        jmp dir_error
 
 ; IO_GETWD writes to bank zero; copy its result back into the image bank.
 __sgetwd:
