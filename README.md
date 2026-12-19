@@ -102,9 +102,8 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 - sh up/down keys to access shell history
 - sh command length from 64 to 256 bytes
 - size and file/directory indicator (/ ?) in lsc
-- output size / symbol limit in asm816.asm
 - 8bit char in cc816
-- sizeof / enum / ternary
+- sizeof / enum / ternary in cc816
 
 ---
 
