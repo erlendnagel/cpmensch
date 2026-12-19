@@ -188,6 +188,7 @@ line_edit:
         lda le_buf & $ffff
         sta PTR2 & $ffff        ; edit-buffer base for (PTR2),y stores
         lda #0                  ; 16-bit: full clear (8-bit lda #0 keeps A hi)
+        sta le_esc & $ffff
         sep #$20                ; byte-wise editor
         ldy #0
 le_l:   phy
@@ -197,6 +198,56 @@ le_l:   phy
         cop #IO_READ
         ply
         bcs le_l                ; error: retry
+        lda le_esc & $ffff
+        beq le_esc_idle
+        cmp #1
+        beq le_esc_prefix
+        lda keybuf & $ffff
+        cmp #'A'
+        beq le_esc_up
+        cmp #'B'
+        beq le_esc_down
+        cmp #'C'
+        beq le_esc_right
+        cmp #'D'
+        beq le_esc_left
+        stz le_esc & $ffff
+        jmp le_l
+le_esc_up:
+        lda #$11
+        bra le_esc_code
+le_esc_down:
+        lda #$12
+        bra le_esc_code
+le_esc_right:
+        lda #$13
+        bra le_esc_code
+le_esc_left:
+        lda #$14
+le_esc_code:
+        sta keybuf & $ffff
+        stz le_esc & $ffff
+        bra le_dispatch
+le_esc_prefix:
+        lda keybuf & $ffff
+        cmp #'['
+        beq le_esc_accept
+        cmp #'O'
+        beq le_esc_accept
+        stz le_esc & $ffff
+        bra le_dispatch
+le_esc_accept:
+        lda #2
+        sta le_esc & $ffff
+        jmp le_l
+le_esc_idle:
+        lda keybuf & $ffff
+        cmp #$1B
+        bne le_dispatch
+        lda #1
+        sta le_esc & $ffff
+        jmp le_l
+le_dispatch:
         lda keybuf & $ffff
         cmp #13
         bne trx_0
@@ -206,14 +257,34 @@ le_l:   phy
         bne trx_1
         jmp le_done
         trx_1:
+        cmp #$15                ; Ctrl-U: erase through the backspace path
+        bne le_no_kill
+        jmp le_kill
+le_no_kill:
+        cmp #$0C                ; Ctrl-L: redraw through the recall primitive
+        bne le_no_redraw
+        jmp rl_redraw
+le_no_redraw:
         lda le_hist & $ffff
         and #$00FF
         beq le_noarw
         lda keybuf & $ffff
+        cmp #$10                ; Ctrl-P: alias for Up
+        bne le_no_ctrlp
+        jmp rl_up
+le_no_ctrlp:
         cmp #$11                ; up arrow: recall older history entry
-        beq rl_up
+        bne le_no_up
+        jmp rl_up
+le_no_up:
+        cmp #$0E                ; Ctrl-N: alias for Down
+        bne le_no_ctrln
+        jmp rl_dn
+le_no_ctrln:
         cmp #$12                ; down arrow: recall newer entry
-        beq rl_dn
+        bne le_no_down
+        jmp rl_dn
+le_no_down:
 le_noarw:
         lda keybuf & $ffff
         cmp #8
@@ -221,17 +292,31 @@ le_noarw:
         cmp #127
         beq le_bs
         cmp #' '
-        bcc le_l                ; drop other control chars
+        bcs le_printable
+        jmp le_l                ; drop other control chars
+le_printable:
         cpy le_cap & $ffff      ; buffer full: drop extra chars
-        bcs le_l
+        bcc le_room
+        jmp le_l
+le_room:
         lda keybuf & $ffff
         sta (PTR2),y
         iny
 le_e:   lda keybuf & $ffff
         jsr emit1
-        bra le_l
-le_bs:  cpy #0
-        beq le_l
+        jmp le_l
+le_bs:  jsr le_bs_once
+        jmp le_l
+le_kill:
+        cpy #0
+        bne le_kill_more
+        jmp le_l
+le_kill_more:
+        jsr le_bs_once
+        bra le_kill
+le_bs_once:
+        cpy #0
+        beq le_bs_done
         dey
         lda #8
         jsr emit1
@@ -239,10 +324,13 @@ le_bs:  cpy #0
         jsr emit1
         lda #8
         jsr emit1
-        bra le_l
+le_bs_done:
+        rts
 rl_up:  lda histn & $ffff
         and #$00FF
-        beq le_l                ; empty ring
+        bne rl_up_nonempty
+        jmp le_l                ; empty ring
+rl_up_nonempty:
         lda hrecall & $ffff
         cmp #$FF
         bne rl_up1
@@ -3918,6 +4006,7 @@ sx:      .word 0
 le_buf:   .word 0
 le_cap:   .word 0
 le_hist:  .word 0
+le_esc:   .word 0
 sxnext:  .word 0
 pix:     .word 0
 pix2:    .word 0

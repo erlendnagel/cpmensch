@@ -2919,3 +2919,13 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   checks file and directory descriptors, size and mtime, and untouched output
   on EBADF. The `make.asm` IO_CTL convention mismatch remains known and
   deferred; it uses a different convention and is out of scope.
+
+## D165 — Decode shell editor keys and add line controls (2026-12-19)
+
+- Symptom: arrow sequences echo as `]A`/`]B`, leaving history navigation
+  unreachable from a normal terminal.
+- Root cause: the shell editor lacked the §25-style key decoder, dropping
+  `$1B` while echoing the remaining sequence bytes.
+- Fix/regression: decode VT100 arrows, add Ctrl-P/Ctrl-N history aliases,
+  Ctrl-U line kill, and Ctrl-L local redraw. `node tests/t02hist.js` checks
+  the escape sequences, aliases, erase parity, redraw, and stray-ESC handling.

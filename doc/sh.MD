@@ -22,7 +22,11 @@ Commands are resolved in the following order:
 ## INTERACTIVE LINE EDITOR
 
 * **Editing:** Echoes printable characters (`>= $20`), supports Backspace (`$08`) and Delete (`$7F`), and executes on CR (`$0D`) or LF (`$0A`).
-* **History:** Maintains a 5-entry circular history ring (up to 255 characters per entry) for non-empty interactive lines, navigated with Up Arrow (`$11`) and Down Arrow (`$12`).
+* **History:** Maintains a 5-entry circular history ring (up to 255 characters per entry) for non-empty interactive lines.
+* **Arrow keys:** Up/Down accept VT100 `ESC [ A` / `ESC [ B` and `ESC O A` / `ESC O B`, decoded to internal `$11`–`$14` codes; raw `$11`/`$12` still work. Left/Right currently decode to no-ops.
+* **History aliases:** Ctrl-P (`$10`) and Ctrl-N (`$0E`) act like Up and Down.
+* **Kill line:** Ctrl-U (`$15`) erases the current line using Backspace behavior.
+* **Redraw:** Ctrl-L (`$0C`) redraws the prompt and current line without clearing the screen.
 
 ## SYNTAX & EXPANSIONS
 
