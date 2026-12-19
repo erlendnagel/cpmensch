@@ -1,16 +1,10 @@
-/* Minimal ls for cc816 / cp/mensch (-l: read-only, size, mtime) */
-/* | Off | Size | Field |                           */
-/* | --- | ---  | ---   |                           */                     
-/* | 0 | 2 | type/mode (dir/file/device, rwx) |     */
-/* | 2 | 1 | nlink |                                */
-/* | 3 | 1 | flags (append, immutable) |            */
-/* | 4 | 4 | size in bytes (u32 → 4 GB/file) |      */
-/* | 8 | 12 | 3 direct block pointers (u32)  |      */
-/* | 20 | 4 | single-indirect pointer |             */
-/* | 24 | 4 | double-indirect pointer |             */
-/* | 28 | 4 | triple-indirect pointer |             */
-/* | 32 | 4 | **mtime** — u32 epoch seconds (§24) | */
-/* | 36 | 28 | reserved for growth                | */
+/* Minimal ls for cc816 / cp/mensch (-l: read-only, size, mtime)                          */
+/* | Offset | Size | Field |                                                              */
+/* | --- | --- | --- |                                                                    */
+/* | `$00` | 1 | `len` — name length (only the first `len` bytes of the name are valid) | */
+/* | `$01` | 1 | `type` — entry typ same as inode type (1 = regular file, T_DIR = dirs) | */
+/* | `$02` | 2 | `ino` — u16 inode number, little-endian (`de[2] \| de[3] << 8`) |        */
+/* | `$04` | 28 | `name` — name characters, padded out to 28 bytes |                      */
 
 char dirent[32];
 char cwd_buf[128];
