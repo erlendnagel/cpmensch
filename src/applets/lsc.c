@@ -1,12 +1,7 @@
-/* Minimal ls for cc816 / cp/mensch (-l: read-only, size, mtime)                          */
-/* | Offset | Size | Field |                                                              */
-/* | --- | --- | --- |                                                                    */
-/* | `$00` | 1 | `len` — name length (only the first `len` bytes of the name are valid) | */
-/* | `$01` | 1 | `type` — entry typ same as inode type (1 = regular file, T_DIR = dirs) | */
-/* | `$02` | 2 | `ino` — u16 inode number, little-endian (`de[2] \| de[3] << 8`) |        */
-/* | `$04` | 28 | `name` — name characters, padded out to 28 bytes |                      */
+/* Minimal ls for cc816 / cp/mensch (-l: ro/rw, size, mtime, trailing /) */
 
 char dirent[32];
+char statbuf[12];
 char cwd_buf[128];
 char path_buf[128];
 char numbuf[16];
@@ -20,7 +15,9 @@ int str_len(char *s) {
 }
 
 void put_str(char *s) {
-    _swrite(1, s, str_len(s));
+    int n;
+    n = str_len(s);
+    if (n > 0) _swrite(1, s, n);
 }
 
 void put_crlf() {
@@ -57,41 +54,93 @@ int get_u16(char *b, int off) {
     return (b[off] & 255) | ((b[off + 1] & 255) << 8);
 }
 
-int is_readonly(char *b) {
-    /* Adjust bit mask if hd6fs v3 stores RO flag elsewhere. */
-    int flags;
-    flags = b[18] & 255;
-    if ((flags & 2) != 0) return 1;
-    return 0;
+void build_path(char *dir, char *name) {
+    int i;
+    int j;
+    i = 0;
+    while (dir[i] != 0 && i < 126) {
+        path_buf[i] = dir[i];
+        i = i + 1;
+    }
+    if (i > 0 && path_buf[i - 1] != '/' && i < 126) {
+        path_buf[i] = '/';
+        i = i + 1;
+    }
+    j = 0;
+    while (name[j] != 0 && j < 28 && i < 127) {
+        path_buf[i] = name[j];
+        i = i + 1;
+        j = j + 1;
+    }
+    path_buf[i] = 0;
 }
 
-void print_entry(char *b, int long_fmt) {
+void print_entry(char *dir, char *d, int long_fmt) {
     int nlen;
-    int ro;
+    int dtype;
+    int flags;
+    int stype;
     int sz_lo;
     int sz_hi;
     int mt_lo;
     int mt_hi;
+    int efd;
+    int have_stat;
 
+    /* _sreaddir 32-byte layout:
+     *   offset 0: length (1 B)
+     *   offset 1: type   (1 B)  (1 = file, 2 = dir)
+     *   offset 2: inode  (2 B)
+     *   offset 4: name   (28 B)
+     */
+    dtype = d[1] & 255;
+    nlen = 0;
+    while (nlen < 28 && d[4 + nlen] != 0) nlen = nlen + 1;
+
+    have_stat = 0;
     if (long_fmt) {
-        ro = is_readonly(b);
-        if (ro) put_str("ro ");
-        else put_str("rw ");
+        build_path(dir, d + 4);
+        efd = _sopen(path_buf);
+        if (efd >= 0) {
+            if (_sstat(efd, statbuf) >= 0) {
+                have_stat = 1;
+            }
+            _sclose(efd);
+        }
 
-        sz_lo = get_u16(b, 20);
-        sz_hi = get_u16(b, 22);
-        put_u32_dec(sz_lo, sz_hi);
-        _swrite(1, " ", 1);
+        if (have_stat) {
+            /* _sstat 12-byte layout:
+             *   0..1:  type    (u16: 1=file, 2=dir)
+             *   2:     nlink   (u8)
+             *   3:     flags   (u8)
+             *   4..5:  size_lo (u16)
+             *   6..7:  size_hi (u16)
+             *   8..9:  mtime_lo (u16)
+             *   10..11: mtime_hi (u16)
+             */
+            stype = get_u16(statbuf, 0);
+            if (stype == 2) dtype = 2;
 
-        mt_lo = get_u16(b, 24);
-        mt_hi = get_u16(b, 26);
-        put_u32_dec(mt_lo, mt_hi);
-        _swrite(1, " ", 1);
+            flags = statbuf[3] & 255;
+            if ((flags & 2) != 0) put_str("ro ");
+            else put_str("rw ");
+
+            sz_lo = get_u16(statbuf, 4);
+            sz_hi = get_u16(statbuf, 6);
+            put_u32_dec(sz_lo, sz_hi);
+            _swrite(1, " ", 1);
+
+            mt_lo = get_u16(statbuf, 8);
+            mt_hi = get_u16(statbuf, 10);
+            put_u32_dec(mt_lo, mt_hi);
+            _swrite(1, " ", 1);
+        } else {
+            put_str("?? ? ? ");
+        }
     }
 
-    nlen = b[0];
-    if (nlen > 28) nlen = 28;
-    _swrite(1, b + 4, nlen);
+    if (nlen > 0) _swrite(1, d + 4, nlen);
+    if (dtype == 2) _swrite(1, "/", 1);
     put_crlf();
 }
 
@@ -107,8 +156,8 @@ void list_dir(char *path, int long_fmt) {
     while (1) {
         r = _sreaddir(fd, dirent);
         if (r <= 0) break;
-        if (dirent[0] == 0) continue;
-        print_entry(dirent, long_fmt);
+        if (dirent[4] == 0) continue;
+        print_entry(path, dirent, long_fmt);
     }
     _sclose(fd);
 }
