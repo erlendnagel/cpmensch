@@ -1,4 +1,16 @@
 /* Minimal ls for cc816 / cp/mensch (-l: read-only, size, mtime) */
+/* | Off | Size | Field |                           */
+/* | --- | ---  | ---   |                           */                     
+/* | 0 | 2 | type/mode (dir/file/device, rwx) |     */
+/* | 2 | 1 | nlink |                                */
+/* | 3 | 1 | flags (append, immutable) |            */
+/* | 4 | 4 | size in bytes (u32 → 4 GB/file) |      */
+/* | 8 | 12 | 3 direct block pointers (u32)  |      */
+/* | 20 | 4 | single-indirect pointer |             */
+/* | 24 | 4 | double-indirect pointer |             */
+/* | 28 | 4 | triple-indirect pointer |             */
+/* | 32 | 4 | **mtime** — u32 epoch seconds (§24) | */
+/* | 36 | 28 | reserved for growth                | */
 
 char dirent[32];
 char cwd_buf[128];
