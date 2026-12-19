@@ -27,8 +27,8 @@ try {
   fs.writeFileSync(large, prefix + padding + suffix);
   fs.writeFileSync(invalid, padding + "not_an_opcode\n");
   fs.writeFileSync(invalidPass2, "bra far\n" + padding + ".res 200\nfar:\n rts\n");
-  fs.writeFileSync(overlong, ";" + "x".repeat(20480) + "\n");
-  fs.writeFileSync(maxline, prefix + ";" + "x".repeat(20478) + "\n" + suffix);
+  fs.writeFileSync(overlong, ";" + "x".repeat(4096) + "\n");
+  fs.writeFileSync(maxline, prefix + ";" + "x".repeat(4094) + "\n" + suffix);
   fs.writeFileSync(sentinel, "keep existing temporary path");
   const reserved = Array.from({ length: 16 }, (_, n) =>
     `a000${n.toString(16).toUpperCase()}0`);

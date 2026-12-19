@@ -16,13 +16,13 @@ IO_CTL    = 70
 EAGAIN    = 11
 EEXIST    = 17
 PATH_DP   = $14
-SPOOL_CHUNK = 512
+INPUT_CHUNK = 512
 
 PTR       = $10                 ; scratch dp cell for match_name
 
-MAX_SRC   = 20480               ; maximum individual source line
-MAX_SYM   = 256
-MAX_CODE  = 16384
+MAX_SRC   = 4096                ; maximum individual source line
+MAX_SYM   = 1024
+OUT_CHUNK = 512
 MAX_REL   = 256
 MAX_TREL  = 512
 SYM_LEN   = 32
@@ -37,7 +37,7 @@ start:
         sta dpbase & $ffff
         sep #$20
         lda $01
-        ora #1
+        ora #3                  ; nonblocking stdin and stdout
         sta $01
         rep #$30
 
@@ -54,6 +54,9 @@ start:
         stz spool_dir_created & $ffff
         stz spool_open & $ffff
         stz spool_file_possible & $ffff
+        stz output_open & $ffff
+        stz output_file_possible & $ffff
+        stz output_len & $ffff
 
         jsr read_source
         bcc LBR1
@@ -73,6 +76,12 @@ LBR1:
         bcc LBR2
         jmp fail_err
 LBR2:
+        lda code_len & $ffff
+        clc
+        adc data_len & $ffff
+        bcc total_fits
+        jmp fail_err
+total_fits:
 
         ; DATA bytes are stored at [code_base..] in pass 2; DATA-segment
         ; labels were stored relative to the DATA start, so add the final
@@ -100,11 +109,15 @@ LBR954: ldx tmp_off & $ffff
         jmp LBR952
 LBR955:
 
-        ; Pass 2: emit machine code bytes into out_code
+        ; Pass 2: emit machine code bytes into the output spool
         jsr spool_rewind
         bcc spool_pass2
         jmp fail_io
 spool_pass2:
+        jsr output_create
+        bcc output_created
+        jmp fail_io
+output_created:
         lda #2
         sta pass_num & $ffff
         lda #0                  ; 16-bit clear: emulator STZ stores one byte only
@@ -116,16 +129,18 @@ spool_pass2:
         bcc LBR3
         jmp fail_err
 LBR3:
-
-        jsr spool_cleanup
-        bcc spool_cleaned
+        jsr output_flush
+        bcc output_flushed
         jmp fail_io
-spool_cleaned:
+output_flushed:
         jsr emit_o65
         bcc LBR4
         jmp fail_io
 LBR4:
-
+        jsr spool_cleanup
+        bcc spool_cleaned
+        jmp fail_io
+spool_cleaned:
         lda #0
         cop #PROC_EXIT
 
@@ -365,7 +380,7 @@ rs_created:
 rs_read:
         lda #0
         ldx #(spool_chunk & $ffff)
-        ldy #SPOOL_CHUNK
+        ldy #INPUT_CHUNK
         cop #IO_READ
         bcc rs_read_ok
         sep #$20
@@ -428,7 +443,7 @@ spool_path_dp:
 spd_loop:
         sep #$20
         lda spool_path & $ffff,x
-        sta PATH_DP,x
+        sta $14,x
         beq spd_done
         rep #$30
         inx
@@ -443,6 +458,38 @@ spd_done:
 ; Close and unlink only resources created by this invocation.
 spool_cleanup:
         stz spool_cleanup_error & $ffff
+        lda output_open & $ffff
+        beq sc_output_file
+        stz output_open & $ffff
+        lda output_fd & $ffff
+        cop #IO_CLOSE
+        bcc sc_output_file
+        inc spool_cleanup_error & $ffff
+sc_output_file:
+        lda output_file_possible & $ffff
+        beq sc_source_file
+        stz output_file_possible & $ffff
+        sep #$20
+        lda #'o'
+        sta spool_path+12 & $ffff
+        rep #$30
+        jsr spool_path_dp
+        sta $02
+        lda #0
+        ldy #4
+        cop #IO_CTL
+        bcc sc_source_file
+        sep #$20
+        lda $00
+        cmp #2
+        rep #$30
+        beq sc_source_file
+        inc spool_cleanup_error & $ffff
+sc_source_file:
+        sep #$20
+        lda #'s'
+        sta spool_path+12 & $ffff
+        rep #$30
         lda spool_open & $ffff
         beq sc_file
         stz spool_open & $ffff
@@ -497,6 +544,151 @@ spool_cleanup_report:
 scr_done:
         rts
 
+; A separate seekable output spool preserves CODE/DATA ordering even when the
+; source switches segments repeatedly.
+output_create:
+        sep #$20
+        lda #'o'
+        sta spool_path+12 & $ffff
+        rep #$30
+        jsr spool_path_dp
+        tax
+        lda #1
+        sta output_file_possible & $ffff
+        lda #$0104
+        cop #IO_OPEN
+        bcs oc_done
+        sta output_fd & $ffff
+        lda #1
+        sta output_open & $ffff
+        clc
+oc_done:
+        rts
+
+; Write the pending contiguous output chunk at its 16-bit image offset.
+output_flush:
+        lda output_len & $ffff
+        beq of_done
+        lda output_fd & $ffff
+        ldx output_start & $ffff
+        ldy #0
+        cop #IO_SEEK
+        bcs of_err
+        lda #(output_buf & $ffff)
+        sta output_ptr & $ffff
+        lda output_len & $ffff
+        sta output_left & $ffff
+of_loop:
+        lda output_fd & $ffff
+        ldx output_ptr & $ffff
+        ldy output_left & $ffff
+        cop #IO_WRITE
+        bcc of_written
+        sep #$20
+        lda $00
+        cmp #EAGAIN
+        rep #$30
+        beq of_loop
+        bra of_err
+of_written:
+        cmp #0
+        beq of_err
+        sta output_n & $ffff
+        clc
+        adc output_ptr & $ffff
+        sta output_ptr & $ffff
+        lda output_left & $ffff
+        sec
+        sbc output_n & $ffff
+        sta output_left & $ffff
+        bne of_loop
+        stz output_len & $ffff
+of_done:
+        clc
+        rts
+of_err:
+        sec
+        rts
+
+; Emit spooled CODE followed by DATA, handling short reads and writes.
+output_copy:
+        lda output_fd & $ffff
+        ldx #0
+        ldy #0
+        cop #IO_SEEK
+        bcs oc_error
+        lda code_len & $ffff
+        clc
+        adc data_len & $ffff
+        sta output_total & $ffff
+oc_read:
+        lda output_total & $ffff
+        beq oc_ok
+        cmp #OUT_CHUNK
+        bcc oc_size
+        lda #OUT_CHUNK
+oc_size:
+        tay
+        lda output_fd & $ffff
+        ldx #(output_buf & $ffff)
+        cop #IO_READ
+        bcs oc_error
+        cmp #0
+        beq oc_error
+        sta output_left & $ffff
+        sta output_n & $ffff
+        lda output_total & $ffff
+        sec
+        sbc output_n & $ffff
+        sta output_total & $ffff
+        ldx #(output_buf & $ffff)
+        ldy output_left & $ffff
+        jsr output_write
+        bcs oc_error
+        bra oc_read
+oc_ok:  clc
+        rts
+oc_error:
+        sec
+        rts
+
+; Write the entire X/Y buffer to stdout, including short pipe writes.
+output_write:
+        stx output_ptr & $ffff
+        sty output_left & $ffff
+ow_loop:
+        lda output_left & $ffff
+        beq ow_done
+        lda #1
+        ldx output_ptr & $ffff
+        ldy output_left & $ffff
+        cop #IO_WRITE
+        bcc ow_written
+        sep #$20
+        lda $00
+        cmp #EAGAIN
+        rep #$30
+        beq ow_loop
+        bra ow_error
+ow_written:
+        cmp #0
+        beq ow_error
+        sta output_n & $ffff
+        clc
+        adc output_ptr & $ffff
+        sta output_ptr & $ffff
+        lda output_left & $ffff
+        sec
+        sbc output_n & $ffff
+        sta output_left & $ffff
+        bra ow_loop
+ow_done:
+        clc
+        rts
+ow_error:
+        sec
+        rts
+
 ; Load one complete line, retaining the line for error reporting.
 source_line:
         stz src_len & $ffff
@@ -508,7 +700,7 @@ sl_next:
 sl_read:
         lda spool_fd & $ffff
         ldx #(spool_chunk & $ffff)
-        ldy #SPOOL_CHUNK
+        ldy #INPUT_CHUNK
         cop #IO_READ
         bcc sl_read_ok
         sep #$20
@@ -665,8 +857,8 @@ dst_l:  lda tab_ix & $ffff
         tax
         lda mnem_tab & $ffff,x
         beq dst_none            ; 0 name = end of table
-        sta PTR
-        ldx PTR
+        sta $10
+        ldx $10
         jsr match_name          ; A = 0 on match
         bne dst_next
         lda tab_ix & $ffff
@@ -2003,6 +2195,13 @@ cmo_abs:
 LBR913:
         cmp #1
         bne cmo_absy
+        lda op_grp & $ffff
+        cmp #4
+        bne cmo_absx_other
+        lda #$009e              ; STZ abs,X
+        sta final_op & $ffff
+        rts
+cmo_absx_other:
         lda abs_op & $ffff
         clc
         adc #$10
@@ -2131,24 +2330,25 @@ er_err:
         rts
 
 ; -------------------------------------------------------------------
-; emit_byte_val: in pass 2, stores low byte of A into out_code[code_len];
-; advances code_len in both passes.
+; emit_byte_val: append to the current segment and advance its 16-bit length.
 ; -------------------------------------------------------------------
 emit_byte_val:
         sta tmp_byte & $ffff
         lda seg_mode & $ffff
         bne ebv_data
         ldx code_len & $ffff
-        cpx #MAX_CODE
+        cpx #$ffff
         bcc LBR94
         jmp ebv_full
 LBR94:
         jmp ebv_go
 ebv_data:
+        ldx data_len & $ffff
+        cpx #$ffff
+        bcs ebv_full
         lda code_base & $ffff
         clc
         adc data_len & $ffff
-        cmp #MAX_CODE
         bcc LBR956
         jmp ebv_full
 LBR956:
@@ -2160,11 +2360,30 @@ ebv_go:
         beq LBR95
         jmp ebv_inc
 LBR95:
-
+        stx output_pos & $ffff
+        lda output_len & $ffff
+        beq ebv_start
+        clc
+        adc output_start & $ffff
+        cmp output_pos & $ffff
+        bne ebv_flush
+        lda output_len & $ffff
+        cmp #OUT_CHUNK
+        bcc ebv_store
+ebv_flush:
+        jsr output_flush
+        bcc ebv_start
+        jmp fail_io
+ebv_start:
+        lda output_pos & $ffff
+        sta output_start & $ffff
+ebv_store:
+        ldx output_len & $ffff
         sep #$20
         lda tmp_byte & $ffff
-        sta out_code & $ffff,x
+        sta output_buf & $ffff,x
         rep #$30
+        inc output_len & $ffff
 
 ebv_inc:
         lda seg_mode & $ffff
@@ -3237,7 +3456,7 @@ pn_fail:
 
 ; match_name: X = name ptr (DATA, null-terminated). A=0 on match, 1 else.
 match_name:
-        stx PTR                 ; dp cell
+        stx $10                 ; dp cell
         ldy #0
         sep #$20
 mnm_l:  lda (PTR),y
@@ -3307,6 +3526,10 @@ record_rel:
         beq NX1
         jmp rr_done
 NX1:
+        lda obj_mode & $ffff
+        bne rr_object
+        jmp rr_done
+rr_object:
         lda last_sym & $ffff
         bne NX2
         jmp rr_done
@@ -3587,35 +3810,22 @@ LBR256:
         sta o65_tlv+6 & $ffff
         rep #$30
 
-        lda #1
         ldx #(o65_hdr & $ffff)
         ldy #26
-        cop #IO_WRITE
+        jsr output_write
         bcc LBR257
         jmp eo_err
 LBR257:
 
-        lda #1
         ldx #(o65_tlv & $ffff)
         ldy #7
-        cop #IO_WRITE
+        jsr output_write
         bcc LBR258
         jmp eo_err
 LBR258:
-
-        lda code_len & $ffff
-        clc
-        adc data_len & $ffff
-        bne LBR259
-        jmp eo_ok
-LBR259:
-        tay
-        lda #1
-        ldx #(out_code & $ffff)
-        cop #IO_WRITE
-        bcc LBR260
+        jsr output_copy
+        bcc eo_ok
         jmp eo_err
-LBR260:
 
 eo_ok:
         clc
@@ -3659,41 +3869,22 @@ eoo_h:
         sta o65_hdr+$0E & $ffff
         lda #$0400
         sta o65_hdr+$18 & $ffff
-        lda #1
         ldx #(o65_hdr & $ffff)
         ldy #26
-        cop #IO_WRITE
+        jsr output_write
         bcc eoo_tlv
         jmp eo_err
 eoo_tlv:
         sep #$20
         stz o65_tlv & $ffff
         rep #$30
-        lda #1
         ldx #(o65_tlv & $ffff)
         ldy #1
-        cop #IO_WRITE
+        jsr output_write
         bcc eoo_txt
         jmp eo_err
 eoo_txt:
-        lda code_len & $ffff
-        beq eoo_dat
-        tay
-        lda #1
-        ldx #(out_code & $ffff)
-        cop #IO_WRITE
-        bcc eoo_dat
-        jmp eo_err
-eoo_dat:
-        lda data_len & $ffff
-        beq eoo_tail
-        tay
-        lda code_base & $ffff
-        clc
-        adc #(out_code & $ffff)
-        tax
-        lda #1
-        cop #IO_WRITE
+        jsr output_copy
         bcc eoo_tail
         jmp eo_err
 
@@ -3843,7 +4034,7 @@ eoo_trel_l:
         clc
         adc eoo_off & $ffff
         tax
-        lda a:$0000,x
+        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
         sta eoo_cur & $ffff
         sec
         sbc eoo_prev & $ffff
@@ -3875,7 +4066,7 @@ NZ7:    lda eoo_delta & $ffff
         adc eoo_typ & $ffff
         tax
         sep #$20
-        lda a:$0000,x
+        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
         jsr eoo_tw8
         rep #$30
         lda eoo_i & $ffff
@@ -3883,7 +4074,7 @@ NZ7:    lda eoo_delta & $ffff
         clc
         adc eoo_sym & $ffff
         tax
-        lda a:$0000,x
+        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
         jsr eoo_tw16
         inc eoo_i & $ffff
         jmp eoo_trel_l
@@ -3911,15 +4102,14 @@ eoo_spill:
         lda eoo_tp & $ffff
         beq eoo_spd
         tay
-        lda #1
         ldx #(o65_tail & $ffff)
-        cop #IO_WRITE
+        jsr output_write
         bcs eoo_spe
         stz eoo_tp & $ffff
 eoo_spd:
         rts
 eoo_spe:
-        jmp fail_err
+        jmp fail_io
 eoo_tw16:
         pha
         and #$00FF
@@ -4355,6 +4545,16 @@ spool_ptr:   .word 0
 spool_written: .word 0
 spool_count: .word 0
 spool_index: .word 0
+output_fd: .word 0
+output_open: .word 0
+output_file_possible: .word 0
+output_len: .word 0
+output_start: .word 0
+output_pos: .word 0
+output_ptr: .word 0
+output_left: .word 0
+output_n: .word 0
+output_total: .word 0
 spool_path:  .byte "/tmp/a00000/s", 0
 spool_digits: .byte "0123456789ABCDEF"
 scan_pos:    .word 0
@@ -4648,8 +4848,8 @@ seg_mode:    .word 0
 data_len:    .word 0
 code_base:   .word 0
 src_buf:     .res MAX_SRC+1
-spool_chunk: .res SPOOL_CHUNK
-out_code:    .res MAX_CODE
+spool_chunk: .res INPUT_CHUNK
+output_buf:  .res OUT_CHUNK
 o65_hdr:     .res 32
 o65_tlv:     .res 8
 o65_tail:    .res O65_TAIL_LEN
