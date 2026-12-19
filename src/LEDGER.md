@@ -2952,3 +2952,14 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   restore 16-bit mode before appending the type.
 - `node tests/t05asm-large.js` assembles and links 520 relocations, forces
   that boundary case, and compares the object trailer byte-exact.
+
+## D168 — Preserve undefined names in large object trailers (2026-12-19)
+
+- Symptom: after D167, the applet builder reached ld816 but nm and lsc
+  failed with `duplicate symbol or table full`; the assembled objects had
+  malformed undefined-name lists.
+- Root cause/fix: the assembler's undefined-symbol loop remained in 8-bit
+  mode after skipping a non-external symbol, truncating symbol counts above
+  255. Restore 16-bit mode before advancing and comparing the index.
+- `node tests/t05asm-large.js` assembles over 255 symbols with an external
+  reference, checks the trailer byte-exact, and links against its provider.

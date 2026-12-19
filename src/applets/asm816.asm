@@ -3910,6 +3910,7 @@ eoo_unl:
         rep #$30
         bra eoo_unn
 eoo_unn:
+        rep #$30
         inc eoo_i & $ffff
         jmp eoo_unl
 
