@@ -1,43 +1,148 @@
-# cpmensch
+# CP/Mensch
 
-Multitasking Control Program for the Mensch 65265 SBC — a CP/M-style
-distribution for the W65C265S board described in
-[docs/MENSCH-OS-Board-PCB-Draft.md](docs/MENSCH-OS-Board-PCB-Draft.md)
-(the normative project canvas: memory map, kernel, syscalls, roadmap,
-housekeeping rules).
+A preemptive-multitasking, spec-driven homebrew operating system targeting the **W65C265S ("Mensch")** single-board computer in 65816 native mode.
 
-## Source tree
+- **CPU:** W65C265S (65816 native mode, 16-bit `REP #$30` ABI standard) @ 3.6864 MHz
+- **Memory:** 1 MB linear SRAM (`$000000`–`$0FFFFF`, CS5B), no bank switching
+- **Storage:** SD card via parallel memory-mapped **CH376S** (`$00DF10`–`$00DF11`)
+- **Console:** On-chip UART0 (`/dev/con`), 9600 8N1, VT100-compatible
+- **Kernel:** 32 tasks, 64 OFT entries, 100 Hz preemptive round-robin tick, `COP` syscall ABI
+- **Filesystem:** `hd6fs` v3 (inode-based, 512 B blocks, u32 offsets, direct + single + double indirect up to ~8.4 MB/file)
+- **Executable format:** `o65` v1.3 (`simple` layout + base relocation)
 
-- `docs/` — project canvas + chip datasheets (normative)
-- `src/` — 65816 OS sources; `src/LEDGER.md` is the patch ledger (§26a,
-  starts at D1); `src/include/` single-sources every chip constant (§26b)
-- `emu/mensch.js` — single-file JS emulator: 65816 native mode, §2 memory
-  map, UART0 + CH376S models, §18 IRQ poll-order replica (§26a)
-- `tools/host/` — host cross-toolchain (cc65) for bring-up builds
-- `tests/` — §26c acceptance scripts + committed golden console output
-- `rebuild.sh` — session-start script: verifies tree, runs all tests
+---
 
-## Phase 0 — Bring-up (done)
+## Project Status
 
-Boot path on the emulator: vectors → kernel init → `uart0_init` →
-banner (§11, SGR-colored) → idle loop → `/>` from the hand-built shell stub
-(`src/kernel/boot.asm`, hand-assembled to `boot.bin` until the Phase 3
-assembler exists — ledger D1). Acceptance: `tests/t00boot.js`.
+CP/Mensch has completed **Phase 0** (bring-up), **Phase 1** (kernel core & storage), and **Phase 2** (shell & base utilities), and is **well into Phase 3** (native self-hosting development environment).
 
-## Phase 1 — Kernel core (in progress)
+| Phase | Milestone | Status |
+| --- | --- | --- |
+| **0** | Emulator, boot stub, W65C265S memory map, color VT100 banner | **Complete** (`t00boot`) |
+| **1** | 100 Hz scheduler, COP syscalls, IPC, OFT/fd/pipes, CH376S block cache, `hd6fs` v3 | **Complete** (`t01sched`, `t01race`, `t01cut`, `t01soak`, `t01maxmask`) |
+| **2** | Shell (`sh`), redirection/pipelines, scripting, base utilities, `/doc/*.MD` | **Complete** (`t02shell`, `t02pipe`, `t02rc`, `t02utils`, `t02cp`, `t02sys`, `t02for`, `t02exp`, `t02built`, `t02fd2`) |
+| **3** | Native toolchain (`asm816`, `cpp`, `ld816`, `ar`, `strip`, `cc816`, `pas816`, `make`, `syscall.a65`, `ed`) | **In Progress** (see details below) |
+| **4** | Pascal productivity suite, `cui.lib` apps, Scheme/BASIC interpreters, games | Planned |
+| **5** | Distribution packaging, `man` renderer, clean self-hosting SD card | Planned |
 
-`src/kernel/kmain.asm` — host-built with cc65 (`tools/host/build.sh` →
-`build/kernel.bin`): COP dispatch with parity ENOSYS (§15), 100 Hz tick +
-round-robin context switch (§10), PROC_GETPID/YIELD/EXIT/WAIT + MEM_INFO.
-Acceptance so far: `tests/t01sched.js`. Remaining for the Phase 1 exit:
-IPC, OFT/fd + pipes, CH376 block driver + cache, hd6fs v3 + mkfs, and the
-§26c scripts t01race/t01cut/t01soak/t01maxmask (ledger D5).
+---
 
-Run it:
+## Phase 3 Highlights (Current State)
+
+The native toolchain compiles, assembles, archives, and links programs **on the emulated target**:
+
+- **`asm816`** — Native two-pass 65816 assembler. Supports `CODE`/`DATA` segments, `.global`/`.import`, flat `.x65` and relocatable `.o65` object output, table-driven mnemonic dispatch (including `JSL`, `JML`, `BRL`, `PER`, `PEA`, `PEI`, `MVN`/`MVP`, `dp,S`, `(dp,S),Y`), `a:`/`d:` addressing prefixes, equate tracking, duplicate-symbol checks, and rel8/rel16 range checks. Verified byte-exact against host `ca65`/`ld65` (`t05asm`, `t05err`, `t05rng`).
+- **`cpp`** — Native C/asm/gen preprocessor supporting `#include`, `#define`, `#undef`, `#ifdef`/`#else`/`#endif`, macro expansion, and partial-write-safe buffer flushing (`t05cpp`).
+- **`ld816`** — Native streaming `o65` linker with indexed `.a65` archive resolution, cross-module `$80`/`$82`/`$83` WORD relocations with addends, type-`$00` gap splitting for deltas > 255, and `$BFFF` image-size guard for tagged C stack pointers (`t05ld`, `t05bigarchive`).
+- **`ar` & `strip`** — Streamed v2 `.a65` archiver with u32 member sizes and export indexes (`ar c`/`t`/`x`), plus `strip` to drop trailing symbol/reloc aux bytes (`t05ar`, `t05bigarchive`).
+- **`cc816`** — Native single-pass recursive-descent C compiler written in 65816 assembly. Supports:
+  - Types: `int`, `short`, `signed`, `unsigned`, `char`, `long`, `unsigned long`, pointers (`*`, `**`), 1D arrays, `struct` (incl. by-value parameters & `->`), and file-scope `typedef` (up to 8).
+  - Control flow: `if`/`else`, `while`, `do`/`while`, `for`, `switch`/`case`/`default`, `break`/`continue`, `goto`/labels.
+  - Runtime: `crt0` with `argc`/`argv` relocation, tagged bank-0 stack pointers (`$C000`–`$FFFF`) decoded on generic derefs and in `_sread`/`_swrite`, on-demand 16-bit/32-bit/pointer helper emission (`t05cc`, `t06lsc`, `t06arg`, `t06stackptr`).
+- **`/lib/syscall.a65`** — C-callable system call archive built on-target with `asm816` and `ar`, covering file, pathname, directory, and process calls (`t06syscall`).
+- **`ed`** — Native C text editor built via `cc816` -> `asm816` -> `ld816` (`t06ed`).
+- **`pas816`** — Native Pascal compiler (ships as `/bin/pas816.x65`; still under development for full language/runtime completion).
+- **`make`** — Ships in the image (parses makefiles and checks mtimes; recipe `PROC_NEW` execution still open).
+
+### Known Remaining Phase 3 Items
+- **Bootstrap exit (`t03boot`):** `/bin/asm816` assembling itself on-target to produce a byte-identical binary.
+- **`make`:** Recipe execution path (`PROC_NEW` firing).
+- **Debugger / Profiler / Lints / Inspector:** `xdb`, `xprof`, `clint`/`plint`, and `od65`.
+- **Known limits on record:**
+  - `hd6fs` v3 supports direct + single + double indirect (16,515 blocks / ~8.4 MB max); triple indirect at inode offset `+28` is unused.
+  - `asm816` input buffer cap (20 KB) and 256-symbol limit; `ed.c` output is currently split at function boundaries by `build-ed.js` before on-target assembly/linking.
+  - `cpp` long-line chunking past `LINE_CAP` (512 B).
+  - `cc816` diagnostics write to `fd 1` (stdout).
+
+---
+
+## Repository Layout
+
+```text
+├── docs/              Hardware PCB rev A spec, normative design canvas, Phase 3 step plan
+├── doc/               On-target manual pages (*.MD), packed into /doc on the SD image
+├── emu/
+│   └── mensch.js      Single-file W65C265S / CH376S / UART0 emulator + CLI
+├── src/
+│   ├── include/       Single-sourced hardware & kernel constants (*.inc)
+│   ├── kernel/        boot.asm (Phase 0 stub) & kmain.asm (kernel, scheduler, hd6fs v3)
+│   ├── shell/         sh.asm (prompt, editor, redir, pipes, vars, globbing, if/for, .rc)
+│   ├── libc/          crt0.asm, io.asm, mem.asm, stdio.asm, string.asm
+│   ├── applets/       Native utilities & toolchain (ls, cat, cp, mv, rm, mkdir, rmdir,
+│   │                  ps, mem, fsck, date, type, wc, hd, crc32, strings, asm816, cpp,
+│   │                  ld816, ar, strip, cc816, pas816, make, fd2test, ...)
+│   └── LEDGER.md      Numbered patch ledger (D1–D163): symptom, root cause, regression
+├── tools/host/        Host bootstrap build (ca65/ld65 via build.sh), mksd, mko65, mkldobj
+├── tests/             Emulator-driven acceptance tests & committed byte-exact goldens
+└── rebuild.sh         Rebuilds the full system, SD image (16 MiB), and runs test suite
+```
+
+---
+
+## On-Target Directory Hierarchy
+
+```text
+/
+├── boot/   kernel image, banner, boot config
+├── bin/    .x65 executables (shell PATH=/bin)
+├── lib/    .o65 objects and .a65 archives (e.g. /lib/syscall.a65)
+├── etc/    rc.cmd boot script and system config
+├── dev/    synthesized by kernel (con, con1, sd0, rtc, nul, zero, joy0, joy1)
+├── src/    on-target source files
+├── doc/    Markdown manual pages (one per /bin entry)
+├── tmp/    scratch directory
+├── home/   single-user working files
+└── mnt/    mount points
+```
+
+---
+
+## Quick Start
+
+### Build and Run All Acceptance Tests
+
+Requires Node.js and `cc65` (`ca65`/`ld65`) on the host for bootstrapping:
 
 ```sh
-./rebuild.sh          # host build + verify tree + run all acceptance tests
-node tests/t00boot.js # Phase 0 acceptance: byte-exact banner on console
-node tests/t01sched.js
-node emu/mensch.js --image build/kernel.bin
+./rebuild.sh
 ```
+
+`./rebuild.sh` builds `build/kernel.bin`, packs the 16 MiB `build/sd.img` (with `hd6fs` v3, all `/bin/*.x65` applets, `/lib/syscall.a65`, and `/doc/*.MD`), checks the `$DF00`–`$DF1F` I/O shadow guard, runs `fsck`, and executes the byte-exact golden test suite.
+
+### Boot Interactively in the Emulator
+
+```sh
+node emu/mensch.js --image build/kernel.bin --sd build/sd.img --forever
+```
+
+Press `Ctrl-C` to exit raw terminal mode.
+
+### Compiling a C Program On-Target
+
+```sh
+cc816 < prog.c > prog.s
+asm816 < prog.s > prog.o65
+asm816 < /src/libc_crt0.asm > crt0.o65
+ld816 crt0.o65 prog.o65 /lib/syscall.a65 > prog.x65
+```
+
+---
+
+## Development Discipline
+
+1. **Always start on a green tree:** run `./rebuild.sh` before making changes.
+2. **One step = one commit:** keep diffs reviewable and push once the step's acceptance test is green.
+3. **Traceability:** every bug fix gets a numbered entry in `src/LEDGER.md` (symptom, root cause, regression script).
+4. **Byte-exact testing:** acceptance tests compare emulator console output and/or artifacts against committed goldens.
+5. **Single-sourced constants:** chip registers and ports live in `src/include/*.inc`; unverified hardware constants remain flagged `UNV` until datasheet-verified.
+6. **Doc per binary:** every `/bin` entry ships with a matching `/doc/<tool>.MD` page.
+
+---
+
+## Key Documentation
+
+- `docs/MENSCH-OS-Board-PCB.md` — Rev A hardware spec and normative OS design canvas (§1–§28)
+- `docs/MENSCH-OS-Phase3-Step-Plan.md` — Phase 3 breakdown, save protocol, and bootstrap exit criteria
+- `src/LEDGER.md` — Complete fix & milestone history (`D1`–`D163`)
+- `doc/cc816.MD` — Native C compiler reference manual
+- `doc/asm816.MD`, `doc/cpp.MD`, `doc/ld816.MD`, `doc/sh.MD` — Tool and shell manuals
