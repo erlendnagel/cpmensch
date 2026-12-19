@@ -35,6 +35,7 @@ for f in \
   tests/t03pipe.js \
   tests/t04applets.js \
   tests/t05asm.js \
+  tests/t05asm-stream.js \
   tests/t05err.js \
   tests/t05rng.js \
   tests/t05cpp.js \

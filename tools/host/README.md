@@ -29,6 +29,7 @@ are packed into `/bin` and their sources into `/src`. Names listed in
 `SKIP_C_WIP` are shipped as source only; remove a name when the applet is
 ready. A failed compile, assembly, or link stops the build.
 
-`ed` generates more assembly than `asm816` can buffer. Its build uses
-`tools/host/build-ed.js` to split the target-generated assembly into modules
-on the host; target `asm816` and `ld816` assemble and link those modules.
+`ed` uses `tools/host/build-ed.js` to split its generated assembly into
+conservatively sized modules for the assembler and linker limits. The script uses
+the host to split the source; target `asm816` and `ld816` assemble and link the
+modules.

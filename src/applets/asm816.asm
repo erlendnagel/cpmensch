@@ -6,12 +6,21 @@
         .smart  on
 
 PROC_EXIT = 4
+PROC_GETPID = 12
+IO_OPEN   = 60
+IO_CLOSE  = 62
 IO_READ   = 64
 IO_WRITE  = 66
+IO_SEEK   = 68
+IO_CTL    = 70
+EAGAIN    = 11
+EEXIST    = 17
+PATH_DP   = $14
+SPOOL_CHUNK = 512
 
 PTR       = $10                 ; scratch dp cell for match_name
 
-MAX_SRC   = 20480
+MAX_SRC   = 20480               ; maximum individual source line
 MAX_SYM   = 256
 MAX_CODE  = 16384
 MAX_REL   = 256
@@ -26,6 +35,11 @@ start:
         rep #$30
         tdc
         sta dpbase & $ffff
+        sep #$20
+        lda $01
+        ora #1
+        sta $01
+        rep #$30
 
         stz src_len & $ffff
         stz src_pos & $ffff
@@ -37,6 +51,9 @@ start:
         stz undef_cnt & $ffff
         stz trel_cnt & $ffff
         stz drel_cnt & $ffff
+        stz spool_dir_created & $ffff
+        stz spool_open & $ffff
+        stz spool_file_possible & $ffff
 
         jsr read_source
         bcc LBR1
@@ -84,6 +101,10 @@ LBR954: ldx tmp_off & $ffff
 LBR955:
 
         ; Pass 2: emit machine code bytes into out_code
+        jsr spool_rewind
+        bcc spool_pass2
+        jmp fail_io
+spool_pass2:
         lda #2
         sta pass_num & $ffff
         lda #0                  ; 16-bit clear: emulator STZ stores one byte only
@@ -96,6 +117,10 @@ LBR955:
         jmp fail_err
 LBR3:
 
+        jsr spool_cleanup
+        bcc spool_cleaned
+        jmp fail_io
+spool_cleaned:
         jsr emit_o65
         bcc LBR4
         jmp fail_io
@@ -105,13 +130,23 @@ LBR4:
         cop #PROC_EXIT
 
 fail_io:
+        jsr spool_cleanup_report
         lda #(msg_io & $ffff)
         ldx #msg_io_len
         jsr write_err
         lda #1
         cop #PROC_EXIT
 
+fail_line:
+        jsr spool_cleanup_report
+        lda #(msg_long_line & $ffff)
+        ldx #msg_long_line_len
+        jsr write_err
+        lda #1
+        cop #PROC_EXIT
+
 fail_err:
+        jsr spool_cleanup_report
         lda #(msg_asm & $ffff)
         ldx #msg_asm_len
         jsr write_err
@@ -152,11 +187,14 @@ fail_err:
         bcc LBR950
         lda src_len & $ffff
 LBR950: clc
+        pha
         adc #(src_buf & $ffff)
         tax                     ; X = src_buf + src_pos
+        pla
+        sta scan_pos & $ffff
         lda src_len & $ffff
         sec
-        sbc src_pos & $ffff
+        sbc scan_pos & $ffff
         cmp #40
         bcc LBR951
         lda #40
@@ -182,28 +220,9 @@ LBR951: tay                     ; Y = count
         lda #1
         cop #PROC_EXIT
 
-; err_show_line: write the source line cur_line (0-based) to fd 2, max 48 chars
+; The current line is retained in src_buf for diagnostics.
 err_show_line:
         stz scan_pos & $ffff
-        stz tok_len & $ffff       ; reuse as line counter
-esl_l:  lda tok_len & $ffff
-        cmp cur_line & $ffff
-        beq esl_print             ; scan_pos is already at start of cur_line
-        lda scan_pos & $ffff
-        cmp src_len & $ffff
-        bcs esl_print
-        ldx scan_pos & $ffff
-        sep #$20
-        lda src_buf & $ffff,x
-        rep #$30
-        and #$00FF
-        cmp #$000A
-        beq esl_nl
-        inc scan_pos & $ffff
-        jmp esl_l
-esl_nl: inc scan_pos & $ffff
-        inc tok_len & $ffff
-        jmp esl_l
 esl_print:
         ; copy chars of the line into hexbuf (max 48)
         stz hex_ix & $ffff
@@ -244,6 +263,7 @@ hex4:   sta tmp_byte & $ffff
         lsr a
         lsr a
         lsr a
+        and #$000f
         jsr hexdig
         lda tmp_byte+1 & $ffff
         and #$0F
@@ -253,6 +273,7 @@ hex4:   sta tmp_byte & $ffff
         lsr a
         lsr a
         lsr a
+        and #$000f
         jsr hexdig
         lda tmp_byte & $ffff
         and #$0F
@@ -273,46 +294,258 @@ LBR640: clc
         rts
 
 ; -------------------------------------------------------------------
-; read_source: reads chunks from fd 0 into src_buf until EOF (A=0).
+; Spool stdin into a private directory. mkdir is atomic; never truncate or
+; remove a pre-existing path, even if a previous assembler left it behind.
 ; -------------------------------------------------------------------
 read_source:
-rs_loop:
-        lda src_len & $ffff
-        cmp #MAX_SRC
-        bcc LBR5
-        jmp rs_ok
-LBR5:
-
-        lda #MAX_SRC
-        sec
-        sbc src_len & $ffff
-        tay
-
-        lda src_len & $ffff
-        clc
-        adc #(src_buf & $ffff)
-        tax
-
-        lda #0
-        cop #IO_READ
-        bcc LBR6
+        cop #PROC_GETPID
+        bcc rs_pid_ok
         jmp rs_err
-LBR6:
+rs_pid_ok:
+        sta spool_id & $ffff
+        ldy #9
+rs_pid:
+        lda spool_id & $ffff
+        and #$000f
+        tax
+        sep #$20
+        lda spool_digits & $ffff,x
+        sta spool_path & $ffff,y
+        rep #$30
+        lsr spool_id & $ffff
+        lsr spool_id & $ffff
+        lsr spool_id & $ffff
+        lsr spool_id & $ffff
+        dey
+        cpy #5
+        bne rs_pid
+        stz spool_attempt & $ffff
+rs_mkdir:
+        ldx spool_attempt & $ffff
+        sep #$20
+        lda spool_digits & $ffff,x
+        sta spool_path+10 & $ffff
+        stz spool_path+11 & $ffff
+        rep #$30
+        jsr spool_path_dp
+        sta $02
+        lda #0
+        ldy #5                  ; mkdir
+        cop #IO_CTL
+        bcc rs_created
+        sep #$20
+        lda $00
+        cmp #EEXIST
+        rep #$30
+        beq rs_collision
+        jmp rs_err
+rs_collision:
+        inc spool_attempt & $ffff
+        lda spool_attempt & $ffff
+        cmp #16
+        bcc rs_mkdir
+        jmp rs_err
+rs_created:
+        lda #1
+        sta spool_dir_created & $ffff
+        sep #$20
+        lda #'/'
+        sta spool_path+11 & $ffff
+        rep #$30
+        jsr spool_path_dp
+        tax
+        lda #1
+        sta spool_file_possible & $ffff
+        lda #$0104              ; O_CREAT | O_RDWR
+        cop #IO_OPEN
+        bcs rs_err
+        sta spool_fd & $ffff
+        lda #1
+        sta spool_open & $ffff
+rs_read:
+        lda #0
+        ldx #(spool_chunk & $ffff)
+        ldy #SPOOL_CHUNK
+        cop #IO_READ
+        bcc rs_read_ok
+        sep #$20
+        lda $00
+        cmp #EAGAIN
+        rep #$30
+        beq rs_read
+        bra rs_err
+rs_read_ok:
         cmp #0
-        bne LBR7
-        jmp rs_ok
-LBR7:
-
+        beq spool_rewind
+        sta spool_left & $ffff
+        lda #(spool_chunk & $ffff)
+        sta spool_ptr & $ffff
+rs_write:
+        lda spool_fd & $ffff
+        ldx spool_ptr & $ffff
+        ldy spool_left & $ffff
+        cop #IO_WRITE
+        bcc rs_written
+        sep #$20
+        lda $00
+        cmp #EAGAIN
+        rep #$30
+        beq rs_write
+        bra rs_err
+rs_written:
+        cmp #0
+        beq rs_err
+        sta spool_written & $ffff
         clc
-        adc src_len & $ffff
-        sta src_len & $ffff
-        jmp rs_loop
-
-rs_ok:
-        clc
-        rts
+        adc spool_ptr & $ffff
+        sta spool_ptr & $ffff
+        lda spool_left & $ffff
+        sec
+        sbc spool_written & $ffff
+        sta spool_left & $ffff
+        beq rs_read
+        bra rs_write
 rs_err:
         sec
+        rts
+
+spool_rewind:
+        lda spool_fd & $ffff
+        ldx #0
+        ldy #0
+        cop #IO_SEEK
+        bcs sr_err
+        stz spool_count & $ffff
+        stz spool_index & $ffff
+        stz src_len & $ffff
+        stz src_pos & $ffff
+        clc
+sr_err: rts
+
+; Copy the current path to the task's bank-zero DP scratch.
+spool_path_dp:
+        ldx #0
+spd_loop:
+        sep #$20
+        lda spool_path & $ffff,x
+        sta PATH_DP,x
+        beq spd_done
+        rep #$30
+        inx
+        bra spd_loop
+spd_done:
+        rep #$30
+        tdc
+        clc
+        adc #PATH_DP
+        rts
+
+; Close and unlink only resources created by this invocation.
+spool_cleanup:
+        stz spool_cleanup_error & $ffff
+        lda spool_open & $ffff
+        beq sc_file
+        stz spool_open & $ffff
+        lda spool_fd & $ffff
+        cop #IO_CLOSE
+        bcc sc_file
+        inc spool_cleanup_error & $ffff
+sc_file:
+        lda spool_file_possible & $ffff
+        beq sc_dir
+        stz spool_file_possible & $ffff
+        jsr spool_path_dp
+        sta $02
+        lda #0
+        ldy #4                  ; unlink
+        cop #IO_CTL
+        bcc sc_dir
+        sep #$20
+        lda $00
+        cmp #2                  ; creation may have failed before the file existed
+        rep #$30
+        beq sc_dir
+        inc spool_cleanup_error & $ffff
+sc_dir:
+        lda spool_dir_created & $ffff
+        beq sc_done
+        stz spool_dir_created & $ffff
+        sep #$20
+        stz spool_path+11 & $ffff
+        rep #$30
+        jsr spool_path_dp
+        sta $02
+        lda #0
+        ldy #6                  ; rmdir
+        cop #IO_CTL
+        bcc sc_done
+        inc spool_cleanup_error & $ffff
+sc_done:
+        lda spool_cleanup_error & $ffff
+        beq sc_ok
+        sec
+        rts
+sc_ok:  clc
+        rts
+
+spool_cleanup_report:
+        jsr spool_cleanup
+        bcc scr_done
+        lda #(msg_cleanup & $ffff)
+        ldx #msg_cleanup_len
+        jsr write_err
+scr_done:
+        rts
+
+; Load one complete line, retaining the line for error reporting.
+source_line:
+        stz src_len & $ffff
+        stz src_pos & $ffff
+sl_next:
+        lda spool_index & $ffff
+        cmp spool_count & $ffff
+        bcc sl_byte
+sl_read:
+        lda spool_fd & $ffff
+        ldx #(spool_chunk & $ffff)
+        ldy #SPOOL_CHUNK
+        cop #IO_READ
+        bcc sl_read_ok
+        sep #$20
+        lda $00
+        cmp #EAGAIN
+        rep #$30
+        beq sl_read
+        jmp fail_io
+sl_read_ok:
+        sta spool_count & $ffff
+        stz spool_index & $ffff
+        cmp #0
+        beq sl_done
+sl_byte:
+        lda src_len & $ffff
+        cmp #MAX_SRC
+        bcc sl_room
+        jmp fail_line
+sl_room:
+        ldx spool_index & $ffff
+        sep #$20
+        lda spool_chunk & $ffff,x
+        ldx src_len & $ffff
+        sta src_buf & $ffff,x
+        rep #$30
+        and #$00ff
+        inc spool_index & $ffff
+        inc src_len & $ffff
+        cmp #10
+        beq sl_done
+        bra sl_next
+sl_done:
+        ldx src_len & $ffff
+        sep #$20
+        stz src_buf & $ffff,x
+        rep #$30
+        lda src_len & $ffff
         rts
 
 ; -------------------------------------------------------------------
@@ -328,6 +561,8 @@ rp_line:
         lda src_pos & $ffff
         cmp src_len & $ffff
         bcc LBR9
+        jsr source_line
+        bne LBR9
         jmp rp_done
 LBR9:
 
@@ -3842,6 +4077,12 @@ write_err:
 msg_io:
         .byte "asm816: i/o error", 13, 10
 msg_io_len = * - msg_io
+msg_long_line:
+        .byte "asm816: source line exceeds 20480 bytes", 13, 10
+msg_long_line_len = * - msg_long_line
+msg_cleanup:
+        .byte "asm816: temporary cleanup failed", 13, 10
+msg_cleanup_len = * - msg_cleanup
 
 msg_asm:
         .byte "asm816: syntax or table error"
@@ -4102,6 +4343,20 @@ dsf_loc: jmp ds_fail
 dpbase:      .word 0
 src_len:     .word 0
 src_pos:     .word 0
+spool_fd:    .word 0
+spool_id:    .word 0
+spool_attempt: .word 0
+spool_dir_created: .word 0
+spool_file_possible: .word 0
+spool_open:  .word 0
+spool_cleanup_error: .word 0
+spool_left:  .word 0
+spool_ptr:   .word 0
+spool_written: .word 0
+spool_count: .word 0
+spool_index: .word 0
+spool_path:  .byte "/tmp/a00000/s", 0
+spool_digits: .byte "0123456789ABCDEF"
 scan_pos:    .word 0
 code_len:    .word 0
 sym_cnt:     .word 0
@@ -4392,7 +4647,8 @@ eoo_b:       .word 0
 seg_mode:    .word 0
 data_len:    .word 0
 code_base:   .word 0
-src_buf:     .res MAX_SRC
+src_buf:     .res MAX_SRC+1
+spool_chunk: .res SPOOL_CHUNK
 out_code:    .res MAX_CODE
 o65_hdr:     .res 32
 o65_tlv:     .res 8

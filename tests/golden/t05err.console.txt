@@ -15,14 +15,12 @@ RC LINE 5
 asm816: syntax or table error line 0000
 BRA $1000
  pass=1 tok=
-        NOP
- srclen=0016
+ srclen=000A
 
 /> asm816 < /tmp/t05dup.asm
 asm816: syntax or table error line 0002
 A:
  pass=1 tok=A:
-        RTS
- srclen=001E
+ srclen=0003
 
 /> 
