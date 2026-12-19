@@ -2929,3 +2929,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Fix/regression: decode VT100 arrows, add Ctrl-P/Ctrl-N history aliases,
   Ctrl-U line kill, and Ctrl-L local redraw. `node tests/t02hist.js` checks
   the escape sequences, aliases, erase parity, redraw, and stray-ESC handling.
+
+## D166 — Emit empty C string records (2026-12-19)
+
+- Symptom: the applet builder's diagnostics exposed grep's ` .byte ,0`
+  assembler error. This was the empty `""` argument, not an escaped newline.
+- Root cause/fix: the string emitter always preceded the terminator with a
+  comma, even with no bytes. Emit ` .byte 0` for empty strings. Split grep's
+  31-character usage literal into two writes to respect the documented limit.
+- `node tests/t05cc-strings.js` checks empty and escaped records byte-exact,
+  assembles and links them, and runs a 16-bit division/modulo example.
+  `KEEP=1` now snapshots the emulator's modified image and retains it for
+  inspecting generated files when the applet builder reports a failure.
