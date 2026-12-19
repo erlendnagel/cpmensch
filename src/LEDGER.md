@@ -2885,3 +2885,25 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   A separate 80,000,000-step targeted run assembled, linked, and ran the
   five changed programs with their original results (29, 42, 42, 42, 42).
   No full build was run.
+
+## D163 — Build and exercise the native C editor (2026-12-18)
+
+- Symptom: `ed.c` did not build or ship. Its nested local declarations and
+  double subscript exceeded cc816's supported syntax; a `continue` after
+  earlier nested loops also failed to compile. Its generated assembly is
+  about 63 KB, exceeding asm816's 20 KB input buffer, which silently stops
+  reading at the limit. The resulting truncated object could not link.
+- `build-ed.js` compiles on the emulated target, splits the generated
+  assembly at function boundaries on the host, and assembles and links the
+  modules on the target. Cross-module definitions are exported explicitly.
+  The linker symbol capacity is raised from 32 to 64 for these modules.
+  This bootstrap step is not yet a completely on-target build.
+- The editor uses stack-local buffers for `_sread` and `_swrite`. Its char
+  input slot is cleared before each one-byte read because cc816 allocates
+  char locals as words. Substitution now replaces the intended line without
+  deleting it, insertion failure preserves indices, and writes handle short
+  transfers and retain dirty state on failure.
+- `node tests/t06ed.js` checks target execution, editing, substitution,
+  save/reopen, error handling, full buffers, and long lines. The focused
+  target build and `node tests/t06stackptr.js` both pass. No full build was
+  run.

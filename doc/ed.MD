@@ -45,7 +45,8 @@ Each command is entered on its own line and takes effect immediately.
 Errors are printed to standard output as short `?`-prefixed messages:
 
 * `?open` — Failed to open the file specified at startup.
-* `?write` — Failed to open/create the target file for writing.
+* `?read` — An input read or close failed.
+* `?write` — The output file could not be opened, completely written, or closed.
 * `?file` — No filename is set for `w`.
 * `?range` — Buffer is empty or the requested line number is out of range.
 * `?mem` — Line limit (64 lines) or text pool limit (3,072 bytes) reached.
@@ -87,14 +88,17 @@ q
 
 ## BUILDING
 
-Compile, assemble, and link on target with `cc816`, `asm816`, and `ld816`:
+The host build compiles, assembles, and links `ed` with the target tools in
+the emulator. Because the generated assembly exceeds `asm816`'s 20 KB source
+limit, `tools/host/build-ed.js` splits it into modules on the host between
+compilation and assembly:
 
 ```sh
-cc816 < ed.c > /tmp/ed.s
-asm816 < /tmp/ed.s > /tmp/ed.o65
-asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
-ld816 /tmp/crt0.o65 /tmp/ed.o65 /lib/syscall.a65 > /bin/ed
+node tools/host/build-ed.js src/applets/ed.c build/ed.x65
 ```
+
+The bootstrap kernel, shell, target tools and syscall library must already be
+present in `build/`. A completely on-target build of `ed` is not yet available.
 
 ---
 
@@ -107,7 +111,8 @@ ld816 /tmp/crt0.o65 /tmp/ed.o65 /lib/syscall.a65 > /bin/ed
 * **Single substitution:** `s/old/new/` replaces only the **first** literal match on the current line.
 * **Line endings:** Reads strip `\r` (CR); writes emit `\n` (LF).
 * **Truncating writes:** `w` opens the target file with create and truncate flags (`2 | 256 | 512`), overwriting the existing file in place.
-* **`cc816` stack-local caveat:** In `read_line_fd`, passing `&ch` to `_sread` requires a build that supports taking the address of a stack local; otherwise move `ch` to a global variable.
+* **Partial writes:** A failed write can leave a truncated or partial file;
+  it does not clear the buffer's dirty flag.
 
 ---
 

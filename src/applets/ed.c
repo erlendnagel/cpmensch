@@ -15,7 +15,6 @@ int  pool_used;
 char cmdbuf[128];
 char linebuf[128];
 char io_buf[256];
-char ch_buf[2];
 char numbuf[16];
 char crlf[2];
 
@@ -77,19 +76,23 @@ int parse_int(char *s) {
     return v;
 }
 
-int read_line_fd(int fd, char *dst, int cap) {
+int read_line(int fd, char *dst, int cap) {
     int n;
     int r;
+    char ch;
     n = 0;
-    while (n < cap - 1) {
-        r = _sread(fd, ch_buf, 1);
-        if (r <= 0) {
+    while (1) {
+        /* cc816 stores char locals in words; _sread writes only one byte. */
+        ch = 0;
+        r = _sread(fd, &ch, 1);
+        if (r < 0) return -2;
+        if (r == 0) {
             if (n == 0) return -1;
             break;
         }
-        if (ch_buf[0] == 10) break;
-        if (ch_buf[0] != 13) {
-            dst[n] = ch_buf[0];
+        if (ch == 10) break;
+        if (ch != 13 && n < cap - 1) {
+            dst[n] = ch;
             n = n + 1;
         }
     }
@@ -99,7 +102,6 @@ int read_line_fd(int fd, char *dst, int cap) {
 
 int store_line(char *src, int len) {
     int off;
-    if (nlines >= 64) return -1;
     if (pool_used + len > 3072) return -1;
     off = pool_used;
     copy_bytes(pool + off, src, len);
@@ -107,14 +109,15 @@ int store_line(char *src, int len) {
     return off;
 }
 
-void insert_at(int idx, char *src, int len) {
+int insert_at(int idx, char *src, int len) {
     int i;
     int off;
-    off = store_line(src, len);
+    off = -1;
+    if (nlines < 64) off = store_line(src, len);
     if (off < 0) {
         put_str("?mem");
         put_crlf();
-        return;
+        return -1;
     }
     i = nlines;
     while (i > idx) {
@@ -127,6 +130,7 @@ void insert_at(int idx, char *src, int len) {
     nlines = nlines + 1;
     cur = idx;
     dirty = 1;
+    return 0;
 }
 
 void delete_at(int idx) {
@@ -167,6 +171,7 @@ void load_file(char *path) {
     int r;
     int i;
     int lpos;
+    int total;
     fd = _sopen(path);
     if (fd < 0) {
         put_str("?open");
@@ -176,13 +181,26 @@ void load_file(char *path) {
     nlines = 0;
     pool_used = 0;
     lpos = 0;
+    total = 0;
     while (1) {
         r = _sread(fd, io_buf, 256);
-        if (r <= 0) break;
+        if (r < 0) {
+            put_str("?read");
+            put_crlf();
+            dirty = 1;
+            _sclose(fd);
+            return;
+        }
+        if (r == 0) break;
+        total = total + r;
         i = 0;
         while (i < r) {
             if (io_buf[i] == 10) {
-                insert_at(nlines, linebuf, lpos);
+                if (insert_at(nlines, linebuf, lpos) < 0) {
+                    dirty = 1;
+                    _sclose(fd);
+                    return;
+                }
                 lpos = 0;
             } else if (io_buf[i] != 13 && lpos < 127) {
                 linebuf[lpos] = io_buf[i];
@@ -191,18 +209,40 @@ void load_file(char *path) {
             i = i + 1;
         }
     }
-    if (lpos > 0) insert_at(nlines, linebuf, lpos);
-    _sclose(fd);
+    if (lpos > 0 && insert_at(nlines, linebuf, lpos) < 0) {
+        dirty = 1;
+        _sclose(fd);
+        return;
+    }
+    if (_sclose(fd) < 0) {
+        put_str("?read");
+        put_crlf();
+        dirty = 1;
+        return;
+    }
     cur = 0;
     dirty = 0;
-    put_num(pool_used);
+    put_num(total);
     put_crlf();
+}
+
+int write_all(int fd, char *buf, int len) {
+    int n;
+    while (len > 0) {
+        n = _swrite(fd, buf, len);
+        if (n <= 0) return -1;
+        buf = buf + n;
+        len = len - n;
+    }
+    return 0;
 }
 
 void write_file(char *path) {
     int fd;
     int i;
     int total;
+    int failed;
+    char newline;
     if (path[0] == 0) {
         put_str("?file");
         put_crlf();
@@ -216,13 +256,23 @@ void write_file(char *path) {
     }
     total = 0;
     i = 0;
+    failed = 0;
+    newline = 10;
     while (i < nlines) {
-        _swrite(fd, pool + lstart[i], llen[i]);
-        _swrite(fd, crlf + 1, 1);
+        if (write_all(fd, pool + lstart[i], llen[i]) < 0 ||
+            write_all(fd, &newline, 1) < 0) {
+            failed = 1;
+            break;
+        }
         total = total + llen[i] + 1;
         i = i + 1;
     }
-    _sclose(fd);
+    if (_sclose(fd) < 0) failed = 1;
+    if (failed) {
+        put_str("?write");
+        put_crlf();
+        return;
+    }
     dirty = 0;
     put_num(total);
     put_crlf();
@@ -235,11 +285,15 @@ void do_input(int after) {
     else pos = cur;
     if (nlines == 0) pos = 0;
     while (1) {
-        n = read_line_fd(0, linebuf, 128);
+        n = read_line(0, linebuf, 128);
+        if (n == -2) {
+            put_str("?read");
+            put_crlf();
+            break;
+        }
         if (n < 0) break;
         if (n == 1 && linebuf[0] == 46) break;
-        insert_at(pos, linebuf, n);
-        pos = pos + 1;
+        if (insert_at(pos, linebuf, n) == 0) pos = pos + 1;
     }
 }
 
@@ -252,6 +306,9 @@ void do_subst(char *cmd) {
     int n_len;
     int pos;
     int tail;
+    int k;
+    int match;
+    int off;
     if (nlines <= 0) {
         put_str("?range");
         put_crlf();
@@ -272,8 +329,6 @@ void do_subst(char *cmd) {
     linebuf[llen[cur]] = 0;
     pos = 0;
     while (pos + o_len <= llen[cur]) {
-        int k;
-        int match;
         match = 1;
         k = 0;
         while (k < o_len) {
@@ -282,13 +337,23 @@ void do_subst(char *cmd) {
         }
         if (match && o_len > 0) {
             tail = llen[cur] - (pos + o_len);
-            if (pos + n_len + tail >= 128) return;
+            if (pos + n_len + tail >= 128) {
+                put_str("?mem");
+                put_crlf();
+                return;
+            }
             copy_bytes(io_buf, linebuf + pos + o_len, tail);
             copy_bytes(linebuf + pos, cmd + n_s, n_len);
             copy_bytes(linebuf + pos + n_len, io_buf, tail);
-            insert_at(cur + 1, linebuf, pos + n_len + tail);
-            delete_at(cur);
-            cur = pos;
+            off = store_line(linebuf, pos + n_len + tail);
+            if (off < 0) {
+                put_str("?mem");
+                put_crlf();
+                return;
+            }
+            lstart[cur] = off;
+            llen[cur] = pos + n_len + tail;
+            dirty = 1;
             print_line(cur, 0);
             return;
         }
@@ -302,6 +367,7 @@ int main(int ac, char **av) {
     int n;
     int warn;
     int i;
+    char *arg;
     crlf[0] = 13;
     crlf[1] = 10;
     fname[0] = 0;
@@ -313,8 +379,9 @@ int main(int ac, char **av) {
 
     if (ac >= 2) {
         i = 0;
-        while (av[1][i] != 0 && i < 127) {
-            fname[i] = av[1][i];
+        arg = av[1];
+        while (i < 127 && arg[i] != 0) {
+            fname[i] = arg[i];
             i = i + 1;
         }
         fname[i] = 0;
@@ -322,11 +389,17 @@ int main(int ac, char **av) {
     }
 
     while (1) {
-        n = read_line_fd(0, cmdbuf, 128);
+        n = read_line(0, cmdbuf, 128);
+        if (n == -2) {
+            put_str("?read");
+            put_crlf();
+            return 1;
+        }
         if (n < 0) break;
-        if (n == 0) continue;
+        if (n != 0 && cmdbuf[0] != 'q') warn = 0;
 
-        if (cmdbuf[0] >= 48 && cmdbuf[0] <= 57) {
+        if (n == 0) {
+        } else if (cmdbuf[0] >= 48 && cmdbuf[0] <= 57) {
             i = parse_int(cmdbuf) - 1;
             if (i < 0 || i >= nlines) {
                 put_str("?range");
@@ -382,4 +455,3 @@ int main(int ac, char **av) {
     }
     return 0;
 }
-```[cite: 4, 5, 7]
