@@ -54,7 +54,7 @@ try {
       for (const f of ["/tmp/input.s", "/tmp/input.o65"]) {
         try {
           const t = readFile(m.ch.sd, f).toString("latin1");
-          const i = t.search(/cc816: |syntax or table/);
+          const i = t.search(/cc816: |asm816: |syntax or table/);
           if (i >= 0) diag += t.slice(i, i + 300);
         } catch (e) { /* stage never ran */ }
       }

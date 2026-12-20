@@ -1,0 +1,3 @@
+asm816: symbol table full (1024) at L1024
+asm816: relocation table full (8192) at $4001
+asm816: data relocation table full (256) at $0201

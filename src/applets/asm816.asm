@@ -7,6 +7,8 @@
 
 PROC_EXIT = 4
 PROC_GETPID = 12
+MEM_SBRK  = 40
+MEM_SHRINK = 42
 IO_OPEN   = 60
 IO_CLOSE  = 62
 IO_READ   = 64
@@ -24,7 +26,10 @@ MAX_SRC   = 4096                ; maximum individual source line
 MAX_SYM   = 1024
 OUT_CHUNK = 512
 MAX_REL   = 256
-MAX_TREL  = 1024
+MAX_TREL  = 8192
+TREL_BYTES = MAX_TREL * 5
+TREL_TYPE = MAX_TREL * 2
+TREL_SYM  = MAX_TREL * 3
 SYM_LEN   = 32
 O65_TAIL_LEN = 512
 
@@ -57,6 +62,32 @@ start:
         stz output_open & $ffff
         stz output_file_possible & $ffff
         stz output_len & $ffff
+        stz trel_allocated & $ffff
+        stz local_bank & $ffff
+        stz trel_bank & $ffff
+        phb
+        sep #$20
+        pla
+        sta local_bank & $ffff
+        rep #$30
+        lda #0
+        cop #MEM_SBRK
+        bcs trel_alloc_fail
+        lda $04                 ; high word of the initial region top
+        and #$00ff
+        sta trel_bank & $ffff
+        lda #TREL_BYTES
+        cop #MEM_SBRK
+        bcc trel_alloc_ok
+trel_alloc_fail:
+        lda #(msg_trel_nomem & $ffff)
+        ldx #msg_trel_nomem_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+trel_alloc_ok:
+        lda #1
+        sta trel_allocated & $ffff
 
         jsr read_source
         bcc LBR1
@@ -142,7 +173,7 @@ LBR4:
         jmp fail_io
 spool_cleaned:
         lda #0
-        cop #PROC_EXIT
+        jmp asm_exit
 
 fail_io:
         jsr spool_cleanup_report
@@ -150,7 +181,7 @@ fail_io:
         ldx #msg_io_len
         jsr write_err
         lda #1
-        cop #PROC_EXIT
+        jmp asm_exit
 
 fail_line:
         jsr spool_cleanup_report
@@ -158,6 +189,62 @@ fail_line:
         ldx #msg_long_line_len
         jsr write_err
         lda #1
+        jmp asm_exit
+
+fail_sym_full:
+        jsr spool_cleanup_report
+        lda #(msg_sym_full & $ffff)
+        ldx #msg_sym_full_len
+        jsr write_err
+        lda #(tok_buf & $ffff)
+        ldx tok_len & $ffff
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+
+fail_trel_full:
+        lda code_len & $ffff
+        sta overflow_site & $ffff
+        lda #(msg_trel_full & $ffff)
+        ldx #msg_trel_full_len
+        bra fail_reloc_full
+fail_drel_full:
+        lda code_base & $ffff
+        clc
+        adc data_len & $ffff
+        sta overflow_site & $ffff
+        lda #(msg_drel_full & $ffff)
+        ldx #msg_drel_full_len
+fail_reloc_full:
+        pha
+        phx
+        jsr spool_cleanup_report
+        plx
+        pla
+        jsr write_err
+        stz hex_ix & $ffff
+        lda overflow_site & $ffff
+        jsr hex4
+        lda #(hexbuf & $ffff)
+        ldx #4
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+
+asm_exit:
+        pha
+        lda trel_allocated & $ffff
+        beq asm_exit_done
+        lda #TREL_BYTES
+        cop #MEM_SHRINK
+asm_exit_done:
+        pla
         cop #PROC_EXIT
 
 fail_err:
@@ -233,7 +320,7 @@ LBR951: tay                     ; Y = count
         ldx #msg_crlf_len
         jsr write_err
         lda #1
-        cop #PROC_EXIT
+        jmp asm_exit
 
 ; The current line is retained in src_buf for diagnostics.
 err_show_line:
@@ -2715,8 +2802,7 @@ as_store:
         clc
         rts
 as_full:
-        sec
-        rts
+        jmp fail_sym_full
 
 ; add_sym_val: like add_symbol but stores op_val (constant) instead of code_len
 add_sym_val:
@@ -2790,8 +2876,7 @@ LBR632:
         clc
         rts
 asv_full:
-        sec
-        rts
+        jmp fail_sym_full
 
 lookup_symbol:
         stz sym_idx & $ffff
@@ -3563,7 +3648,7 @@ rr_noadj:
         lda trel_cnt & $ffff
         cmp #MAX_TREL
         bcc NX3
-        jmp rr_err
+        jmp fail_trel_full
 NX3:
         sta rr_cnt & $ffff
         lda code_len & $ffff
@@ -3572,7 +3657,7 @@ rr_data:
         lda drel_cnt & $ffff
         cmp #MAX_REL
         bcc NX4
-        jmp rr_err
+        jmp fail_drel_full
 NX4:
         sta rr_cnt & $ffff
         lda code_base & $ffff
@@ -3641,18 +3726,20 @@ rr_symref:
         asl a
         tax
         lda rr_off & $ffff
-        sta trel_off & $ffff,x
+        jsr trel_store16
         lda rr_cnt & $ffff
         asl a
+        clc
+        adc #TREL_SYM
         tax
         lda rr_ref & $ffff
-        sta trel_sym & $ffff,x
+        jsr trel_store16
         lda rr_cnt & $ffff
+        clc
+        adc #TREL_TYPE
         tax
-        sep #$20
         lda rr_typ & $ffff
-        sta trel_type & $ffff,x
-        rep #$30
+        jsr trel_store8
         inc trel_cnt & $ffff
         bra rr_done
 rr_stored:
@@ -3675,7 +3762,33 @@ rr_stored:
         inc drel_cnt & $ffff
 rr_done: clc
         rts
-rr_err: sec
+
+; X is an offset in the bank reserved by MEM_SBRK.
+trel_store16:
+        phb
+        pha
+        sep #$20
+        lda trel_bank & $ffff
+        pha
+        plb
+        rep #$30
+        pla
+        sta a:$0000,x
+        plb
+        rts
+trel_store8:
+        phb
+        pha
+        sep #$20
+        lda trel_bank & $ffff
+        pha
+        plb
+        rep #$30
+        pla
+        sep #$20
+        sta a:$0000,x
+        rep #$30
+        plb
         rts
 
 ; -------------------------------------------------------------------
@@ -3919,17 +4032,21 @@ eoo_trel:
         rep #$30                ; eoo_unl's sym_flags probe left M=8-bit
         lda trel_cnt & $ffff
         sta eoo_cnt & $ffff
-        lda #(trel_off & $ffff)
+        lda trel_bank & $ffff
+        sta eoo_bank & $ffff
+        lda #0
         sta eoo_off & $ffff
-        lda #(trel_type & $ffff)
+        lda #TREL_TYPE
         sta eoo_typ & $ffff
-        lda #(trel_sym & $ffff)
+        lda #TREL_SYM
         sta eoo_sym & $ffff
         jsr eoo_trelx
         stz eoo_prev & $ffff
         stz eoo_i & $ffff
         lda drel_cnt & $ffff
         sta eoo_cnt & $ffff
+        lda local_bank & $ffff
+        sta eoo_bank & $ffff
         lda #(drel_off & $ffff)
         sta eoo_off & $ffff
         lda #(drel_type & $ffff)
@@ -4035,7 +4152,7 @@ eoo_trel_l:
         clc
         adc eoo_off & $ffff
         tax
-        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
+        jsr eoo_load16
         sta eoo_cur & $ffff
         sec
         sbc eoo_prev & $ffff
@@ -4066,22 +4183,42 @@ NZ7:    lda eoo_delta & $ffff
         clc
         adc eoo_typ & $ffff
         tax
-        sep #$20
-        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
-        rep #$30
+        jsr eoo_load8
         jsr eoo_tw8
         lda eoo_i & $ffff
         asl a
         clc
         adc eoo_sym & $ffff
         tax
-        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
+        jsr eoo_load16
         jsr eoo_tw16
         inc eoo_i & $ffff
         jmp eoo_trel_l
 eoo_trel_end:
         lda #0
         jsr eoo_tw8
+        rts
+
+eoo_load16:
+        phb
+        sep #$20
+        lda eoo_bank & $ffff
+        pha
+        plb
+        rep #$30
+        lda a:$0000,x
+        plb
+        rts
+eoo_load8:
+        phb
+        sep #$20
+        lda eoo_bank & $ffff
+        pha
+        plb
+        lda a:$0000,x
+        rep #$30
+        and #$00ff
+        plb
         rts
 
 ; eoo_tw8/eoo_tw16/eoo_tname: append to o65_tail at eoo_tp
@@ -4274,6 +4411,20 @@ msg_long_line_len = * - msg_long_line
 msg_cleanup:
         .byte "asm816: temporary cleanup failed", 13, 10
 msg_cleanup_len = * - msg_cleanup
+
+msg_trel_nomem:
+        .byte "asm816: cannot allocate relocation table", 13, 10
+msg_trel_nomem_len = * - msg_trel_nomem
+; Keep capacity text synchronized with MAX_SYM, MAX_TREL and MAX_REL.
+msg_sym_full:
+        .byte "asm816: symbol table full (1024) at "
+msg_sym_full_len = * - msg_sym_full
+msg_trel_full:
+        .byte "asm816: relocation table full (8192) at $"
+msg_trel_full_len = * - msg_trel_full
+msg_drel_full:
+        .byte "asm816: data relocation table full (256) at $"
+msg_drel_full_len = * - msg_drel_full
 
 msg_asm:
         .byte "asm816: syntax or table error"
@@ -4532,6 +4683,11 @@ dsf_loc: jmp ds_fail
 
 .segment "DATA"
 dpbase:      .word 0
+local_bank:  .word 0
+trel_bank:   .word 0
+eoo_bank:    .word 0
+trel_allocated: .word 0
+overflow_site: .word 0
 src_len:     .word 0
 src_pos:     .word 0
 spool_fd:    .word 0
@@ -4819,9 +4975,6 @@ last_sym:    .word 0
 undef_cnt:   .word 0
 trel_cnt:    .word 0
 drel_cnt:    .word 0
-trel_off:    .res MAX_TREL * 2
-trel_type:   .res MAX_TREL
-trel_sym:    .res MAX_TREL * 2
 drel_off:    .res MAX_REL * 2
 drel_type:   .res MAX_REL
 drel_sym:    .res MAX_REL * 2
