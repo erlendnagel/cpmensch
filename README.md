@@ -50,7 +50,7 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 - **Debugger / Profiler / Lints / Inspector:** `xdb`, `xprof`, `clint`/`plint`, and `od65`.
 - **Known limits on record:**
   - `hd6fs` v3 supports direct + single + double indirect (16,515 blocks / ~8.4 MB max); triple indirect at inode offset `+28` is unused.
-  - `asm816` input buffer cap (20 KB) and 256-symbol limit; `ed.c` output is currently split at function boundaries by `build-ed.js` before on-target assembly/linking.
+  - `asm816` limits: 2,048 symbols, 8,192 text relocations, 256 data relocations, and a 64 KB output bank.
   - `cpp` long-line chunking past `LINE_CAP` (512 B).
   - `cc816` diagnostics write to `fd 1` (stdout).
 

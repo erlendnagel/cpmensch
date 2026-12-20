@@ -87,11 +87,7 @@ for a in src/applets/*.c; do
     exit 1
   fi
   echo "build: compiling C applet $n on target"
-  if [ "$n" = ed ]; then
-    node tools/host/build-ed.js "$a" "build/$n.x65"
-  else
-    node tools/host/build-c-applet.js "$a" "build/$n.x65"
-  fi
+  node tools/host/build-c-applet.js "$a" "build/$n.x65"
   APPLETS="$APPLETS $n=build/$n.x65"
 done
 

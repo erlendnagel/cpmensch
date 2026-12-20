@@ -7,6 +7,8 @@
 
 PROC_EXIT = 4
 PROC_GETPID = 12
+MEM_SBRK  = 40
+MEM_SHRINK = 42
 IO_OPEN   = 60
 IO_CLOSE  = 62
 IO_READ   = 64
@@ -21,11 +23,19 @@ INPUT_CHUNK = 512
 PTR       = $10                 ; scratch dp cell for match_name
 
 MAX_SRC   = 4096                ; maximum individual source line
-MAX_SYM   = 1024
+MAX_SYM   = 2048
 OUT_CHUNK = 512
 MAX_REL   = 256
-MAX_TREL  = 1024
+MAX_TREL  = 8192
+TREL_BYTES = MAX_TREL * 5
+TREL_TYPE = MAX_TREL * 2
+TREL_SYM  = MAX_TREL * 3
 SYM_LEN   = 32
+SYM_SEG   = MAX_SYM * 2
+SYM_FLAGS = MAX_SYM * 3
+SYM_UND   = MAX_SYM * 4
+SYM_META_BYTES = MAX_SYM * 6
+SYM_PADDING = 65536 - TREL_BYTES
 O65_TAIL_LEN = 512
 
         .segment "CODE"
@@ -57,6 +67,58 @@ start:
         stz output_open & $ffff
         stz output_file_possible & $ffff
         stz output_len & $ffff
+        stz trel_allocated & $ffff
+        stz local_bank & $ffff
+        stz trel_bank & $ffff
+        stz sym_allocated & $ffff
+        phb
+        sep #$20
+        pla
+        sta local_bank & $ffff
+        rep #$30
+        lda #0
+        cop #MEM_SBRK
+        bcs trel_alloc_fail
+        lda $04                 ; high word of the initial region top
+        and #$00ff
+        sta trel_bank & $ffff
+        lda #TREL_BYTES
+        cop #MEM_SBRK
+        bcc trel_alloc_ok
+trel_alloc_fail:
+        lda #(msg_trel_nomem & $ffff)
+        ldx #msg_trel_nomem_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+trel_alloc_ok:
+        lda #1
+        sta trel_allocated & $ffff
+        lda #SYM_PADDING
+        cop #MEM_SBRK
+        bcs sym_alloc_fail
+        inc sym_allocated & $ffff
+        lda #32768
+        cop #MEM_SBRK
+        bcs sym_alloc_fail
+        inc sym_allocated & $ffff
+        lda #32768
+        cop #MEM_SBRK
+        bcs sym_alloc_fail
+        inc sym_allocated & $ffff
+        lda #SYM_META_BYTES
+        cop #MEM_SBRK
+        bcs sym_alloc_fail
+        inc sym_allocated & $ffff
+        jsr sym_patch_banks
+        bra sym_alloc_ok
+sym_alloc_fail:
+        lda #(msg_sym_nomem & $ffff)
+        ldx #msg_sym_nomem_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+sym_alloc_ok:
 
         jsr read_source
         bcc LBR1
@@ -93,17 +155,17 @@ LBR952: cpx sym_cnt & $ffff
         bcs LBR955
         stx tmp_off & $ffff     ; keep symbol index; X is clobbered below
         sep #$20
-        lda sym_seg & $ffff,x
+        jsr sym_lda_seg
         rep #$30
         beq LBR954
         ldx tmp_off & $ffff
         txa
         asl a
         tax
-        lda sym_vals & $ffff,x
+        jsr sym_lda_vals
         clc
         adc code_len & $ffff
-        sta sym_vals & $ffff,x
+        jsr sym_sta_vals
 LBR954: ldx tmp_off & $ffff
         inx
         jmp LBR952
@@ -142,7 +204,7 @@ LBR4:
         jmp fail_io
 spool_cleaned:
         lda #0
-        cop #PROC_EXIT
+        jmp asm_exit
 
 fail_io:
         jsr spool_cleanup_report
@@ -150,7 +212,7 @@ fail_io:
         ldx #msg_io_len
         jsr write_err
         lda #1
-        cop #PROC_EXIT
+        jmp asm_exit
 
 fail_line:
         jsr spool_cleanup_report
@@ -158,6 +220,85 @@ fail_line:
         ldx #msg_long_line_len
         jsr write_err
         lda #1
+        jmp asm_exit
+
+fail_sym_full:
+        jsr spool_cleanup_report
+        lda #(msg_sym_full & $ffff)
+        ldx #msg_sym_full_len
+        jsr write_err
+        lda #(tok_buf & $ffff)
+        ldx tok_len & $ffff
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+
+fail_trel_full:
+        lda code_len & $ffff
+        sta overflow_site & $ffff
+        lda #(msg_trel_full & $ffff)
+        ldx #msg_trel_full_len
+        bra fail_reloc_full
+fail_drel_full:
+        lda code_base & $ffff
+        clc
+        adc data_len & $ffff
+        sta overflow_site & $ffff
+        lda #(msg_drel_full & $ffff)
+        ldx #msg_drel_full_len
+fail_reloc_full:
+        pha
+        phx
+        jsr spool_cleanup_report
+        plx
+        pla
+        jsr write_err
+        stz hex_ix & $ffff
+        lda overflow_site & $ffff
+        jsr hex4
+        lda #(hexbuf & $ffff)
+        ldx #4
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+
+asm_exit:
+        pha
+        lda sym_allocated & $ffff
+        cmp #4
+        bcc asm_exit_sym3
+        lda #SYM_META_BYTES
+        cop #MEM_SHRINK
+asm_exit_sym3:
+        lda sym_allocated & $ffff
+        cmp #3
+        bcc asm_exit_sym2
+        lda #32768
+        cop #MEM_SHRINK
+asm_exit_sym2:
+        lda sym_allocated & $ffff
+        cmp #2
+        bcc asm_exit_sym1
+        lda #32768
+        cop #MEM_SHRINK
+asm_exit_sym1:
+        lda sym_allocated & $ffff
+        beq asm_exit_trel
+        lda #SYM_PADDING
+        cop #MEM_SHRINK
+asm_exit_trel:
+        lda trel_allocated & $ffff
+        beq asm_exit_done
+        lda #TREL_BYTES
+        cop #MEM_SHRINK
+asm_exit_done:
+        pla
         cop #PROC_EXIT
 
 fail_err:
@@ -233,7 +374,7 @@ LBR951: tay                     ; Y = count
         ldx #msg_crlf_len
         jsr write_err
         lda #1
-        cop #PROC_EXIT
+        jmp asm_exit
 
 ; The current line is retained in src_buf for diagnostics.
 err_show_line:
@@ -2599,6 +2740,94 @@ sym_off:
         tax
         rts
 
+; Patch the bank byte of the long-indexed symbol operations once at startup.
+sym_patch_banks:
+        sep #$20
+        lda trel_bank & $ffff
+        inc a
+        sta sym_lda_names+3 & $ffff
+        sta sym_sta_names+3 & $ffff
+        inc a
+        sta sym_lda_vals+3 & $ffff
+        sta sym_sta_vals+3 & $ffff
+        sta sym_lda_seg+3 & $ffff
+        sta sym_sta_seg+3 & $ffff
+        sta sym_lda_flags+3 & $ffff
+        sta sym_sta_flags+3 & $ffff
+        sta sym_lda_und+3 & $ffff
+        sta sym_sta_und+3 & $ffff
+        rep #$30
+        rts
+
+sym_lda_names: .byte $bf
+        .word 0
+        .byte 0
+        rts
+sym_sta_names: .byte $9f
+        .word 0
+        .byte 0
+        rts
+sym_lda_vals: .byte $bf
+        .word 0
+        .byte 0
+        rts
+sym_sta_vals: .byte $9f
+        .word 0
+        .byte 0
+        rts
+sym_lda_seg: .byte $bf
+        .word SYM_SEG
+        .byte 0
+        rts
+sym_sta_seg: .byte $9f
+        .word SYM_SEG
+        .byte 0
+        rts
+sym_lda_flags: .byte $bf
+        .word SYM_FLAGS
+        .byte 0
+        rts
+sym_sta_flags: .byte $9f
+        .word SYM_FLAGS
+        .byte 0
+        rts
+sym_lda_und: .byte $bf
+        .word SYM_UND
+        .byte 0
+        rts
+sym_sta_und: .byte $9f
+        .word SYM_UND
+        .byte 0
+        rts
+
+sym_zero_seg:
+        php
+        sep #$20
+        pha
+        lda #0
+        jsr sym_sta_seg
+        pla
+        plp
+        rts
+sym_zero_vals:
+        php
+        rep #$20
+        pha
+        lda #0
+        jsr sym_sta_vals
+        pla
+        plp
+        rts
+sym_zero_und:
+        php
+        rep #$20
+        pha
+        lda #0
+        jsr sym_sta_und
+        pla
+        plp
+        rts
+
 add_symbol:
         jsr lookup_symbol
         bcc as_dup                ; C=0 = found: duplicate label
@@ -2612,7 +2841,7 @@ as_dup:
         lda sym_idx & $ffff
         tax
         sep #$20
-        lda sym_flags & $ffff,x
+        jsr sym_lda_flags
         and #$04
         rep #$30
         beq as_dup_err
@@ -2626,15 +2855,15 @@ as_dup:
 as_dup_d:
         lda data_len & $ffff
 as_dup_v:
-        sta sym_vals & $ffff,x
+        jsr sym_sta_vals
         lda sym_idx & $ffff
         tax
         sep #$20
         lda seg_mode & $ffff
-        sta sym_seg & $ffff,x
-        lda sym_flags & $ffff,x
+        jsr sym_sta_seg
+        jsr sym_lda_flags
         and #$FA               ; clear EXTERNAL(bit0) + DECL(bit2), keep EXPORT
-        sta sym_flags & $ffff,x
+        jsr sym_sta_flags
         rep #$30
         clc
         rts
@@ -2664,7 +2893,7 @@ LBR109:
         tax
         sep #$20
         pla
-        sta sym_names & $ffff,x
+        jsr sym_sta_names
         plx
         rep #$30
         jmp as_next
@@ -2677,7 +2906,7 @@ as_pad:
         tax
         sep #$20
         lda #0
-        sta sym_names & $ffff,x
+        jsr sym_sta_names
         rep #$30
         plx
 
@@ -2699,24 +2928,23 @@ LBR111:
 as_data:
         lda data_len & $ffff
 as_store:
-        sta sym_vals & $ffff,x
+        jsr sym_sta_vals
         ldx sym_cnt & $ffff
         sep #$20
         lda seg_mode & $ffff
-        sta sym_seg & $ffff,x
+        jsr sym_sta_seg
         lda #0
-        sta sym_flags & $ffff,x
+        jsr sym_sta_flags
         rep #$30
         lda sym_cnt & $ffff
         asl a
         tax
-        stz sym_und & $ffff,x
+        jsr sym_zero_und
         inc sym_cnt & $ffff
         clc
         rts
 as_full:
-        sec
-        rts
+        jmp fail_sym_full
 
 ; add_sym_val: like add_symbol but stores op_val (constant) instead of code_len
 add_sym_val:
@@ -2749,7 +2977,7 @@ LBR631:
         tax
         sep #$20
         pla
-        sta sym_names & $ffff,x
+        jsr sym_sta_names
         plx
         rep #$30
         jmp asv_next
@@ -2761,7 +2989,7 @@ asv_pad:
         tax
         sep #$20
         lda #0
-        sta sym_names & $ffff,x
+        jsr sym_sta_names
         rep #$30
         plx
 asv_next:
@@ -2775,23 +3003,22 @@ LBR632:
         asl a
         tax
         lda op_val & $ffff
-        sta sym_vals & $ffff,x
+        jsr sym_sta_vals
         ldx sym_cnt & $ffff
         sep #$20
-        stz sym_seg & $ffff,x   ; equates are constants, not segment-relative
+        jsr sym_zero_seg   ; equates are constants, not segment-relative
         lda #$08
-        sta sym_flags & $ffff,x ; bit3 = EQUATE: constant, never a reloc target (D146)
+        jsr sym_sta_flags ; bit3 = EQUATE: constant, never a reloc target (D146)
         rep #$30
         lda sym_cnt & $ffff
         asl a
         tax
-        stz sym_und & $ffff,x
+        jsr sym_zero_und
         inc sym_cnt & $ffff
         clc
         rts
 asv_full:
-        sec
-        rts
+        jmp fail_sym_full
 
 lookup_symbol:
         stz sym_idx & $ffff
@@ -2823,7 +3050,11 @@ LBR113:
         tax
         sep #$20
         pla
-        cmp sym_names & $ffff,x
+        pha
+        jsr sym_lda_names
+        sta sym_scratch & $ffff
+        pla
+        cmp sym_scratch & $ffff
         beq LBR114              ; test before plx: PLX sets Z from pulled X
         plx
         rep #$30
@@ -2841,7 +3072,7 @@ ls_check_end:
         adc tmp_off & $ffff     ; 16-bit: tmp_off can exceed $FF
         tax
         sep #$20
-        lda sym_names & $ffff,x
+        jsr sym_lda_names
         rep #$30
         and #$00FF
         beq LBR116
@@ -2852,7 +3083,7 @@ LBR116:
         txa
         asl a
         tax
-        lda sym_vals & $ffff,x
+        jsr sym_lda_vals
         clc
         rts
 
@@ -3255,7 +3486,7 @@ LBR833:
         lda sym_idx & $ffff
         tax
         sep #$20
-        lda sym_flags & $ffff,x
+        jsr sym_lda_flags
         rep #$30
         and #$08
         bne LBR833_equ          ; equate (D146): keep op_val, emit no reloc
@@ -3491,17 +3722,17 @@ mark_external:
         tax
         sep #$20
         lda #$01
-        sta sym_flags & $ffff,x
+        jsr sym_sta_flags
         rep #$30
         pla
         asl a
         tax
-        stz sym_vals & $ffff,x  ; external refs carry no value: zero it, else later
+        jsr sym_zero_vals  ; external refs carry no value: zero it, else later
                                 ; pass-2 refs load the stale code_len as op_val and the
                                 ; site word becomes a bogus addend (D148)
         lda undef_cnt & $ffff
         inc a                   ; 1-based undef index (0 = none)
-        sta sym_und & $ffff,x
+        jsr sym_sta_und
         inc undef_cnt & $ffff
         lda #1
         sta obj_mode & $ffff
@@ -3545,7 +3776,7 @@ NX2:
         lda rr_idx & $ffff
         tax
         sep #$20
-        lda sym_flags & $ffff,x
+        jsr sym_lda_flags
         rep #$30
         and #$0001
         bne rr_noadj            ; external syms have no pass-2 value; site = addend as-is
@@ -3554,7 +3785,11 @@ NX2:
         tax
         lda op_val & $ffff
         sec
-        sbc sym_vals & $ffff,x
+        pha
+        jsr sym_lda_vals
+        sta sym_scratch & $ffff
+        pla
+        sbc sym_scratch & $ffff
         sta op_val & $ffff
 rr_noadj:
         lda rr_idx & $ffff
@@ -3563,7 +3798,7 @@ rr_noadj:
         lda trel_cnt & $ffff
         cmp #MAX_TREL
         bcc NX3
-        jmp rr_err
+        jmp fail_trel_full
 NX3:
         sta rr_cnt & $ffff
         lda code_len & $ffff
@@ -3572,7 +3807,7 @@ rr_data:
         lda drel_cnt & $ffff
         cmp #MAX_REL
         bcc NX4
-        jmp rr_err
+        jmp fail_drel_full
 NX4:
         sta rr_cnt & $ffff
         lda code_base & $ffff
@@ -3583,13 +3818,13 @@ rr_store:
         lda rr_idx & $ffff
         tax
         sep #$20
-        lda sym_flags & $ffff,x
+        jsr sym_lda_flags
         and #$01
         bne rr_ext
         rep #$30
         lda rr_idx & $ffff
         tax
-        lda sym_seg & $ffff,x
+        jsr sym_lda_seg
         and #$00FF
         bne rr_dat
         lda #$82                ; WORD text-local
@@ -3602,27 +3837,27 @@ rr_type: sta rr_typ & $ffff
         lda rr_idx & $ffff
         tax
         sep #$20
-        lda sym_flags & $ffff,x
+        jsr sym_lda_flags
         rep #$30
         and #$0001
         bne rr_extref
         lda rr_idx & $ffff
         tax
         sep #$20
-        lda sym_seg & $ffff,x       ; sym_seg is a packed byte array: index as-is
+        jsr sym_lda_seg       ; sym_seg is a packed byte array: index as-is
         rep #$30
         and #$00FF
         bne rr_datsym
         lda rr_idx & $ffff
         asl a
         tax
-        lda sym_vals & $ffff,x      ; sym_vals is u16 cells: index * 2
+        jsr sym_lda_vals      ; sym_vals is u16 cells: index * 2
         bra rr_symref
 rr_datsym:
         lda rr_idx & $ffff
         asl a
         tax
-        lda sym_vals & $ffff,x
+        jsr sym_lda_vals
         sec
         sbc code_base & $ffff
         bra rr_symref
@@ -3630,7 +3865,7 @@ rr_extref:
         lda rr_idx & $ffff
         asl a
         tax
-        lda sym_und & $ffff,x
+        jsr sym_lda_und
         dec a                   ; back to 0-based undef index
 rr_symref:
         sta rr_ref & $ffff
@@ -3641,18 +3876,20 @@ rr_symref:
         asl a
         tax
         lda rr_off & $ffff
-        sta trel_off & $ffff,x
+        jsr trel_store16
         lda rr_cnt & $ffff
         asl a
+        clc
+        adc #TREL_SYM
         tax
         lda rr_ref & $ffff
-        sta trel_sym & $ffff,x
+        jsr trel_store16
         lda rr_cnt & $ffff
+        clc
+        adc #TREL_TYPE
         tax
-        sep #$20
         lda rr_typ & $ffff
-        sta trel_type & $ffff,x
-        rep #$30
+        jsr trel_store8
         inc trel_cnt & $ffff
         bra rr_done
 rr_stored:
@@ -3675,7 +3912,33 @@ rr_stored:
         inc drel_cnt & $ffff
 rr_done: clc
         rts
-rr_err: sec
+
+; X is an offset in the bank reserved by MEM_SBRK.
+trel_store16:
+        phb
+        pha
+        sep #$20
+        lda trel_bank & $ffff
+        pha
+        plb
+        rep #$30
+        pla
+        sta a:$0000,x
+        plb
+        rts
+trel_store8:
+        phb
+        pha
+        sep #$20
+        lda trel_bank & $ffff
+        pha
+        plb
+        rep #$30
+        pla
+        sep #$20
+        sta a:$0000,x
+        rep #$30
+        plb
         rts
 
 ; -------------------------------------------------------------------
@@ -3723,8 +3986,12 @@ dssl_set:
         lda ds_flag & $ffff
         and #$00FF
         ora #$04                ; DECL: declared here, defined later (maybe)
-        ora sym_flags & $ffff,x
-        sta sym_flags & $ffff,x
+        pha
+        jsr sym_lda_flags
+        sta sym_scratch & $ffff
+        pla
+        ora sym_scratch & $ffff
+        jsr sym_sta_flags
         rep #$30
         lda ds_flag & $ffff
         and #1
@@ -3732,11 +3999,11 @@ dssl_set:
         lda dssl_ix & $ffff
         asl a
         tax
-        lda sym_und & $ffff,x
+        jsr sym_lda_und
         bne dssl_nound
         lda undef_cnt & $ffff
         inc a
-        sta sym_und & $ffff,x
+        jsr sym_sta_und
         inc undef_cnt & $ffff
         lda #1
         sta obj_mode & $ffff
@@ -3901,7 +4168,7 @@ eoo_unl:
         lda eoo_i & $ffff
         tax
         sep #$20
-        lda sym_flags & $ffff,x
+        jsr sym_lda_flags
         and #$01
         beq eoo_unn
         rep #$30
@@ -3919,17 +4186,21 @@ eoo_trel:
         rep #$30                ; eoo_unl's sym_flags probe left M=8-bit
         lda trel_cnt & $ffff
         sta eoo_cnt & $ffff
-        lda #(trel_off & $ffff)
+        lda trel_bank & $ffff
+        sta eoo_bank & $ffff
+        lda #0
         sta eoo_off & $ffff
-        lda #(trel_type & $ffff)
+        lda #TREL_TYPE
         sta eoo_typ & $ffff
-        lda #(trel_sym & $ffff)
+        lda #TREL_SYM
         sta eoo_sym & $ffff
         jsr eoo_trelx
         stz eoo_prev & $ffff
         stz eoo_i & $ffff
         lda drel_cnt & $ffff
         sta eoo_cnt & $ffff
+        lda local_bank & $ffff
+        sta eoo_bank & $ffff
         lda #(drel_off & $ffff)
         sta eoo_off & $ffff
         lda #(drel_type & $ffff)
@@ -3947,7 +4218,7 @@ eoo_exc:
         lda eoo_i & $ffff
         tax
         sep #$20
-        lda sym_flags & $ffff,x
+        jsr sym_lda_flags
         and #$03                ; EXPORT set, EXTERNAL clear (DECL may remain set
         cmp #$02                ; by pass 2 re-reading .global -- D101)
         beq eoo_exy
@@ -3970,7 +4241,7 @@ eoo_exl:
         lda eoo_i & $ffff
         tax
         sep #$20
-        lda sym_flags & $ffff,x
+        jsr sym_lda_flags
         and #$03
         cmp #$02
         beq eoo_exw2
@@ -3983,7 +4254,7 @@ eoo_exw2:
         lda eoo_i & $ffff
         tax
         sep #$20
-        lda sym_seg & $ffff,x
+        jsr sym_lda_seg
         rep #$30
         and #$00FF
         bne eoo_exd
@@ -3996,12 +4267,12 @@ eoo_exsg:
         lda eoo_i & $ffff
         asl a
         tax
-        lda sym_vals & $ffff,x    ; sym_vals is a word array: index i*2
+        jsr sym_lda_vals    ; sym_vals is a word array: index i*2
         pha
         lda eoo_i & $ffff
         tax
         sep #$20
-        lda sym_seg & $ffff,x     ; sym_seg is a packed byte array: index i
+        jsr sym_lda_seg     ; sym_seg is a packed byte array: index i
         rep #$30
         and #$00FF
         bne eoo_exod
@@ -4035,7 +4306,7 @@ eoo_trel_l:
         clc
         adc eoo_off & $ffff
         tax
-        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
+        jsr eoo_load16
         sta eoo_cur & $ffff
         sec
         sbc eoo_prev & $ffff
@@ -4066,22 +4337,42 @@ NZ7:    lda eoo_delta & $ffff
         clc
         adc eoo_typ & $ffff
         tax
-        sep #$20
-        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
-        rep #$30
+        jsr eoo_load8
         jsr eoo_tw8
         lda eoo_i & $ffff
         asl a
         clc
         adc eoo_sym & $ffff
         tax
-        .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
+        jsr eoo_load16
         jsr eoo_tw16
         inc eoo_i & $ffff
         jmp eoo_trel_l
 eoo_trel_end:
         lda #0
         jsr eoo_tw8
+        rts
+
+eoo_load16:
+        phb
+        sep #$20
+        lda eoo_bank & $ffff
+        pha
+        plb
+        rep #$30
+        lda a:$0000,x
+        plb
+        rts
+eoo_load8:
+        phb
+        sep #$20
+        lda eoo_bank & $ffff
+        pha
+        plb
+        lda a:$0000,x
+        rep #$30
+        and #$00ff
+        plb
         rts
 
 ; eoo_tw8/eoo_tw16/eoo_tname: append to o65_tail at eoo_tp
@@ -4138,7 +4429,7 @@ eoo_tnc:
         adc eoo_len & $ffff
         tax
         sep #$20
-        lda sym_names & $ffff,x
+        jsr sym_lda_names
         rep #$30
         and #$00FF
         bne eoo_tnci
@@ -4156,7 +4447,7 @@ eoo_tnl2:
         adc eoo_len & $ffff
         tax
         sep #$20
-        lda sym_names & $ffff,x
+        jsr sym_lda_names
         rep #$30
         and #$00FF
         beq eoo_tnd
@@ -4165,7 +4456,7 @@ eoo_tnl2:
         adc eoo_len & $ffff
         tax
         sep #$20
-        lda sym_names & $ffff,x
+        jsr sym_lda_names
         rep #$30
         and #$00FF
         jsr eoo_tw8
@@ -4274,6 +4565,23 @@ msg_long_line_len = * - msg_long_line
 msg_cleanup:
         .byte "asm816: temporary cleanup failed", 13, 10
 msg_cleanup_len = * - msg_cleanup
+
+msg_trel_nomem:
+        .byte "asm816: cannot allocate relocation table", 13, 10
+msg_trel_nomem_len = * - msg_trel_nomem
+msg_sym_nomem:
+        .byte "asm816: cannot allocate symbol table", 13, 10
+msg_sym_nomem_len = * - msg_sym_nomem
+; Keep capacity text synchronized with MAX_SYM, MAX_TREL and MAX_REL.
+msg_sym_full:
+        .byte "asm816: symbol table full (2048) at "
+msg_sym_full_len = * - msg_sym_full
+msg_trel_full:
+        .byte "asm816: relocation table full (8192) at $"
+msg_trel_full_len = * - msg_trel_full
+msg_drel_full:
+        .byte "asm816: data relocation table full (256) at $"
+msg_drel_full_len = * - msg_drel_full
 
 msg_asm:
         .byte "asm816: syntax or table error"
@@ -4532,6 +4840,13 @@ dsf_loc: jmp ds_fail
 
 .segment "DATA"
 dpbase:      .word 0
+local_bank:  .word 0
+trel_bank:   .word 0
+eoo_bank:    .word 0
+trel_allocated: .word 0
+sym_allocated: .word 0
+sym_scratch: .word 0
+overflow_site: .word 0
 src_len:     .word 0
 src_pos:     .word 0
 spool_fd:    .word 0
@@ -4809,19 +5124,11 @@ mnem_tab:
 tok_buf:     .res SYM_LEN
 name_sav:    .res SYM_LEN
 name_sav_len: .word 0
-sym_names:   .res MAX_SYM * SYM_LEN
-sym_vals:    .res MAX_SYM * 2
-sym_seg:     .res MAX_SYM
-sym_flags:   .res MAX_SYM
-sym_und:     .res MAX_SYM * 2
 obj_mode:    .word 0
 last_sym:    .word 0
 undef_cnt:   .word 0
 trel_cnt:    .word 0
 drel_cnt:    .word 0
-trel_off:    .res MAX_TREL * 2
-trel_type:   .res MAX_TREL
-trel_sym:    .res MAX_TREL * 2
 drel_off:    .res MAX_REL * 2
 drel_type:   .res MAX_REL
 drel_sym:    .res MAX_REL * 2
