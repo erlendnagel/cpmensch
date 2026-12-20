@@ -18,6 +18,10 @@ try {
     limit: head + refs(8192),
     over: head + refs(8193),
     symbols: Array.from({ length: 1100 }, (_, i) => `L${String(i).padStart(4, "0")}:\n`).join(""),
+    symat: " .byte 0\n" +
+      Array.from({ length: 2048 }, (_, i) => `L${String(i).padStart(4, "0")}:\n`).join("") +
+      Array.from({ length: 2048 }, (_, i) => ` .word L${String(i).padStart(4, "0")}\n`).join(""),
+    symover: Array.from({ length: 2049 }, (_, i) => `L${String(i).padStart(4, "0")}:\n`).join(""),
     data: " .global _t\n_t:\n .byte 0\n .segment \"DATA\"\n" + " .word _t\n".repeat(257),
   };
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(work, name), text);
@@ -27,7 +31,9 @@ try {
     "asm816 < /tmp/past > /past", "echo B$?",
     "asm816 < /tmp/limit > /limit", "echo C$?",
     "echo TEXT", "asm816 < /tmp/over", "echo D$?",
-    "echo SYMBOLS", "asm816 < /tmp/symbols", "echo E$?",
+    "asm816 < /tmp/symbols > /symbols", "echo E$?",
+    "asm816 < /tmp/symat > /symat", "echo G$?",
+    "echo SYMBOLS", "asm816 < /tmp/symover", "echo H$?",
     "echo DATA", "asm816 < /tmp/data", "echo F$?", "echo CAPEND", "",
   ].join("\n"));
   const image = path.join(work, "test.img");
@@ -40,12 +46,12 @@ try {
   m.uart.inject(Buffer.from("/tmp/test.cmd\n"));
   m.reset();
   let steps = 0;
-  while (steps < 3000000000 && !m.halted && !Buffer.from(m.uart.console).includes(Buffer.from("CAPEND\r\n"))) {
+  while (steps < 6000000000 && !m.halted && !Buffer.from(m.uart.console).includes(Buffer.from("CAPEND\r\n"))) {
     steps += m.run(5000000, 5000000);
   }
   const consoleText = Buffer.from(m.uart.console).toString("latin1");
   const [sym, reloc, data] = fs.readFileSync(path.join(__dirname, "golden/t05asm-capacity.txt"), "utf8").trimEnd().split("\n");
-  const expected = `A0\r\nB0\r\nC0\r\nTEXT\r\n${reloc}\r\nD1\r\nSYMBOLS\r\n${sym}\r\nE1\r\nDATA\r\n${data}\r\nF1\r\nCAPEND\r\n`;
+  const expected = `A0\r\nB0\r\nC0\r\nTEXT\r\n${reloc}\r\nD1\r\nE0\r\nG0\r\nSYMBOLS\r\n${sym}\r\nH1\r\nDATA\r\n${data}\r\nF1\r\nCAPEND\r\n`;
   assert(!m.halted && consoleText.includes(expected), `unexpected output: ${JSON.stringify(consoleText)}`);
   for (const [file, count] of [["/small", 1024], ["/past", 1100], ["/limit", 8192]]) {
     const obj = readFile(m.ch.sd, file);
@@ -55,6 +61,9 @@ try {
     for (let i = 0; i < count; i++, p += 4) {
       assert.deepStrictEqual([...obj.subarray(p, p + 4)], [i ? 2 : 1, 0x82, 1, 0]);
     }
+    const payload = Buffer.alloc(4097);
+    for (let i = 0; i < 2048; i++) payload.writeUInt16LE(1, 1 + 2 * i);
+    assert(readFile(m.ch.sd, "/symat").subarray(33).equals(payload), "high symbol indices assembled incorrectly");
     assert.strictEqual(obj[p], 0);
   }
   console.log(`t05asm-capacity: PASS (${steps} steps)`);

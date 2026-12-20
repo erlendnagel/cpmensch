@@ -2981,3 +2981,14 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   `node tests/t05asm-capacity.js` checks old and new boundaries and exact
   diagnostics; `node tests/t05asm-large.js`, t05asm and t05err retain their
   byte-exact outputs. nm builds successfully through build-c-applet.js.
+
+## D170 — Move assembler symbols out of the image bank (2026-12-20)
+
+- The 1024-entry symbol allocation also constrained large assemblies even
+  though it did not cause ed's failure. Move the unchanged 38-byte entries
+  to SBRK memory and raise the limit to 2048. The assembler binary shrinks
+  from 56,619 to 18,011 bytes (38,608 bytes freed).
+- Long-indexed accesses use the allocated banks, and partial allocations
+  are released on failure. `PROC_EXIT` also frees the entire task region.
+  `node tests/t05asm-capacity.js` checks 1100 and 2048 symbols and the exact
+  2049th-symbol diagnostic; t05asm, t05err, and t05asm-large stay byte-exact.
