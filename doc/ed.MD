@@ -89,16 +89,14 @@ q
 ## BUILDING
 
 The host build compiles, assembles, and links `ed` with the target tools in
-the emulator. Because the generated assembly exceeds `asm816`'s 20 KB source
-limit, `tools/host/build-ed.js` splits it into modules on the host between
-compilation and assembly:
+the emulator using the standard C-applet pipeline:
 
 ```sh
-node tools/host/build-ed.js src/applets/ed.c build/ed.x65
+node tools/host/build-c-applet.js src/applets/ed.c build/ed.x65
 ```
 
 The bootstrap kernel, shell, target tools and syscall library must already be
-present in `build/`. A completely on-target build of `ed` is not yet available.
+present in `build/`.
 
 ---
 

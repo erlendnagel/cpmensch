@@ -2992,3 +2992,12 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   are released on failure. `PROC_EXIT` also frees the entire task region.
   `node tests/t05asm-capacity.js` checks 1100 and 2048 symbols and the exact
   2049th-symbol diagnostic; t05asm, t05err, and t05asm-large stay byte-exact.
+
+## D171 — Build ed through the standard C pipeline (2026-12-20)
+
+- Earlier assembler limits required the host-mediated `build-ed.js` split
+  into separately assembled modules (D163). The banked tables in D169–D170
+  allow the generated assembly to pass through the standard target pipeline.
+- Remove the special case and split helper; update build documentation.
+  `node tools/host/build-c-applet.js src/applets/ed.c build/ed.x65` and
+  `node tests/t06ed.js` pass without changing editor behavior.
