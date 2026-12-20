@@ -126,7 +126,8 @@ int main(int argc, char **argv) {
     int err;
 
     if (argc < 2) {
-        write_str(2, "usage: grep pattern [file ...]\n");
+        write_str(2, "usage: grep pattern ");
+        write_str(2, "[file ...]\n");
         _sexit(2);
     }
 

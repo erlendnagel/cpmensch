@@ -24,7 +24,7 @@ MAX_SRC   = 4096                ; maximum individual source line
 MAX_SYM   = 1024
 OUT_CHUNK = 512
 MAX_REL   = 256
-MAX_TREL  = 512
+MAX_TREL  = 1024
 SYM_LEN   = 32
 O65_TAIL_LEN = 512
 
@@ -3910,6 +3910,7 @@ eoo_unl:
         rep #$30
         bra eoo_unn
 eoo_unn:
+        rep #$30
         inc eoo_i & $ffff
         jmp eoo_unl
 
@@ -4067,8 +4068,8 @@ NZ7:    lda eoo_delta & $ffff
         tax
         sep #$20
         .byte $bd,0,0           ; lda $0000,x (DBR-relative absolute)
-        jsr eoo_tw8
         rep #$30
+        jsr eoo_tw8
         lda eoo_i & $ffff
         asl a
         clc

@@ -5567,9 +5567,12 @@ esl_l:  cpy num_val & $ffff
         jsr write_out
         ply
 esl_nc: bra esl_l
-esl_d:  ldx #(as_comma & $ffff)
+esl_d:  lda num_val & $ffff
+        beq esl_zero
+        ldx #(as_comma & $ffff)
         ldy #as_comma_len
         jsr write_out
+esl_zero:
         lda #0
         jsr emit_dec16
         ldx #(as_crlf & $ffff)

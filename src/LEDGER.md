@@ -2929,3 +2929,37 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Fix/regression: decode VT100 arrows, add Ctrl-P/Ctrl-N history aliases,
   Ctrl-U line kill, and Ctrl-L local redraw. `node tests/t02hist.js` checks
   the escape sequences, aliases, erase parity, redraw, and stray-ESC handling.
+
+## D166 — Emit empty C string records (2026-12-19)
+
+- Symptom: the applet builder's diagnostics exposed grep's ` .byte ,0`
+  assembler error. This was the empty `""` argument, not an escaped newline.
+- Root cause/fix: the string emitter always preceded the terminator with a
+  comma, even with no bytes. Emit ` .byte 0` for empty strings. Split grep's
+  31-character usage literal into two writes to respect the documented limit.
+- `node tests/t05cc-strings.js` checks empty and escaped records byte-exact,
+  assembles and links them, and runs a 16-bit division/modulo example.
+  `KEEP=1` now snapshots the emulator's modified image and retains it for
+  inspecting generated files when the applet builder reports a failure.
+
+## D167 — Support larger text relocation tables (2026-12-19)
+
+- Symptom: the applet builder exposed asm816 pass-2 failures at nm's
+  ` jmp Lc192` and lsc's ` stx _tmp_rhs & $ffff`. Both are valid operands;
+  the 512-entry text relocation table filled before either line.
+- Fix: increase its capacity to 1024. A relocation type landing at a
+  512-byte trailer boundary also entered the spill routine in 8-bit mode;
+  restore 16-bit mode before appending the type.
+- `node tests/t05asm-large.js` assembles and links 520 relocations, forces
+  that boundary case, and compares the object trailer byte-exact.
+
+## D168 — Preserve undefined names in large object trailers (2026-12-19)
+
+- Symptom: after D167, the applet builder reached ld816 but nm and lsc
+  failed with `duplicate symbol or table full`; the assembled objects had
+  malformed undefined-name lists.
+- Root cause/fix: the assembler's undefined-symbol loop remained in 8-bit
+  mode after skipping a non-external symbol, truncating symbol counts above
+  255. Restore 16-bit mode before advancing and comparing the index.
+- `node tests/t05asm-large.js` assembles over 255 symbols with an external
+  reference, checks the trailer byte-exact, and links against its provider.

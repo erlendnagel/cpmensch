@@ -43,6 +43,7 @@ try {
          !Buffer.from(m.uart.console).includes(Buffer.from("CBUILDEND\r\n"))) {
     steps += m.run(5000000, 5000000);
   }
+  if (process.env.KEEP === "1") fs.writeFileSync(image, m.ch.sd);
   const transcript = Buffer.from(m.uart.console).toString("latin1");
   let pos = 0;
   for (const result of ["C0", "A0", "R0", "L0", "CBUILDEND"]) {
@@ -63,5 +64,5 @@ try {
   }
   fs.writeFileSync(output, readFile(m.ch.sd, "/o"));
 } finally {
-  fs.rmSync(work, { recursive: true, force: true });
+  if (process.env.KEEP !== "1") fs.rmSync(work, { recursive: true, force: true });
 }
