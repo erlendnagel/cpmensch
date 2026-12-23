@@ -44,11 +44,15 @@ ZEROBUF   = $1A00               ; 512 B zeros (MVN source)
 CONRING   = $1C00               ; 64 B console RX ring
 SDSCRATCH = $7000               ; 512 B scratch for raw /dev/sd0 xfers (must not
                                 ; alias CACHE_DAT: entry 0 holds live cache data)
-CACHE_HDR = $8000               ; 8 x 8 B cache headers (lba u32, valid, dirty, lru)
-CACHE_DAT = $9000               ; 8 x 512 B cache data
-PIPERINGS = $A000               ; 4 x 256 B pipe rings
-KSCRATCH_POOL = $A400           ; 32 x $80 B per-task kernel scratch pages
+CACHE_HDR = $1E00               ; 8 x 8 B cache headers (lba u32, valid, dirty, lru)
+CACHE_DAT = $3000               ; 8 x 512 B cache data
+KSCRATCH_POOL = $6000           ; 32 x $80 B per-task kernel scratch pages
+PIPERINGS = $7200               ; 4 x 256 B pipe rings
 LOGMAX    = 200
+
+; Bank 0 is fully packed through $7FFF. Do not casually allocate the remaining
+; fragments: stack/pool growth requires moving bulk buffers to a far kernel
+; bank with absolute-long addressing (documented in the ledger).
 
 ; PCB offsets (canvas 10)
 P_STATE = $00
@@ -2893,11 +2897,9 @@ kc_getstat:
         rts
 kc_getstat_end:
 
-        .res $C7A-(kc_getstat_end-kc_getstat)-(kc_ctl_extended_end-kc_ctl_extended) ; pad over the shadow
-                                ; (must cover image offsets $1F00-$1F1F for the
-                                ; current layout; tools/host/build.sh fails the
-                                ; build otherwise, ledger D14/D15 — resize/move
-                                ; as code grows)
+        .res $C7A-(kc_getstat_end-kc_getstat)-(kc_ctl_extended_end-kc_ctl_extended) ; retain
+                                ; the old layout padding; code now ends below $C000
+                                ; and build.sh checks the actual $DF00 I/O window
 
 ; ================= MEM (canvas 10d/10e) =================
 ; ks_top: -> K_P3 = top lo, K_P4 = top hi (top = (rbase+rlen) << 10)
@@ -3674,7 +3676,7 @@ sx_rl:  sep #$20
         lda a:CH_DATA
         sta (K_DST),y         ; 8-bit store: 16-bit would spill into K_DST+y+1
         rep #$30              ; (last byte of the block clobbered the next one,
-        iny                   ;  e.g. pipe ring at $A000 when K_DST=$9E00)
+        iny                   ;  e.g. pipe ring at $7200 when K_DST=$7000)
         cpy #512
         bne sx_rl
         plb
@@ -5687,12 +5689,10 @@ dl_next:
         sec
         rts
 
-; The $DF00-$DF1F internal I/O window shadows flash offsets $1F00-$1F1F (ledger
-; D10/D14): any byte of code/data there executes as I/O register garbage, so
-; the code layout must never straddle it. This pad covers the window for the
-; current layout; tools/host/build.sh verifies the window is still all $FF fill
-; in kernel.bin and fails the build otherwise (ledger D14). It must stay before
-; k_open: k_open's short branches reach the ko_* labels, which follow the pad.
+; The $DF00-$DF1F internal I/O window shadows image offsets $5F00-$5F1F:
+; code/data there executes as I/O register garbage. Code now ends below $C000;
+; build.sh verifies this window stays fill. Keep the existing layout padding
+; before k_open because its short branches reach the ko_* labels after it.
 ; copy_path_in: X = path (DBR-off) -> PATHBUF; C=1 ENAMETOOLONG
 copy_path_in:
         stx K_P0
@@ -6250,7 +6250,7 @@ pipe_tab_ptr:
 ; pipe_ring_ptr: A = pipe id, Y = ring offset; K_PTR = ring address in bank 0
 pipe_ring_ptr:
         clc
-        adc #$A0
+        adc #(PIPERINGS >> 8)
         sep #$20
         sta K_PTR+1
         tya

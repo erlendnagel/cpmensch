@@ -3020,3 +3020,47 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   fixture likewise grows from 65 to 513 lines.
 - The target object contains 11,817 bytes of code and 13,104 bytes of data:
   24,921 bytes total, below the 65,536-byte output-bank limit.
+
+## D176 — Pack kernel buffers below the stock 32 KB window (2026-12-23)
+
+- Step 0 measured CACHE_HDR at 64 B (8 x 8), CACHE_DAT at 4,096 B
+  (8 x 512), PIPERINGS at 1,024 B (4 x 256), and KSCRATCH_POOL at
+  4,096 B (32 x 128): 9,280 B total. They fit in the existing bank-0
+  free gaps below $8000: CACHE_HDR at $1E00, CACHE_DAT at $3000,
+  KSCRATCH_POOL at $6000, and PIPERINGS at $7200. CACHE_DAT and
+  KSCRATCH_POOL exactly fill their 4 KB gaps; the other two fit with
+  room to spare. Other kernel consumers use the labels/equates.
+- Baseline kernel CODE is 16,349 B in a 16,384 B image, with 3 fill
+  bytes before the 32-byte vectors. Informational only; the 32 KB window
+  supersedes the former image-size threshold.
+- After relocation bank 0 is treated as fully packed through $7FFF;
+  remaining fragments are not general allocation headroom. Future stack
+  or pool growth should move bulk CACHE_DAT/KSCRATCH_POOL to a dedicated
+  far kernel bank using absolute-long addressing, as a separate task.
+
+## D177 — Use the W65C265SXB stock 32 KB flash window (2026-12-23)
+
+- Decision arc: 32 KB was first proposed for migration convenience, then
+  narrowed to 24 KB to preserve bank-0 stack space under a custom decode.
+  The stock-board geometry supersedes both: U2 is enabled at bank-0
+  $0000-$7FFF and the PLCC32 flash window is $8000-$FFFF. The two overlay
+  pins P43=FA15 and P44=FAMS select four 32 KB banks in the 128 KB flash.
+  CS5B RAM is decoded in banks $00-$3F with holes for the bank-0 flash and
+  on-chip regions, so no custom bank-0 decode or window widening is needed.
+- The kernel config now links at $8000 with a 32,736-byte ROM segment and
+  32-byte vectors at $FFE0; the CODE segment remains 16,349 bytes and ends
+  at $BFDC, with remaining ROM bytes filled. build.sh emits exactly 32,768
+  bytes and checks the $DF00-$DF1F I/O shadow at image offsets $5F00-$5F1F.
+  The emulator maps bank 0 from $8000, selects flash slots in 32 KB units,
+  and rejects images not exactly 32,768 bytes. t00boot remains byte-exact.
+- The D10 8 KB paging-latch design is retired: files live on SD and live
+  ROM paging is unnecessary. FA15/FAMS swaps the entire window, so other
+  flash banks are reachable only after swapping out the kernel (for example
+  a rescue image or boot-time payload copied to RAM); absent a boot-time
+  bank select, the kernel image belongs in reset-default bank 3. The
+  emulator host-selects its test bank. On-chip RAM remains at
+  $0000-$01FF and $DF80-$DFBF, with I/O at $DF00-$DFFF; physical routing
+  at $0000-$01FF remains a hardware bring-up audit item.
+- The tradeoff is accepted: bank-0 RAM is packed through $7FFF with no
+  stack/pool growth headroom. The future lever remains moving bulk
+  CACHE_DAT/KSCRATCH_POOL to a far kernel bank using absolute-long access.
