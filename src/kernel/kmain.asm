@@ -339,8 +339,13 @@ si_bm:  sta a:KDP+K_BM_OFT,x
         ldx #MEMBIT
 si_mb:  sta a:0,x
         inx
-        cpx #MEMBIT+126
+        cpx #MEMBIT+128
         bne si_mb
+        sep #$20
+        lda #$FF
+        sta a:MEMBIT+126
+        sta a:MEMBIT+127
+        rep #$30
         stz K_CUR
         lda #1
         sta K_NEXT_PID

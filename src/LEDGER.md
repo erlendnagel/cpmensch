@@ -1818,6 +1818,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   /tmp/t05lib.txt). Golden tests/golden/t05lib.console.txt: "LIB OK",
   crc32 989F0A83, DONE. rebuild.sh 24 tests green.
 
+## D100A — k_sbrk heap-contract commit 0: bitmap tail and exhaustion test
+
+- sched_init initializes all 1024 region-bitmap bits and permanently marks
+  bits 1008-1023 occupied by the MEMBIT tail in bank 15. The 1008-block
+  pool covers banks 0-14; bank 15 remains partial and is never a whole-bank
+  allocation target.
+- t06heap.js seeds the exhaustion contract with a booted-machine bitmap
+  check and verifies that the tail bytes are occupied before heap rework.
+
 ## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
 
 - eoo_trel (obj trailer emission) ran with M=8-bit: eoo_unl's sym_flags probe
