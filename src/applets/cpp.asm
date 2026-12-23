@@ -177,8 +177,16 @@ main_file_loop:
         inc line_lead_idx
         jsr skip_ws_from_lead
         jsr handle_directive
-        bcc main_file_loop
+        bcc hd_consumed
         jmp fatal_diag
+hd_consumed:
+        lda dialect
+        cmp #DIAL_C
+        bne main_file_loop
+        lda #$0A
+        jsr emit_byte_a
+        bcc main_file_loop
+        jmp fatal_io
 
 pass_through_line:
         lda emit_active

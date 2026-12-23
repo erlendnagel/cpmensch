@@ -3186,6 +3186,31 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   512-byte overflow diagnostic, and the depth-5 diagnostic. cpp.x65 grows
   from 28,740 to 33,605 bytes, still below the 67,072-byte cap.
 
+## D175 — Add cpp P0 and constant include headers (2026-12-23)
+
+- `build-c-applet.js` now runs `cpp -x c -I /include -o /tmp/input.i
+  /src/input.c` before cc816 and records P0/C0/A0/R0/L0/CBUILDEND. The
+  retained intermediate is available with `KEEP=1`, and cpp diagnostics
+  are surfaced with `cpp: ` in the failure path. C-mode directive lines
+  emit blank lines, preserving downstream source line numbers while asm
+  and gen modes retain their existing output.
+- Ship `/include/errno.h` and `/include/fcntl.h` through the existing
+  hd6fs image staging mechanism (both are now standard default directories
+  in mksd image creation). The headers are guarded and contain only
+  kernel-source-verified constants: errno values from kmain plus
+  O_READ=1, O_WRITE=2, O_RW=4, O_CREATE=256, and O_TRUNC=512.
+- The added root `/include` directory is an intentional filesystem-visible
+  side effect of shipping headers. Update the root-listing goldens
+  `t02utils.console.txt` and `t06lsc.console.txt`, placing `include` between
+  `lib` and `etc` to match the staged directory order.
+- Convert only nm.c as the pilot: replace EAGAIN literals with `EAGAIN`
+  and include both constant headers. Its pre-P0 `.x65` and P0 `.x65` are
+  both 8885 bytes with SHA-256
+  `920cd86a53ebcca55fa56b056022ea51404a8cf87089c43d61507fb0cb8bd052`;
+  cmp byte identity is passed. Remaining applets remain riders on later
+  PRs. cc816 diagnostics after P0 refer to preprocessed coordinates;
+  blank-line preservation reduces but does not eliminate that caveat.
+
 ## D176 — Pack kernel buffers below the stock 32 KB window (2026-12-23)
 
 - Step 0 measured CACHE_HDR at 64 B (8 x 8), CACHE_DAT at 4,096 B
