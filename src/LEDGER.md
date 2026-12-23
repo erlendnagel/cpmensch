@@ -3165,6 +3165,27 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - The target object contains 11,817 bytes of code and 13,104 bytes of data:
   24,921 bytes total, below the 65,536-byte output-bank limit.
 
+## D174 — cpp whole-file reads and include-frame preservation (2026-12-23)
+
+- Audit found both C-mode directives and file `#include` support already
+  present; no C-mode directive implementation was needed. The remaining
+  D145 read-side failure remained because `read_next_char` refilled one
+  shared `inbuf`, while macro and include paths also assumed 1024-byte
+  input and 512-byte output lines. Nested includes saved fd/line/rlen/ridx
+  but not the parent's unread `inbuf`, so a child read could clobber bytes
+  and resumption could cross a refill boundary incorrectly.
+- Preserve each parent frame's full 1024-byte input buffer plus fd, line,
+  rlen, and ridx identity. The fixed stack depth is 4; depth 5 is rejected
+  with `cpp: include nesting too deep (4) at <file>:<line>`. Lines over
+  `LINE_CAP=512` fail with `cpp: line too long (512 at <line>)` instead of
+  truncating. The partial-write-safe flush remains 1024 bytes; 16-bit
+  index discipline is used in save and restore loops.
+- Regression: t05cpp remains byte-exact for its console and /o artifact;
+  t05cpp-stream.js proves a 5+ KB stream, mid-chunk include resumption,
+  nested guards and repeated inclusion, the 511-byte line boundary, the
+  512-byte overflow diagnostic, and the depth-5 diagnostic. cpp.x65 grows
+  from 28,740 to 33,605 bytes, still below the 67,072-byte cap.
+
 ## D176 — Pack kernel buffers below the stock 32 KB window (2026-12-23)
 
 - Step 0 measured CACHE_HDR at 64 B (8 x 8), CACHE_DAT at 4,096 B

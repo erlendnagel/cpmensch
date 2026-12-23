@@ -32,7 +32,7 @@ DIAL_C     = 0
 DIAL_ASM   = 1
 DIAL_GEN   = 2
 
-MAX_INC      = 16
+MAX_INC      = 4
 MAX_COND     = 16
 MAX_MAC      = 64
 MAX_INC_DIRS = 8
@@ -90,6 +90,8 @@ pa_good:
         bne have_input
         jmp fatal_usage
 have_input:
+        lda in_path_ptr
+        sta current_file
         lda dial_explicit
         bne have_dialect
         jsr infer_dialect_from_ext
@@ -250,6 +252,92 @@ fatal_diag:
         jsr write_err
         lda #1
         cop #PROC_EXIT
+
+fatal_line:
+        jsr flush_outbuf
+        bcc fl_flushed
+        jmp fatal_io
+fl_flushed:
+        lda #(msg_line_long & $ffff)
+        ldx #msg_line_long_len
+        jsr write_err
+        lda line_lo
+        jsr write_error_number
+        lda #(msg_line_end & $ffff)
+        ldx #msg_line_end_len
+        jsr write_err
+        lda #1
+        cop #PROC_EXIT
+
+fatal_depth:
+        jsr flush_outbuf
+        bcc fd_flushed
+        jmp fatal_io
+fd_flushed:
+        lda #(msg_depth & $ffff)
+        ldx #msg_depth_len
+        jsr write_err
+        ldx current_file
+fd_path_len:
+        sep #$20
+        lda a:$0000,x
+        rep #$30
+        and #$00FF
+        beq fd_path_done
+        inx
+        jmp fd_path_len
+fd_path_done:
+        txa
+        sec
+        sbc current_file
+        tax
+        lda current_file
+        jsr write_err
+        lda #(msg_depth_colon & $ffff)
+        ldx #1
+        jsr write_err
+        lda line_lo
+        dec a
+        jsr write_error_number
+        lda #(msg_depth_end & $ffff)
+        ldx #1
+        jsr write_err
+        lda #1
+        cop #PROC_EXIT
+
+write_error_number:
+        stz dec_len
+wen_digit:
+        ldx #0
+wen_div:
+        cmp #10
+        bcs wen_ge
+        jmp wen_rem
+wen_ge:
+        sec
+        sbc #10
+        inx
+        jmp wen_div
+wen_rem:
+        clc
+        adc #'0'
+        ldy dec_len
+        sep #$20
+        sta dec_buf,y
+        rep #$30
+        inc dec_len
+        txa
+        bne wen_digit
+wen_print:
+        dec dec_len
+        lda #(dec_buf & $ffff)
+        clc
+        adc dec_len
+        ldx #1
+        jsr write_err
+        lda dec_len
+        bne wen_print
+        rts
 
 fatal_io:
         lda #(msg_io_err & $ffff)
@@ -1557,7 +1645,9 @@ rnl_loop:
         rep #$30                ; ldx llen must load both bytes (D147)
         ldx llen
         cpx #LINE_CAP-1
-        bcs rnl_loop
+        bcc rnl_store
+        jmp fatal_line
+rnl_store:
         sep #$20
         sta linebuf,x
         rep #$30
@@ -1587,7 +1677,9 @@ read_next_char:
         ldx #(inbuf & $ffff)
         ldy #IN_CAP
         cop #IO_READ
-        bcs rnc_eof
+        bcc rnc_read_ok
+        jmp fatal_io
+rnc_read_ok:
         cmp #0
         beq rnc_eof
         sta rlen
@@ -1596,8 +1688,8 @@ rnc_buf:
         ldx ridx
         sep #$20
         lda inbuf,x
-        and #$00FF
         rep #$30
+        and #$00FF
         inc ridx
         clc
         rts
@@ -1707,6 +1799,23 @@ push_include_frame:
         sec
         rts
 pif_ok:
+        ; Preserve unread bytes: nested files reuse the input buffer.
+        lda inc_sp
+        xba
+        asl a
+        asl a
+        tax
+        ldy #0
+pif_copy:
+        sep #$20
+        lda inbuf,y
+        sta inc_buf,x
+        rep #$30
+        inx
+        iny
+        cpy #IN_CAP
+        bcc pif_copy
+        lda inc_sp
         asl a
         asl a
         clc
@@ -1730,6 +1839,21 @@ pif_ok:
 pop_include_frame:
         dec inc_sp
         lda inc_sp
+        xba
+        asl a
+        asl a
+        tax
+        ldy #0
+pof_copy:
+        sep #$20
+        lda inc_buf,x
+        sta inbuf,y
+        rep #$30
+        inx
+        iny
+        cpy #IN_CAP
+        bcc pof_copy
+        lda inc_sp
         asl a
         asl a
         clc
@@ -1746,6 +1870,18 @@ pop_include_frame:
         sta rlen
         lda inc_stack+8,x
         sta ridx
+        lda inc_sp
+        beq pof_root
+        dec a
+        xba
+        lsr a
+        clc
+        adc #(inc_files & $ffff)
+        sta current_file
+        rts
+pof_root:
+        lda in_path_ptr
+        sta current_file
         rts
 
 ; -------------------------------------------------------------------
@@ -2214,8 +2350,7 @@ do_include:
         lda inc_sp
         cmp #MAX_INC
         bcc di_room
-        sec
-        rts
+        jmp fatal_depth
 di_room:
         jsr extract_include_name
         bcs di_err
@@ -2224,6 +2359,26 @@ di_room:
         sta new_inc_fd
         jsr push_include_frame
         bcs di_err_close
+        lda inc_sp
+        dec a
+        xba
+        lsr a
+        clc
+        adc #(inc_files & $ffff)
+        sta current_file
+        tax
+        ldy #0
+di_copy_path:
+        sep #$20
+        lda inc_path_buf,y
+        sta a:$0000,x
+        beq di_path_done
+        rep #$30
+        inx
+        iny
+        bra di_copy_path
+di_path_done:
+        rep #$30
         lda new_inc_fd
         sta cur_fd
         lda #1
@@ -2880,6 +3035,19 @@ msg_dir_err:
         .byte "cpp: preprocessor directive error", $0A
 msg_dir_err_len = * - msg_dir_err
 
+msg_line_long:
+        .byte "cpp: line too long (512 at "
+msg_line_long_len = * - msg_line_long
+msg_line_end:
+        .byte ")", $0A
+msg_line_end_len = * - msg_line_end
+
+msg_depth:
+        .byte "cpp: include nesting too deep (4) at "
+msg_depth_len = * - msg_depth
+msg_depth_colon: .byte ":"
+msg_depth_end:   .byte $0A
+
 msg_io_err:
         .byte "cpp: I/O error", $0A
 msg_io_err_len = * - msg_io_err
@@ -2916,6 +3084,7 @@ new_inc_fd:     .res 2
 tmp_fd:         .res 2
 marker_flag:    .res 2
 marker_file:    .res 2
+current_file:   .res 2
 
 cur_fd:         .res 2
 out_fd:         .res 2
@@ -2978,6 +3147,8 @@ mac_body_tmp:   .res VAL_CAP
 dec_buf:        .res 8
 linebuf:        .res LINE_CAP
 inbuf:          .res IN_CAP
+inc_buf:        .res MAX_INC * IN_CAP
+inc_files:      .res MAX_INC * PATH_CAP
 outbuf:         .res OUT_CAP
 
 inc_stack:      .res MAX_INC * INC_STRIDE
