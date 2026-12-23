@@ -2897,11 +2897,9 @@ kc_getstat:
         rts
 kc_getstat_end:
 
-        .res $C7A-(kc_getstat_end-kc_getstat)-(kc_ctl_extended_end-kc_ctl_extended) ; pad over the shadow
-                                ; (must cover image offsets $1F00-$1F1F for the
-                                ; current layout; tools/host/build.sh fails the
-                                ; build otherwise, ledger D14/D15 — resize/move
-                                ; as code grows)
+        .res $C7A-(kc_getstat_end-kc_getstat)-(kc_ctl_extended_end-kc_ctl_extended) ; retain
+                                ; the old layout padding; code now ends below $C000
+                                ; and build.sh checks the actual $DF00 I/O window
 
 ; ================= MEM (canvas 10d/10e) =================
 ; ks_top: -> K_P3 = top lo, K_P4 = top hi (top = (rbase+rlen) << 10)
@@ -5691,12 +5689,10 @@ dl_next:
         sec
         rts
 
-; The $DF00-$DF1F internal I/O window shadows flash offsets $1F00-$1F1F (ledger
-; D10/D14): any byte of code/data there executes as I/O register garbage, so
-; the code layout must never straddle it. This pad covers the window for the
-; current layout; tools/host/build.sh verifies the window is still all $FF fill
-; in kernel.bin and fails the build otherwise (ledger D14). It must stay before
-; k_open: k_open's short branches reach the ko_* labels, which follow the pad.
+; The $DF00-$DF1F internal I/O window shadows image offsets $5F00-$5F1F:
+; code/data there executes as I/O register garbage. Code now ends below $C000;
+; build.sh verifies this window stays fill. Keep the existing layout padding
+; before k_open because its short branches reach the ko_* labels after it.
 ; copy_path_in: X = path (DBR-off) -> PATHBUF; C=1 ENAMETOOLONG
 copy_path_in:
         stx K_P0

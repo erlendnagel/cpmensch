@@ -4,7 +4,7 @@
  * Single-file JS emulator, asm6303.js lineage, extended to:
  *   - W65C265S native mode (65816 core, M/X flags, DBR/PBR, native vectors)
  *   - §2 memory map: 1 MB linear SRAM on CS5B, internal 512 B SRAM + IO at
- *     bank 0 low, 39SF010A flash window $00E000-$00FFFF (page-latched)
+ *     bank 0 low, 39SF010A flash window $008000-$00FFFF (32 KB bank-selected)
  *   - UART0 model at U0_* registers (console)
  *   - CH376S model at CH_DATA/CH_CMD (SD block device, init-level in Phase 0)
  *   - §18 IRQ chain as a poll-order replica (tick > UART0 > CH376)
@@ -155,7 +155,7 @@ class Machine {
     this.mem = new Uint8Array(0x1000000);      // CS5B: $000000-$0FFFFF linear SRAM
     this.iram = new Uint8Array(0x200);         // internal 512 B SRAM, bank 0 $0000-$01FF
     this.flash = new Uint8Array(0x20000);       // 39SF010A 128Kx8
-    this.flashPage = 0;                          // FA15/FA16 latch (host-set in Phase 0, ledger D1)
+    this.flashPage = 0;                          // 32 KB FA15/FAMS bank selected by the host
     this.uart = new UART0(K);
     this.sdImage = sdImage || null;              // raw SD image backing CH376 (--sd)
     this.ch = new CH376(K, this.sdImage);
@@ -173,7 +173,11 @@ class Machine {
     this.maxMasked = 0;
   }
 
-  loadFlashPage0(buf) { this.flash.set(buf.subarray(0, 0x4000), 0); }
+  loadFlashPage0(buf) {
+    if (buf.length !== 0x8000)
+      throw new Error(`loadFlashPage0: expected 32768 bytes, got ${buf.length}`);
+    this.flash.set(buf, 0);
+  }
 
   /* ----- bus (§2 map) ----- */
   read(a) {
@@ -181,7 +185,7 @@ class Machine {
     const bank = a >> 16, off = a & 0xFFFF;
     if (bank === 0 && off < 0x200) return this.iram[off];
     if (bank === 0 && off >= 0xDF00 && off < 0xDF20) return this.ioRead(off); // internal I/O + CH376 only; rest of the page is flash window (ledger D10)
-    if (bank === 0 && off >= 0xC000) return this.flash[(this.flashPage << 14) + (off - 0xC000)];
+    if (bank === 0 && off >= 0x8000) return this.flash[(this.flashPage << 15) + (off - 0x8000)];
     if (a < 0x100000) return this.mem[a];
     return 0xFF;                                  // CS6B/CS7B unpopulated: open bus
   }
@@ -190,7 +194,7 @@ class Machine {
     const bank = a >> 16, off = a & 0xFFFF;
     if (bank === 0 && off < 0x200) { this.iram[off] = v; return; }
     if (bank === 0 && off >= 0xDF00 && off < 0xDF20) { this.ioWrite(off, v); return; }
-    if (bank === 0 && off >= 0xC000) return;      // flash: read-only in emulator
+    if (bank === 0 && off >= 0x8000) return;      // flash: read-only in emulator
     if (a < 0x100000) { this.mem[a] = v; return; }
   }
   ioRead(off) {
