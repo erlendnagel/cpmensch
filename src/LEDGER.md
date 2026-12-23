@@ -3001,3 +3001,22 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Remove the special case and split helper; update build documentation.
   `node tools/host/build-c-applet.js src/applets/ed.c build/ed.x65` and
   `node tests/t06ed.js` pass without changing editor behavior.
+
+## D172 — Start a clean buffer for a new editor file (2026-12-23)
+
+- Symptom: opening a missing file printed `?open` instead of starting empty.
+- Fix: ENOENT resets the buffer without output or marking it dirty; other
+  open errors retain `?open`. The file is created only on write.
+- `node tests/t06ed.js` checks append, write, reopen, exact content, and
+  quitting a second new file without creating it; existing output is unchanged.
+
+## D173 — Raise editor buffer capacity (2026-12-23)
+
+- The previous 64-line, 3,072-byte pool prevented editing larger files.
+  Raise the paired declarations and checks to 512 lines and 10,240 bytes.
+- `node tests/t06ed.js` loads 500 lines, edits at the 512-line boundary,
+  and verifies the 10,240-byte pool boundary. The full-buffer golden now
+  deliberately records 1,024 written bytes instead of 128; the overflow
+  fixture likewise grows from 65 to 513 lines.
+- The target object contains 11,817 bytes of code and 13,104 bytes of data:
+  24,921 bytes total, below the 65,536-byte output-bank limit.

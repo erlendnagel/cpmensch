@@ -4,9 +4,10 @@
 /*           s/a/b/ (sub first), w (write), q (quit), Q, ?  */
 
 char fname[128];
-char pool[3072];
-int  lstart[64];
-int  llen[64];
+/* Keep these sizes paired with store_line and insert_at until a header can name them. */
+char pool[10240];
+int  lstart[512];
+int  llen[512];
 int  nlines;
 int  cur;
 int  dirty;
@@ -102,7 +103,7 @@ int read_line(int fd, char *dst, int cap) {
 
 int store_line(char *src, int len) {
     int off;
-    if (pool_used + len > 3072) return -1;
+    if (pool_used + len > 10240) return -1;
     off = pool_used;
     copy_bytes(pool + off, src, len);
     pool_used = pool_used + len;
@@ -113,7 +114,7 @@ int insert_at(int idx, char *src, int len) {
     int i;
     int off;
     off = -1;
-    if (nlines < 64) off = store_line(src, len);
+    if (nlines < 512) off = store_line(src, len);
     if (off < 0) {
         put_str("?mem");
         put_crlf();
@@ -174,6 +175,12 @@ void load_file(char *path) {
     int total;
     fd = _sopen(path);
     if (fd < 0) {
+        if (_serrno() == 2) { /* ENOENT; named once errno.h lands with cpp P0 */
+            nlines = 0;
+            pool_used = 0;
+            dirty = 0;
+            return;
+        }
         put_str("?open");
         put_crlf();
         return;
