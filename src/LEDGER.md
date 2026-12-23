@@ -3020,3 +3020,20 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   fixture likewise grows from 65 to 513 lines.
 - The target object contains 11,817 bytes of code and 13,104 bytes of data:
   24,921 bytes total, below the 65,536-byte output-bank limit.
+
+## D176 — Pack kernel buffers below the stock 32 KB window (2026-12-23)
+
+- Step 0 measured CACHE_HDR at 64 B (8 x 8), CACHE_DAT at 4,096 B
+  (8 x 512), PIPERINGS at 1,024 B (4 x 256), and KSCRATCH_POOL at
+  4,096 B (32 x 128): 9,280 B total. They fit in the existing bank-0
+  free gaps below $8000: CACHE_HDR at $1E00, CACHE_DAT at $3000,
+  KSCRATCH_POOL at $6000, and PIPERINGS at $7200. CACHE_DAT and
+  KSCRATCH_POOL exactly fill their 4 KB gaps; the other two fit with
+  room to spare. Other kernel consumers use the labels/equates.
+- Baseline kernel CODE is 16,349 B in a 16,384 B image, with 3 fill
+  bytes before the 32-byte vectors. Informational only; the 32 KB window
+  supersedes the former image-size threshold.
+- After relocation bank 0 is treated as fully packed through $7FFF;
+  remaining fragments are not general allocation headroom. Future stack
+  or pool growth should move bulk CACHE_DAT/KSCRATCH_POOL to a dedicated
+  far kernel bank using absolute-long addressing, as a separate task.
