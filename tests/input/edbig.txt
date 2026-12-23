@@ -1,0 +1,500 @@
+001 Dawn is calm.
+002 Soft rain falls.
+003 A bird sings.
+004 Clouds drift by.
+005 The river rests.
+006 Lanterns glow.
+007 Cool winds rise.
+008 Leaves descend.
+009 A quiet path.
+010 Stars appear.
+011 Dawn is calm.
+012 Soft rain falls.
+013 A bird sings.
+014 Clouds drift by.
+015 The river rests.
+016 Lanterns glow.
+017 Cool winds rise.
+018 Leaves descend.
+019 A quiet path.
+020 Stars appear.
+021 Dawn is calm.
+022 Soft rain falls.
+023 A bird sings.
+024 Clouds drift by.
+025 The river rests.
+026 Lanterns glow.
+027 Cool winds rise.
+028 Leaves descend.
+029 A quiet path.
+030 Stars appear.
+031 Dawn is calm.
+032 Soft rain falls.
+033 A bird sings.
+034 Clouds drift by.
+035 The river rests.
+036 Lanterns glow.
+037 Cool winds rise.
+038 Leaves descend.
+039 A quiet path.
+040 Stars appear.
+041 Dawn is calm.
+042 Soft rain falls.
+043 A bird sings.
+044 Clouds drift by.
+045 The river rests.
+046 Lanterns glow.
+047 Cool winds rise.
+048 Leaves descend.
+049 A quiet path.
+050 Stars appear.
+051 Dawn is calm.
+052 Soft rain falls.
+053 A bird sings.
+054 Clouds drift by.
+055 The river rests.
+056 Lanterns glow.
+057 Cool winds rise.
+058 Leaves descend.
+059 A quiet path.
+060 Stars appear.
+061 Dawn is calm.
+062 Soft rain falls.
+063 A bird sings.
+064 Clouds drift by.
+065 The river rests.
+066 Lanterns glow.
+067 Cool winds rise.
+068 Leaves descend.
+069 A quiet path.
+070 Stars appear.
+071 Dawn is calm.
+072 Soft rain falls.
+073 A bird sings.
+074 Clouds drift by.
+075 The river rests.
+076 Lanterns glow.
+077 Cool winds rise.
+078 Leaves descend.
+079 A quiet path.
+080 Stars appear.
+081 Dawn is calm.
+082 Soft rain falls.
+083 A bird sings.
+084 Clouds drift by.
+085 The river rests.
+086 Lanterns glow.
+087 Cool winds rise.
+088 Leaves descend.
+089 A quiet path.
+090 Stars appear.
+091 Dawn is calm.
+092 Soft rain falls.
+093 A bird sings.
+094 Clouds drift by.
+095 The river rests.
+096 Lanterns glow.
+097 Cool winds rise.
+098 Leaves descend.
+099 A quiet path.
+100 Stars appear.
+101 Dawn is calm.
+102 Soft rain falls.
+103 A bird sings.
+104 Clouds drift by.
+105 The river rests.
+106 Lanterns glow.
+107 Cool winds rise.
+108 Leaves descend.
+109 A quiet path.
+110 Stars appear.
+111 Dawn is calm.
+112 Soft rain falls.
+113 A bird sings.
+114 Clouds drift by.
+115 The river rests.
+116 Lanterns glow.
+117 Cool winds rise.
+118 Leaves descend.
+119 A quiet path.
+120 Stars appear.
+121 Dawn is calm.
+122 Soft rain falls.
+123 A bird sings.
+124 Clouds drift by.
+125 The river rests.
+126 Lanterns glow.
+127 Cool winds rise.
+128 Leaves descend.
+129 A quiet path.
+130 Stars appear.
+131 Dawn is calm.
+132 Soft rain falls.
+133 A bird sings.
+134 Clouds drift by.
+135 The river rests.
+136 Lanterns glow.
+137 Cool winds rise.
+138 Leaves descend.
+139 A quiet path.
+140 Stars appear.
+141 Dawn is calm.
+142 Soft rain falls.
+143 A bird sings.
+144 Clouds drift by.
+145 The river rests.
+146 Lanterns glow.
+147 Cool winds rise.
+148 Leaves descend.
+149 A quiet path.
+150 Stars appear.
+151 Dawn is calm.
+152 Soft rain falls.
+153 A bird sings.
+154 Clouds drift by.
+155 The river rests.
+156 Lanterns glow.
+157 Cool winds rise.
+158 Leaves descend.
+159 A quiet path.
+160 Stars appear.
+161 Dawn is calm.
+162 Soft rain falls.
+163 A bird sings.
+164 Clouds drift by.
+165 The river rests.
+166 Lanterns glow.
+167 Cool winds rise.
+168 Leaves descend.
+169 A quiet path.
+170 Stars appear.
+171 Dawn is calm.
+172 Soft rain falls.
+173 A bird sings.
+174 Clouds drift by.
+175 The river rests.
+176 Lanterns glow.
+177 Cool winds rise.
+178 Leaves descend.
+179 A quiet path.
+180 Stars appear.
+181 Dawn is calm.
+182 Soft rain falls.
+183 A bird sings.
+184 Clouds drift by.
+185 The river rests.
+186 Lanterns glow.
+187 Cool winds rise.
+188 Leaves descend.
+189 A quiet path.
+190 Stars appear.
+191 Dawn is calm.
+192 Soft rain falls.
+193 A bird sings.
+194 Clouds drift by.
+195 The river rests.
+196 Lanterns glow.
+197 Cool winds rise.
+198 Leaves descend.
+199 A quiet path.
+200 Stars appear.
+201 Dawn is calm.
+202 Soft rain falls.
+203 A bird sings.
+204 Clouds drift by.
+205 The river rests.
+206 Lanterns glow.
+207 Cool winds rise.
+208 Leaves descend.
+209 A quiet path.
+210 Stars appear.
+211 Dawn is calm.
+212 Soft rain falls.
+213 A bird sings.
+214 Clouds drift by.
+215 The river rests.
+216 Lanterns glow.
+217 Cool winds rise.
+218 Leaves descend.
+219 A quiet path.
+220 Stars appear.
+221 Dawn is calm.
+222 Soft rain falls.
+223 A bird sings.
+224 Clouds drift by.
+225 The river rests.
+226 Lanterns glow.
+227 Cool winds rise.
+228 Leaves descend.
+229 A quiet path.
+230 Stars appear.
+231 Dawn is calm.
+232 Soft rain falls.
+233 A bird sings.
+234 Clouds drift by.
+235 The river rests.
+236 Lanterns glow.
+237 Cool winds rise.
+238 Leaves descend.
+239 A quiet path.
+240 Stars appear.
+241 Dawn is calm.
+242 Soft rain falls.
+243 A bird sings.
+244 Clouds drift by.
+245 The river rests.
+246 Lanterns glow.
+247 Cool winds rise.
+248 Leaves descend.
+249 A quiet path.
+250 Stars appear.
+251 Dawn is calm.
+252 Soft rain falls.
+253 A bird sings.
+254 Clouds drift by.
+255 The river rests.
+256 Lanterns glow.
+257 Cool winds rise.
+258 Leaves descend.
+259 A quiet path.
+260 Stars appear.
+261 Dawn is calm.
+262 Soft rain falls.
+263 A bird sings.
+264 Clouds drift by.
+265 The river rests.
+266 Lanterns glow.
+267 Cool winds rise.
+268 Leaves descend.
+269 A quiet path.
+270 Stars appear.
+271 Dawn is calm.
+272 Soft rain falls.
+273 A bird sings.
+274 Clouds drift by.
+275 The river rests.
+276 Lanterns glow.
+277 Cool winds rise.
+278 Leaves descend.
+279 A quiet path.
+280 Stars appear.
+281 Dawn is calm.
+282 Soft rain falls.
+283 A bird sings.
+284 Clouds drift by.
+285 The river rests.
+286 Lanterns glow.
+287 Cool winds rise.
+288 Leaves descend.
+289 A quiet path.
+290 Stars appear.
+291 Dawn is calm.
+292 Soft rain falls.
+293 A bird sings.
+294 Clouds drift by.
+295 The river rests.
+296 Lanterns glow.
+297 Cool winds rise.
+298 Leaves descend.
+299 A quiet path.
+300 Stars appear.
+301 Dawn is calm.
+302 Soft rain falls.
+303 A bird sings.
+304 Clouds drift by.
+305 The river rests.
+306 Lanterns glow.
+307 Cool winds rise.
+308 Leaves descend.
+309 A quiet path.
+310 Stars appear.
+311 Dawn is calm.
+312 Soft rain falls.
+313 A bird sings.
+314 Clouds drift by.
+315 The river rests.
+316 Lanterns glow.
+317 Cool winds rise.
+318 Leaves descend.
+319 A quiet path.
+320 Stars appear.
+321 Dawn is calm.
+322 Soft rain falls.
+323 A bird sings.
+324 Clouds drift by.
+325 The river rests.
+326 Lanterns glow.
+327 Cool winds rise.
+328 Leaves descend.
+329 A quiet path.
+330 Stars appear.
+331 Dawn is calm.
+332 Soft rain falls.
+333 A bird sings.
+334 Clouds drift by.
+335 The river rests.
+336 Lanterns glow.
+337 Cool winds rise.
+338 Leaves descend.
+339 A quiet path.
+340 Stars appear.
+341 Dawn is calm.
+342 Soft rain falls.
+343 A bird sings.
+344 Clouds drift by.
+345 The river rests.
+346 Lanterns glow.
+347 Cool winds rise.
+348 Leaves descend.
+349 A quiet path.
+350 Stars appear.
+351 Dawn is calm.
+352 Soft rain falls.
+353 A bird sings.
+354 Clouds drift by.
+355 The river rests.
+356 Lanterns glow.
+357 Cool winds rise.
+358 Leaves descend.
+359 A quiet path.
+360 Stars appear.
+361 Dawn is calm.
+362 Soft rain falls.
+363 A bird sings.
+364 Clouds drift by.
+365 The river rests.
+366 Lanterns glow.
+367 Cool winds rise.
+368 Leaves descend.
+369 A quiet path.
+370 Stars appear.
+371 Dawn is calm.
+372 Soft rain falls.
+373 A bird sings.
+374 Clouds drift by.
+375 The river rests.
+376 Lanterns glow.
+377 Cool winds rise.
+378 Leaves descend.
+379 A quiet path.
+380 Stars appear.
+381 Dawn is calm.
+382 Soft rain falls.
+383 A bird sings.
+384 Clouds drift by.
+385 The river rests.
+386 Lanterns glow.
+387 Cool winds rise.
+388 Leaves descend.
+389 A quiet path.
+390 Stars appear.
+391 Dawn is calm.
+392 Soft rain falls.
+393 A bird sings.
+394 Clouds drift by.
+395 The river rests.
+396 Lanterns glow.
+397 Cool winds rise.
+398 Leaves descend.
+399 A quiet path.
+400 Stars appear.
+401 Dawn is calm.
+402 Soft rain falls.
+403 A bird sings.
+404 Clouds drift by.
+405 The river rests.
+406 Lanterns glow.
+407 Cool winds rise.
+408 Leaves descend.
+409 A quiet path.
+410 Stars appear.
+411 Dawn is calm.
+412 Soft rain falls.
+413 A bird sings.
+414 Clouds drift by.
+415 The river rests.
+416 Lanterns glow.
+417 Cool winds rise.
+418 Leaves descend.
+419 A quiet path.
+420 Stars appear.
+421 Dawn is calm.
+422 Soft rain falls.
+423 A bird sings.
+424 Clouds drift by.
+425 The river rests.
+426 Lanterns glow.
+427 Cool winds rise.
+428 Leaves descend.
+429 A quiet path.
+430 Stars appear.
+431 Dawn is calm.
+432 Soft rain falls.
+433 A bird sings.
+434 Clouds drift by.
+435 The river rests.
+436 Lanterns glow.
+437 Cool winds rise.
+438 Leaves descend.
+439 A quiet path.
+440 Stars appear.
+441 Dawn is calm.
+442 Soft rain falls.
+443 A bird sings.
+444 Clouds drift by.
+445 The river rests.
+446 Lanterns glow.
+447 Cool winds rise.
+448 Leaves descend.
+449 A quiet path.
+450 Stars appear.
+451 Dawn is calm.
+452 Soft rain falls.
+453 A bird sings.
+454 Clouds drift by.
+455 The river rests.
+456 Lanterns glow.
+457 Cool winds rise.
+458 Leaves descend.
+459 A quiet path.
+460 Stars appear.
+461 Dawn is calm.
+462 Soft rain falls.
+463 A bird sings.
+464 Clouds drift by.
+465 The river rests.
+466 Lanterns glow.
+467 Cool winds rise.
+468 Leaves descend.
+469 A quiet path.
+470 Stars appear.
+471 Dawn is calm.
+472 Soft rain falls.
+473 A bird sings.
+474 Clouds drift by.
+475 The river rests.
+476 Lanterns glow.
+477 Cool winds rise.
+478 Leaves descend.
+479 A quiet path.
+480 Stars appear.
+481 Dawn is calm.
+482 Soft rain falls.
+483 A bird sings.
+484 Clouds drift by.
+485 The river rests.
+486 Lanterns glow.
+487 Cool winds rise.
+488 Leaves descend.
+489 A quiet path.
+490 Stars appear.
+491 Dawn is calm.
+492 Soft rain falls.
+493 A bird sings.
+494 Clouds drift by.
+495 The river rests.
+496 Lanterns glow.
+497 Cool winds rise.
+498 Leaves descend.
+499 A quiet path.
+500 Stars appear.

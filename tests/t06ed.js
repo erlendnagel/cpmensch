@@ -16,14 +16,18 @@ try {
       "w /tmp/out", "q", ""].join("\n"),
     "second": ["2", "n", "d", "1", "i", "zero", ".", "w", "q", ""].join("\n"),
     "failure": ["a", "kept", ".", "w /missing/out", "q", "p", "q", "Q", ""].join("\n"),
-    "full": ["a", ...Array(64).fill("x"), "extra", ".", "1", "s/x/y/",
+    "full": ["a", ...Array(512).fill("x"), "extra", ".", "1", "s/x/y/",
       "w /tmp/full", "q", ""].join("\n"),
     "long": ["a", "z".repeat(140), ".", "w /tmp/long", "q", ""].join("\n"),
-    "big": "x\n".repeat(65),
+    "big": "x\n".repeat(513),
     "overflow": "q\nQ\n",
     "new": ["a", "new line", ".", "w", "q", ""].join("\n"),
     "reopen": "p\nq\n",
     "empty": "q\n",
+    "bigedit": ["1", "500", "a", ...Array(12).fill("x"), "extra", ".", "d",
+      "a", "y", ".", "p", "Q", ""].join("\n"),
+    "pool": ["a", ...Array(80).fill("p".repeat(127)), "p".repeat(80), "x",
+      ".", "p", "Q", ""].join("\n"),
   };
   const inputs = [];
   for (const [name, content] of Object.entries(files)) {
@@ -42,12 +46,14 @@ try {
     "echo NEW", "ed /new.txt < /tmp/in-new", "echo N$?",
     "echo REOPEN", "ed /new.txt < /tmp/in-reopen", "echo R$?",
     "echo EMPTY", "ed /empty.txt < /tmp/in-empty", "echo Z$?",
+    "echo BIGEDIT", "ed /edbig.txt < /tmp/in-bigedit", "echo G$?",
+    "echo POOL", "ed < /tmp/in-pool", "echo P$?",
     "echo EDEND", "",
   ].join("\n"));
   const image = path.join(work, "test.img");
   execFileSync("python3", ["tools/host/mksd.py", image, "8192",
     "bin/main.x65=build/sh.x65", "bin/sh.x65=build/sh.x65",
-    "bin/ed.x65=build/ed.x65", `tmp/test.cmd=${cmd}`, ...inputs],
+    "bin/ed.x65=build/ed.x65", "/edbig.txt=tests/input/edbig.txt", `tmp/test.cmd=${cmd}`, ...inputs],
   { cwd: root, stdio: "pipe" });
 
   const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(image)));
@@ -65,15 +71,17 @@ try {
     "FIRST", "bravo", "brZZo", "2\tbrZZo", "20", "F0",
     "SECOND", "20", "brZZo", "2\tbrZZo", "alpha", "19", "S0",
     "FAILURE", "?write", "?unsaved", "kept", "?unsaved", "E0",
-    "FULL", "?mem", "x", "y", "128", "M0",
+    "FULL", "?mem", "x", "y", "1024", "M0",
     "LONG", "128", "T0", "OVERFLOW", "?mem", "?unsaved", "O0",
-    "NEW", "9", "N0", "REOPEN", "9", "new line", "R0", "EMPTY", "Z0", "EDEND", "",
+    "NEW", "9", "N0", "REOPEN", "9", "new line", "R0", "EMPTY", "Z0",
+    "BIGEDIT", "9750", "001 Dawn is calm.", "500 Stars appear.", "?mem", "y", "G0",
+    "POOL", "?mem", "p".repeat(80), "P0", "EDEND", "",
   ].join("\r\n");
   assert(!m.halted && transcript.includes(expected), `editor output: ${JSON.stringify(transcript)}`);
   assert.strictEqual(readFile(m.ch.sd, "/tmp/out").toString(), "zero\nalpha\ncharlie\n");
-  assert.strictEqual(readFile(m.ch.sd, "/tmp/full").toString(), "y\n" + "x\n".repeat(63));
+  assert.strictEqual(readFile(m.ch.sd, "/tmp/full").toString(), "y\n" + "x\n".repeat(511));
   assert.strictEqual(readFile(m.ch.sd, "/tmp/long").toString(), "z".repeat(127) + "\n");
-  assert.strictEqual(readFile(m.ch.sd, "/tmp/in-big").toString(), "x\n".repeat(65));
+  assert.strictEqual(readFile(m.ch.sd, "/tmp/in-big").toString(), "x\n".repeat(513));
   assert.strictEqual(readFile(m.ch.sd, "/new.txt").toString(), "new line\n");
   assert.throws(() => readFile(m.ch.sd, "/empty.txt"), /missing empty\.txt/);
   console.log(`t06ed: PASS (native editor, stack I/O, persistence and limits, ${steps} steps)`);
