@@ -69,6 +69,9 @@ P_NEXT  = $11
 P_CWD   = $20
 P_RBASE = $22                   ; region base, in 1 KB blocks
 P_RLEN  = $24                   ; region length, in 1 KB blocks
+P_NBREAK= $1C                   ; libc near break (2 bytes)
+P_IMGEND= $1E                   ; libc image end (2 bytes)
+P_RESERVED= $1B                 ; unused PCB byte
 P_WDELTA= $26                   ; sleep wake tick / rendz tag
 P_WARG  = $28                   ; blocked IO buffer (DBR-off)
 P_WLEN  = $2A                   ; blocked IO length
@@ -958,7 +961,7 @@ KJTAB:  .word k_new, k_wait, k_exit, k_yield        ; 0,2,4,6
         .word kop_enosys, kop_enosys                 ; 16,18
         .word k_rendz, k_note, kop_enosys, kop_enosys ; 20,22,24,26
         .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 28-38
-        .word k_sbrk, k_shrink, k_meminfo, kop_enosys ; 40,42,44,46
+        .word k_sbrk, k_shrink, k_sbrkb, k_shrinkb   ; 40,42,44,46
         .word k_procstat, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 48-58
         .word k_open, k_close, k_read, k_write, k_seek, k_ctl, k_dup, k_pipe ; 60-74
         .word k_chdir, k_getwd, kop_enosys, kop_enosys ; 76-82
@@ -1816,6 +1819,10 @@ brfix0_4:
         sta a:PCB_POOL+P_RBASE,y
         lda #64
         sta a:PCB_POOL+P_RLEN,y
+        lda a:PCB_POOL+P_NBREAK,x
+        sta a:PCB_POOL+P_NBREAK,y
+        lda a:PCB_POOL+P_IMGEND,x
+        sta a:PCB_POOL+P_IMGEND,y
         sep #$20
         lda K_P7
         sta a:PCB_POOL+P_DBR,y
@@ -1852,6 +1859,10 @@ rf_share:
         sta a:PCB_POOL+P_RBASE,y
         lda a:PCB_POOL+P_RLEN,x
         sta a:PCB_POOL+P_RLEN,y
+        lda a:PCB_POOL+P_NBREAK,x
+        sta a:PCB_POOL+P_NBREAK,y
+        lda a:PCB_POOL+P_IMGEND,x
+        sta a:PCB_POOL+P_IMGEND,y
         sep #$20
         lda a:PCB_POOL+P_DBR,x
         ldy K_TMP5
@@ -2453,6 +2464,11 @@ li_cwd_set:
         sta a:PCB_POOL+P_RBASE,y
         lda #64
         sta a:PCB_POOL+P_RLEN,y
+        lda a:STAGE+$0A
+        clc
+        adc a:STAGE+28
+        sta a:PCB_POOL+P_NBREAK,y
+        sta a:PCB_POOL+P_IMGEND,y
         lda K_L6
         sta a:PCB_POOL+P_DP,y
         sep #$20
@@ -2928,57 +2944,96 @@ ks_top:
         rts
 
 k_sbrk:                         ; sig 40: A = bytes (0 = query); Y = old top
-        beq ks_query
-        clc
-        adc #1023
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        sta K_P0                ; need blocks (the old pha here was never pla'd:
-                                ; the handler's rts pulled it as the return
-                                ; address and the cop never resumed the task)
+        bne ks_grow
+        jmp ks_query
+ks_grow:
+        lda #64
+        sta K_P0                ; positive far requests round to 64 blocks
         ldx K_CUR
         lda a:PCB_POOL+P_RBASE,x
         clc
         adc a:PCB_POOL+P_RLEN,x
+        and #$FFC0
         sta K_P1
-        lda K_P0
-        sta K_P2
+        lda a:PCB_POOL+P_RBASE,x
+        clc
+        adc a:PCB_POOL+P_RLEN,x
+        cmp K_P1
+        beq ks_adj_ok
         lda K_P1
         clc
-        adc K_P0
-        cmp #1008               ; never grow past block 1007 (RAM ends below flash;
-        bcs ks_nomem            ; MEMBIT/SBUF bound) (ledger D73)
+        adc #64
+        sta K_P1
+ks_adj_ok:
+        lda K_P1
+        clc
+        adc #64
+        cmp #1008
+        bcs ks_first
 ks_ck:  lda K_P1
         jsr bm_test
-        bcs ks_nomem
+        bcs ks_first
         inc K_P1
-        dec K_P2
+        lda K_P1
+        and #$003F
         bne ks_ck
-        ldx K_CUR
-        lda a:PCB_POOL+P_RBASE,x
-        clc
-        adc a:PCB_POOL+P_RLEN,x
-        sta K_P1
-        lda K_P0
-        sta K_P2
 ks_mk:  lda K_P1
+        sec
+        sbc #64
+        sta K_P1
+        lda #64
+        sta K_P2
+ks_mk2: lda K_P1
         jsr bm_set
         inc K_P1
         dec K_P2
-        bne ks_mk
+        bne ks_mk2
         ldx K_CUR
         lda a:PCB_POOL+P_RLEN,x
-        clc
-        adc K_P0
+        sec
+        adc #64
         sta a:PCB_POOL+P_RLEN,x
+        bra ks_query
+ks_first:
+        lda #0
+        sta K_P1
+ks_first_l:
+        lda K_P1
+        cmp #1008
+        bcs ks_nomem
+        lda #64
+        sta K_P2
+        lda K_P1
+        sta K_P3
+ks_first_ck:
+        lda K_P3
+        jsr bm_test
+        bcs ks_first_next
+        inc K_P3
+        dec K_P2
+        bne ks_first_ck
+        lda K_P1
+        sta K_P3
+        lda #64
+        sta K_P2
+ks_first_mk:
+        lda K_P3
+        jsr bm_set
+        inc K_P3
+        dec K_P2
+        bne ks_first_mk
+        ldx K_CUR
+        lda K_P1
+        sta a:PCB_POOL+P_RBASE,x
+        lda #64
+        sta a:PCB_POOL+P_RLEN,x
+        bra ks_query
+ks_first_next:
+        lda K_P1
+        clc
+        adc #64
+        sta K_P1
+        bra ks_first_l
 ks_query:
         jsr ks_top
         lda K_P3
@@ -2994,6 +3049,52 @@ ks_query:
 ks_nomem:
         lda #ENOMEM
         sec
+        rts
+
+k_sbrkb:                        ; sig 41: near break from P_IMGEND
+        beq kb_query
+        sta K_P0
+        ldx K_CUR
+        lda a:PCB_POOL+P_NBREAK,x
+        clc
+        adc K_P0
+        bcs kb_nomem
+        cmp #$FFFF
+        bcs kb_nomem
+        sta a:PCB_POOL+P_NBREAK,x
+kb_query:
+        ldx K_CUR
+        lda a:PCB_POOL+P_NBREAK,x
+        sts 5
+        ldy #2
+        sta (K_CDP),y
+        ldy #4
+        lda #0
+        sta (K_CDP),y
+        clc
+        rts
+kb_nomem:
+        lda #ENOMEM
+        sec
+        rts
+
+k_shrinkb:                      ; sig 43: clamp break to P_IMGEND
+        beq kb_sh_done
+        sta K_P0
+        ldx K_CUR
+        lda a:PCB_POOL+P_NBREAK,x
+        sec
+        sbc K_P0
+        bcs kb_sh_ok
+        lda #0
+kb_sh_ok:
+        cmp a:PCB_POOL+P_IMGEND,x
+        bcs kb_sh_set
+        lda a:PCB_POOL+P_IMGEND,x
+kb_sh_set:
+        sta a:PCB_POOL+P_NBREAK,x
+kb_sh_done:
+        clc
         rts
 
 k_shrink:                       ; sig 42: A = bytes to release

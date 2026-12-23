@@ -98,11 +98,7 @@ trel_alloc_ok:
         cop #MEM_SBRK
         bcs sym_alloc_fail
         inc sym_allocated & $ffff
-        lda #32768
-        cop #MEM_SBRK
-        bcs sym_alloc_fail
-        inc sym_allocated & $ffff
-        lda #32768
+        lda #$FFFF
         cop #MEM_SBRK
         bcs sym_alloc_fail
         inc sym_allocated & $ffff
@@ -270,34 +266,6 @@ fail_reloc_full:
 
 asm_exit:
         pha
-        lda sym_allocated & $ffff
-        cmp #4
-        bcc asm_exit_sym3
-        lda #SYM_META_BYTES
-        cop #MEM_SHRINK
-asm_exit_sym3:
-        lda sym_allocated & $ffff
-        cmp #3
-        bcc asm_exit_sym2
-        lda #32768
-        cop #MEM_SHRINK
-asm_exit_sym2:
-        lda sym_allocated & $ffff
-        cmp #2
-        bcc asm_exit_sym1
-        lda #32768
-        cop #MEM_SHRINK
-asm_exit_sym1:
-        lda sym_allocated & $ffff
-        beq asm_exit_trel
-        lda #SYM_PADDING
-        cop #MEM_SHRINK
-asm_exit_trel:
-        lda trel_allocated & $ffff
-        beq asm_exit_done
-        lda #TREL_BYTES
-        cop #MEM_SHRINK
-asm_exit_done:
         pla
         cop #PROC_EXIT
 
@@ -2747,9 +2715,9 @@ sym_patch_banks:
         inc a
         sta sym_lda_names+3 & $ffff
         sta sym_sta_names+3 & $ffff
-        inc a
         sta sym_lda_vals+3 & $ffff
         sta sym_sta_vals+3 & $ffff
+        inc a
         sta sym_lda_seg+3 & $ffff
         sta sym_sta_seg+3 & $ffff
         sta sym_lda_flags+3 & $ffff

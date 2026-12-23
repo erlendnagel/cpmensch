@@ -1827,6 +1827,18 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - t06heap.js seeds the exhaustion contract with a booted-machine bitmap
   check and verifies that the tail bytes are occupied before heap rework.
 
+## D101 — k_sbrk heap-contract commit 1: far and near heap split
+
+- The PCB reserves P_NBREAK/P_IMGEND for the libc break and seeds both from
+  PROC_NEW's image end. P_RESERVED remains untouched.
+- MEM_SBRK/MEM_SHRINK remain the far bank allocator surface at 40/42.
+  MEM_SBRKB/MEM_SHRINKB operate at 44/46, clamp to
+  P_IMGEND, and never cross the task bank top.
+- asm816 coalesces the two 32 KB symbol-name requests into one 64 KB far
+  request and has no exit-side MEM_SHRINK calls. libc routes malloc/free
+  growth and shrink through SBRKB/SHRINKB and captures m_grow's returned
+  base before restoring X/Y.
+
 ## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
 
 - eoo_trel (obj trailer emission) ran with M=8-bit: eoo_unl's sym_flags probe

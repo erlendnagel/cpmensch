@@ -11,13 +11,13 @@
 ; sbrk: A = bytes (0 = query) -> Y = old top lo, C=1 ENOMEM.
 ; Query also leaves DP$02 = top lo, DP$04 = top>>16 (heap bank).
 sbrk:
-        cop #40                 ; MEM_SBRK
+        cop #44                 ; MEM_SBRKB
         rts
 
 ; malloc_init: HEAPB/HEAPTOP from MEM_SBRK(0), FREEL = 0.
 malloc_init:
         lda #0
-        cop #40                 ; MEM_SBRK
+        cop #44                 ; MEM_SBRKB
         bcs mi_e
         lda $04                 ; DP T1 = heap bank
         sta $20                 ; HEAPB
@@ -118,11 +118,13 @@ m_grow:
         lda $26
         phx
         phy
-        cop #40                 ; MEM_SBRK           ; A = NEED -> Y = old top, C=1 ENOMEM
+        cop #44                 ; MEM_SBRKB          ; A = NEED -> Y = old break
+        tya
+        sta $32                 ; capture returned base before register restore
         ply
         plx
         bcs m_err
-        tya
+        lda $32
         tax                     ; X = new block at old top
         lda $26
         sta $0000,x             ; block.size = NEED
@@ -182,7 +184,7 @@ f_nc:
         cmp $22                 ; FREEL + FREEL.size == HEAPTOP ?
         bne f_d
         lda $2c
-        cop #42                 ; MEM_SHRINK: A = bytes to release
+        cop #46                 ; MEM_SHRINKB: clamp at P_IMGEND
         lda $22
         sec
         sbc $2c
