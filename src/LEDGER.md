@@ -3001,3 +3001,11 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Remove the special case and split helper; update build documentation.
   `node tools/host/build-c-applet.js src/applets/ed.c build/ed.x65` and
   `node tests/t06ed.js` pass without changing editor behavior.
+
+## D172 — Start a clean buffer for a new editor file (2026-12-23)
+
+- Symptom: opening a missing file printed `?open` instead of starting empty.
+- Fix: ENOENT resets the buffer without output or marking it dirty; other
+  open errors retain `?open`. The file is created only on write.
+- `node tests/t06ed.js` checks append, write, reopen, exact content, and
+  quitting a second new file without creating it; existing output is unchanged.

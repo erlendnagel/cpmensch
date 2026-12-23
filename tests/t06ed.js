@@ -21,6 +21,9 @@ try {
     "long": ["a", "z".repeat(140), ".", "w /tmp/long", "q", ""].join("\n"),
     "big": "x\n".repeat(65),
     "overflow": "q\nQ\n",
+    "new": ["a", "new line", ".", "w", "q", ""].join("\n"),
+    "reopen": "p\nq\n",
+    "empty": "q\n",
   };
   const inputs = [];
   for (const [name, content] of Object.entries(files)) {
@@ -36,6 +39,9 @@ try {
     "echo FULL", "ed < /tmp/in-full", "echo M$?",
     "echo LONG", "ed < /tmp/in-long", "echo T$?",
     "echo OVERFLOW", "ed /tmp/in-big < /tmp/in-overflow", "echo O$?",
+    "echo NEW", "ed /new.txt < /tmp/in-new", "echo N$?",
+    "echo REOPEN", "ed /new.txt < /tmp/in-reopen", "echo R$?",
+    "echo EMPTY", "ed /empty.txt < /tmp/in-empty", "echo Z$?",
     "echo EDEND", "",
   ].join("\n"));
   const image = path.join(work, "test.img");
@@ -60,13 +66,16 @@ try {
     "SECOND", "20", "brZZo", "2\tbrZZo", "alpha", "19", "S0",
     "FAILURE", "?write", "?unsaved", "kept", "?unsaved", "E0",
     "FULL", "?mem", "x", "y", "128", "M0",
-    "LONG", "128", "T0", "OVERFLOW", "?mem", "?unsaved", "O0", "EDEND", "",
+    "LONG", "128", "T0", "OVERFLOW", "?mem", "?unsaved", "O0",
+    "NEW", "9", "N0", "REOPEN", "9", "new line", "R0", "EMPTY", "Z0", "EDEND", "",
   ].join("\r\n");
   assert(!m.halted && transcript.includes(expected), `editor output: ${JSON.stringify(transcript)}`);
   assert.strictEqual(readFile(m.ch.sd, "/tmp/out").toString(), "zero\nalpha\ncharlie\n");
   assert.strictEqual(readFile(m.ch.sd, "/tmp/full").toString(), "y\n" + "x\n".repeat(63));
   assert.strictEqual(readFile(m.ch.sd, "/tmp/long").toString(), "z".repeat(127) + "\n");
   assert.strictEqual(readFile(m.ch.sd, "/tmp/in-big").toString(), "x\n".repeat(65));
+  assert.strictEqual(readFile(m.ch.sd, "/new.txt").toString(), "new line\n");
+  assert.throws(() => readFile(m.ch.sd, "/empty.txt"), /missing empty\.txt/);
   console.log(`t06ed: PASS (native editor, stack I/O, persistence and limits, ${steps} steps)`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true });

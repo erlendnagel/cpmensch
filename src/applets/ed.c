@@ -174,6 +174,12 @@ void load_file(char *path) {
     int total;
     fd = _sopen(path);
     if (fd < 0) {
+        if (_serrno() == 2) { /* ENOENT; named once errno.h lands with cpp P0 */
+            nlines = 0;
+            pool_used = 0;
+            dirty = 0;
+            return;
+        }
         put_str("?open");
         put_crlf();
         return;
