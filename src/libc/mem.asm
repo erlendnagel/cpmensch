@@ -14,13 +14,17 @@ sbrk:
         cop #44                 ; MEM_SBRKB
         rts
 
-; malloc_init: HEAPB/HEAPTOP from MEM_SBRK(0), FREEL = 0.
+; malloc_init: HEAPB from DBR, HEAPTOP from MEM_SBRKB(0), FREEL = 0.
 malloc_init:
         lda #0
         cop #44                 ; MEM_SBRKB
         bcs mi_e
-        lda $04                 ; DP T1 = heap bank
-        sta $20                 ; HEAPB
+        stz $20                 ; HEAPB high/low clear
+        sep #$20
+        phb                     ; capture live DBR = image bank
+        pla
+        sta $20                 ; HEAPB = DBR
+        rep #$30
         lda $02                 ; DP T0 = heap top lo
         sta $22                 ; HEAPTOP
         lda #0

@@ -1839,6 +1839,11 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   growth and shrink through SBRKB/SHRINKB and captures m_grow's returned
   base before restoring X/Y.
 
+## D102 — near sbrk pre-growth break and DBR heap bank correction
+
+- Near SBRK return convention corrected to pre-growth break; libc heap bank
+  derives from DBR (PHB); T1 is not a bank for near queries.
+
 ## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
 
 - eoo_trel (obj trailer emission) ran with M=8-bit: eoo_unl's sym_flags probe

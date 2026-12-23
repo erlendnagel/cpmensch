@@ -3051,17 +3051,29 @@ ks_nomem:
         sec
         rts
 
-k_sbrkb:                        ; sig 41: near break from P_IMGEND
-        beq kb_query
+k_sbrkb:                        ; sig 44: near break from P_IMGEND
+        bne kb_grow
+        jmp kb_query
+kb_grow:
         sta K_P0
         ldx K_CUR
         lda a:PCB_POOL+P_NBREAK,x
+        sta K_P1                ; pre-growth break returned to the caller
         clc
         adc K_P0
         bcs kb_nomem
         cmp #$FFFF
         bcs kb_nomem
         sta a:PCB_POOL+P_NBREAK,x
+        lda K_P1
+        sts 5
+        ldy #2
+        sta (K_CDP),y
+        ldy #4
+        lda #0
+        sta (K_CDP),y
+        clc
+        rts
 kb_query:
         ldx K_CUR
         lda a:PCB_POOL+P_NBREAK,x
@@ -3078,7 +3090,7 @@ kb_nomem:
         sec
         rts
 
-k_shrinkb:                      ; sig 43: clamp break to P_IMGEND
+k_shrinkb:                      ; sig 46: clamp break to P_IMGEND
         beq kb_sh_done
         sta K_P0
         ldx K_CUR
