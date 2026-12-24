@@ -311,7 +311,7 @@ fc_ok:
         stz hex_ix & $ffff
         lda cur_line & $ffff
         jsr hex4
-        lda #1
+        lda #2
         ldx #(hexbuf & $ffff)
         ldy #4
         cop #IO_WRITE
@@ -330,7 +330,7 @@ fc_ok:
         sep #$20
         sta hexbuf & $ffff,x
         rep #$30
-        lda #1
+        lda #2
         ldx #(hexbuf & $ffff)
         ldy #1
         cop #IO_WRITE
@@ -354,7 +354,7 @@ LBR950: clc
         bcc LBR951
         lda #40
 LBR951: tay                     ; Y = count
-        lda #1
+        lda #2
         cop #IO_WRITE
         lda #(msg_sl & $ffff)
         ldx #msg_sl_len
@@ -362,7 +362,7 @@ LBR951: tay                     ; Y = count
         stz hex_ix & $ffff
         lda src_len & $ffff
         jsr hex4
-        lda #1
+        lda #2
         ldx #(hexbuf & $ffff)
         ldy #4
         cop #IO_WRITE
@@ -411,7 +411,7 @@ esl_c:  lda scan_pos & $ffff
         inc hex_ix & $ffff
         inc scan_pos & $ffff
         jmp esl_c
-esl_wr: lda #1
+esl_wr: lda #2
         ldx #(hexbuf & $ffff)
         ldy hex_ix & $ffff
         cop #IO_WRITE
