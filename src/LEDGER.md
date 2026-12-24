@@ -3448,3 +3448,40 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   `build/sd.img` and `build/kernel.bin`, regenerated
   `tests/golden/t05lib.console.txt`; `node tests/t05lib.js` PASS (696 bytes,
   120000000 steps).
+
+## D191 — Regenerate t05err golden for concise duplicate diagnostics (2026-12-24)
+
+- Symptom: `t05err` failed its byte-exact console compare (797 actual bytes vs
+  846 expected) at the duplicate-label case in `/tmp/t05dup.asm`.
+- Root cause: the PR gives duplicate labels a dedicated concise fd-2 diagnostic
+  (`asm816: duplicate label A`) instead of the old generic verbose syntax/table
+  report. The golden still contained the old five-line report; all other
+  console bytes were unchanged.
+- Fix/regression: regenerated `tests/golden/t05err.console.txt` from a fresh
+  emulator capture using the test's input and 30000000-step budget;
+  `node tests/t05err.js` PASS (797 console bytes byte-exact).
+
+## D192 — Update t05asm-stream for fd-2 diagnostics and capacity exits (2026-12-24)
+
+- Symptom: `t05asm-stream` stopped at missing `O1`; its diagnostic checks read
+  redirected output files and expected the old verbose duplicate-label report.
+- Root cause: asm816 now writes diagnostics to fd 2 (the emulator console),
+  classifies an overlong source line as capacity error exit 2 (`O2`), and uses
+  the concise duplicate-label diagnostic. The test still asserted the old fd-1
+  file routing, exit 1, and diagnostic format.
+- Fix/regression: updated only those expectations to inspect the console
+  transcript, expect `O2`, and match the current diagnostics. `node
+  tests/t05asm-stream.js` PASS (112088 source bytes, 300000000 steps), including
+  output byte comparisons and spool-cleanup checks.
+
+## D193 — Update t05bigarchive for ar error taxonomy (2026-12-24)
+
+- Symptom: `t05bigarchive` missed `B2` and `P2`; the console reported `B1` after
+  `ar: malformed object` for a truncated archive and `P3` after `ar: i/o error`
+  for the escape-path extraction case.
+- Root cause: commit a94bf40 split ar's fatal exits into malformed/usage exit 1
+  and I/O exit 3, while the test retained the old universal exit-2 expectation.
+  The `I2`/`U2` ld816 expectations were already correct.
+- Fix/regression: changed only `B2` -> `B1` and `P2` -> `P3`. `node
+  tests/t05bigarchive.js` PASS (147072 archive bytes, 140000000 steps), including
+  every extraction/relink byte comparison and the 64-KiB index assertion.

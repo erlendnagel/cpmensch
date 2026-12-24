@@ -18,9 +18,5 @@ BRA $1000
  srclen=000A
 
 /> asm816 < /tmp/t05dup.asm
-asm816: syntax or table error line 0002
-A:
- pass=1 tok=A:
- srclen=0003
-
+asm816: duplicate label A
 /> 
