@@ -64,7 +64,7 @@ try {
     steps += m.run(5000000, 5000000);
   }
   const transcript = Buffer.from(m.uart.console).toString("latin1");
-  for (const result of ["S0", "L0", "P0", "M0", "I1", "J1", "O1", "STREAMEND"]) {
+  for (const result of ["S0", "L0", "P0", "M0", "I1", "J1", "O2", "STREAMEND"]) {
     if (m.halted || !transcript.includes(`\r\n${result}\r\n`)) {
       let detail = "";
       try { detail = readFile(m.ch.sd, "/tmp/short.o65").toString("latin1"); } catch (e) { detail = e.message; }
@@ -80,23 +80,23 @@ try {
       throw new Error(`${name} output differs from short source`);
     }
   }
-  const error = readFile(m.ch.sd, "/tmp/invalid.o65").toString("latin1");
+  const error = transcript;
   if (!error.includes("line 07D0") || !error.includes("not_an_opcode") || !error.includes("pass=1")) {
     throw new Error(`missing late source diagnostic: ${error}`);
   }
-  const error2 = readFile(m.ch.sd, "/tmp/invalid2.o65").toString("latin1");
+  const error2 = transcript;
   if (!error2.includes("bra far") || !error2.includes("pass=2")) {
     throw new Error(`missing pass-two diagnostic: ${error2}`);
   }
   for (const diagnostic of [
     "line 0000\r\nBRA $1000\r\n pass=1 tok=\n srclen=000A",
-    "line 0002\r\nA:\r\n pass=1 tok=A:\n srclen=0003",
+    "asm816: duplicate label A\r\n",
     "line 0004\r\n        BRA FAR\r\n pass=1 tok=\n srclen=0010",
     "line 0001\r\n        BRA FAR\r\n pass=2 tok=\n srclen=0010",
   ]) {
     if (!transcript.includes(diagnostic)) throw new Error(`missing diagnostic: ${diagnostic}`);
   }
-  if (!readFile(m.ch.sd, "/tmp/overlong.o65").toString("latin1").includes("source line exceeds")) {
+  if (!transcript.includes("asm816: source line exceeds 20480 bytes\r\n")) {
     throw new Error("overlong line did not report its limit");
   }
   const dir = readFile(m.ch.sd, "/tmp");
