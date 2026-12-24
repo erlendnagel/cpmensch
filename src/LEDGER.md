@@ -1844,6 +1844,31 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Near SBRK return convention corrected to pre-growth break; libc heap bank
   derives from DBR (PHB); T1 is not a bank for near queries.
 
+## D103 — far heap ownership and atomic bank-count allocation
+
+- MEM_SBRK takes a 16-bit count of whole banks in A (zero queries the
+  current far top). A positive request returns the allocated base bank in A
+  and T1, with offset zero in Y and T0. MEM_SHRINK takes a bank count and
+  releases trailing banks. This defines the far ABI in its natural unit:
+  no legacy byte-count callers survive. Near SBRKB/SHRINKB remain byte-based.
+- Far ownership uses separate PCB start/length bytes, leaving image ownership,
+  near fields and the reserved byte untouched. Initial allocation is aligned
+  first-fit; subsequent growth is adjacent-only, and exit releases far banks.
+  Corrected the old top low-word calculation, block-scan advance, returned
+  post-growth top, and image-region field clobber.
+- Consumers must request their full far demand in one call: extension is
+  best-effort under preemption. In the piped assembler case the first bank
+  was 3, the second process took bank 4, and extension failed even while
+  banks 5-14 were free. asm816 now requests four banks atomically, deriving
+  table banks only within that owned region. The previous coalescing gate
+  missed overlapping symbol tables and assumed growth could not interleave.
+- Near growth is safe by ownership of the process image bank. Far extension
+  and far shrink remain supported but have no in-tree consumers; migration
+  for guaranteed incremental far growth is deferred.
+- Deferred unrelated findings: stdio puthex duplicates bits 4-7 in its
+  first hex digit; ar's "i/o error" can indicate malformed input; crt0's
+  DBR=0 comment is stale; yield/resume DBR handling needs a separate audit.
+
 ## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
 
 - eoo_trel (obj trailer emission) ran with M=8-bit: eoo_unl's sym_flags probe

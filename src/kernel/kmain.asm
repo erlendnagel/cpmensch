@@ -76,6 +76,8 @@ P_WDELTA= $26                   ; sleep wake tick / rendz tag
 P_WARG  = $28                   ; blocked IO buffer (DBR-off)
 P_WLEN  = $2A                   ; blocked IO length
 P_RLINK = $2C                   ; rendz list link (slot offset)
+P_FBASE = $2E                   ; far heap first bank (byte)
+P_FLEN  = $2F                   ; far heap length in banks (byte)
 P_RESUME= $13                   ; k_block_at resume label + saved user PC/PBR
                                 ; ($15-$17) + saved caller DP ($18-$19) + saved
                                 ; caller DBR ($1A); the shared K_TMP3 cell got
@@ -1023,6 +1025,34 @@ ke_nowait:
 ; exit_sweep: free region bitmap, drop all fd refcounts (K_CUR = exiting)
 exit_sweep:
         ldx K_CUR
+        lda a:PCB_POOL+P_FBASE,x
+        xba
+        and #$00FF
+        beq es_image
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_P1
+        lda a:PCB_POOL+P_FBASE,x
+        and #$00FF
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_P0
+es_far: lda K_P0
+        jsr bm_clear
+        inc K_P0
+        dec K_P1
+        bne es_far
+        ldx K_CUR
+        stz a:PCB_POOL+P_FBASE,x
+es_image:
         lda a:PCB_POOL+P_RBASE,x
         sta K_P0
         lda a:PCB_POOL+P_RLEN,x
@@ -1806,6 +1836,8 @@ rf_ni:  ; cwd + dp
         sta a:PCB_POOL+P_CWD,y
         lda K_P3
         sta a:PCB_POOL+P_DP,y
+        lda #0
+        sta a:PCB_POOL+P_FBASE,y
         ; memory + banks
         lda K_L0
         and #RFMEM
@@ -2460,6 +2492,8 @@ li_cwd_par:
         lda a:PCB_POOL+P_CWD,x
 li_cwd_set:
         sta a:PCB_POOL+P_CWD,y  ; Y still holds the child slot offset
+        lda #0
+        sta a:PCB_POOL+P_FBASE,y
         lda K_L4
         sta a:PCB_POOL+P_RBASE,y
         lda #64
@@ -2932,6 +2966,8 @@ ks_top:
         pha
         asl a
         asl a
+        xba
+        and #$FC00
         sta K_P3
         pla
         lsr a
@@ -2943,113 +2979,237 @@ ks_top:
         sta K_P4
         rts
 
-k_sbrk:                         ; sig 40: A = bytes (0 = query); Y = old top
-        bne ks_grow
+k_sbrk:                         ; sig 40: A = banks; return A/T1 = bank, Y/T0 = 0
+        bne ks_nonzero
         jmp ks_query
-ks_grow:
-        lda #64
-        sta K_P0                ; positive far requests round to 64 blocks
+ks_nonzero:
+        sta K_L0                ; requested banks (full 16-bit argument)
+        cmp #16
+        bcc ks_request_ok
+        jmp ks_nomem
+ks_request_ok:
         ldx K_CUR
-        lda a:PCB_POOL+P_RBASE,x
+        lda a:PCB_POOL+P_FBASE,x
+        and #$FF00
+        sta K_L1                ; nonzero means extension only
+        beq ks_first
+        xba
+        sta K_P0
+        lda a:PCB_POOL+P_FBASE,x
+        and #$00FF
         clc
-        adc a:PCB_POOL+P_RLEN,x
-        and #$FFC0
+        adc K_P0
+        sta K_P0                ; adjacent bank
+        bra ks_candidate
+ks_first:
+        lda #1                  ; bank 0 contains the kernel
+        sta K_P0
+ks_candidate:
+        lda K_P0
+        clc
+        adc K_L0
+        cmp #16                 ; end is exclusive; bank 15 is partial
+        bcc ks_check
+        jmp ks_nomem
+ks_check:
+        lda K_P0
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
         sta K_P1
-        lda a:PCB_POOL+P_RBASE,x
-        clc
-        adc a:PCB_POOL+P_RLEN,x
-        cmp K_P1
-        beq ks_adj_ok
-        lda K_P1
-        clc
-        adc #64
-        sta K_P1
-ks_adj_ok:
-        lda K_P1
-        clc
-        adc #64
-        cmp #1008
-        bcs ks_first
+        lda K_L0
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_L2                ; blocks remaining
 ks_ck:  lda K_P1
         jsr bm_test
-        bcs ks_first
+        bcs ks_busy
         inc K_P1
-        lda K_P1
-        and #$003F
+        dec K_L2
         bne ks_ck
-ks_mk:  lda K_P1
-        sec
-        sbc #64
+        lda K_P0
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
         sta K_P1
-        lda #64
-        sta K_P2
-ks_mk2: lda K_P1
+        lda K_L0
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_L2
+ks_mk:  lda K_P1
         jsr bm_set
         inc K_P1
-        dec K_P2
-        bne ks_mk2
+        dec K_L2
+        bne ks_mk
         ldx K_CUR
-        lda a:PCB_POOL+P_RLEN,x
-        sec
-        adc #64
-        sta a:PCB_POOL+P_RLEN,x
-        bra ks_query
-ks_first:
-        lda #0
-        sta K_P1
-ks_first_l:
-        lda K_P1
-        cmp #1008
-        bcs ks_nomem
-        lda #64
-        sta K_P2
-        lda K_P1
-        sta K_P3
-ks_first_ck:
-        lda K_P3
-        jsr bm_test
-        bcs ks_first_next
-        inc K_P3
-        dec K_P2
-        bne ks_first_ck
-        lda K_P1
-        sta K_P3
-        lda #64
-        sta K_P2
-ks_first_mk:
-        lda K_P3
-        jsr bm_set
-        inc K_P3
-        dec K_P2
-        bne ks_first_mk
-        ldx K_CUR
-        lda K_P1
-        sta a:PCB_POOL+P_RBASE,x
-        lda #64
-        sta a:PCB_POOL+P_RLEN,x
-        bra ks_query
-ks_first_next:
-        lda K_P1
+        lda K_L1
+        bne ks_extend
+        lda K_L0
+        xba
+        ora K_P0
+        sta a:PCB_POOL+P_FBASE,x
+        bra ks_return
+ks_extend:
+        lda K_L0
+        xba
+        sta K_L2
+        lda a:PCB_POOL+P_FBASE,x
         clc
-        adc #64
-        sta K_P1
-        bra ks_first_l
+        adc K_L2
+        sta a:PCB_POOL+P_FBASE,x
+        bra ks_return
+ks_busy:
+        lda K_L1
+        bne ks_nomem
+        inc K_P0
+        bra ks_candidate
 ks_query:
-        jsr ks_top
-        lda K_P3
-        sts 5                 ; Y = old top lo
+        ldx K_CUR
+        lda a:PCB_POOL+P_FBASE,x
+        pha
+        xba
+        and #$00FF
+        sta K_P0
+        pla
+        and #$00FF
+        clc
+        adc K_P0
+        sta K_P0
+ks_return:
+        lda K_P0
+        sts 7                   ; A = returned bank
+        lda #0
+        sts 5                   ; Y = returned offset
         ldy #2
-        lda K_P3
-        sta (K_CDP),y           ; caller DP T0 = top lo (canvas 17 transfer cells)
+        sta (K_CDP),y           ; T0 = returned offset
         ldy #4
-        lda K_P4
-        sta (K_CDP),y           ; caller DP T1 = top hi
+        lda K_P0
+        sta (K_CDP),y           ; T1 = returned bank
         clc
         rts
 ks_nomem:
+        jsr ks_diagnostic
         lda #ENOMEM
         sec
         rts
+
+; Count wholly free banks and their largest run, then print decimal statistics.
+ks_diagnostic:
+        stz K_L3                ; free banks
+        stz K_L4                ; current run
+        stz K_L5                ; largest run
+        lda #1
+        sta K_L6                ; bank 0 is kernel-owned
+ks_diag_bank:
+        lda K_L6
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_P1
+        lda #64
+        sta K_L7
+ks_diag_block:
+        lda K_P1
+        jsr bm_test
+        bcs ks_diag_busy
+        inc K_P1
+        dec K_L7
+        bne ks_diag_block
+        inc K_L3
+        inc K_L4
+        lda K_L4
+        cmp K_L5
+        bcc ks_diag_next
+        sta K_L5
+        bra ks_diag_next
+ks_diag_busy:
+        stz K_L4
+ks_diag_next:
+        inc K_L6
+        lda K_L6
+        cmp #15
+        bne ks_diag_bank
+        ldx #0
+        jsr ks_diag_string
+        lda K_L0
+        jsr ks_diag_number
+        ldx #ks_diag_middle-ks_diag_text
+        jsr ks_diag_string
+        lda K_L5
+        jsr ks_diag_number
+        ldx #ks_diag_free-ks_diag_text
+        jsr ks_diag_string
+        lda K_L3
+        jsr ks_diag_number
+        lda #13
+        jsr putc
+        lda #10
+        jmp putc
+ks_diag_string:
+        lda ks_diag_text,x
+        and #$00FF
+        beq ks_diag_string_done
+        jsr putc
+        inx
+        bra ks_diag_string
+ks_diag_string_done:
+        rts
+ks_diag_number:
+        sta K_L8
+        stz K_L9                ; emitted any non-leading digit
+        ldx #0
+ks_diag_digit:
+        lda #0
+        sta K_P2
+ks_diag_sub:
+        lda K_L8
+        cmp ks_diag_divisors,x
+        bcc ks_diag_emit
+        sec
+        sbc ks_diag_divisors,x
+        sta K_L8
+        inc K_P2
+        bra ks_diag_sub
+ks_diag_emit:
+        lda K_P2
+        bne ks_diag_print
+        lda K_L9
+        bne ks_diag_print
+        cpx #8
+        bne ks_diag_advance
+ks_diag_print:
+        inc K_L9
+        lda K_P2
+        clc
+        adc #'0'
+        jsr putc
+ks_diag_advance:
+        inx
+        inx
+        cpx #10
+        bne ks_diag_digit
+        rts
+ks_diag_divisors: .word 10000,1000,100,10,1
+ks_diag_text: .byte "k_sbrk: need ",0
+ks_diag_middle: .byte " contiguous, largest run ",0
+ks_diag_free: .byte ", free ",0
 
 k_sbrkb:                        ; sig 44: near break from P_IMGEND
         bne kb_grow
@@ -3109,45 +3269,57 @@ kb_sh_done:
         clc
         rts
 
-k_shrink:                       ; sig 42: A = bytes to release
-        clc
-        adc #1023
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        lsr a
-        sta K_P0                ; release blocks
+k_shrink:                       ; sig 42: A = banks to release
+        beq kh_done
+        sta K_L0
         ldx K_CUR
-        lda a:PCB_POOL+P_RLEN,x
-        cmp K_P0
-        bcs kh_ok
-        sta K_P0                ; clamp to rlen
-kh_ok:  beq kh_done
-        lda a:PCB_POOL+P_RBASE,x
+        lda a:PCB_POOL+P_FBASE,x
+        xba
+        and #$00FF
+        beq kh_done
+        cmp K_L0
+        bcs kh_count_ok
+        sta K_L0
+kh_count_ok:
+        sta K_P0                ; old length
+        lda a:PCB_POOL+P_FBASE,x
+        and #$00FF
         clc
-        adc a:PCB_POOL+P_RLEN,x
+        adc K_P0
         sec
-        sbc #1
-        sta K_P1                ; last block
-        lda K_P0
-        sta K_P2                ; release count: the loop below zeroes K_P0 (D87)
+        sbc K_L0
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_P1
+        lda K_L0
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        sta K_P0
 kh_l:   lda K_P1
         jsr bm_clear
-        dec K_P1
+        inc K_P1
         dec K_P0
         bne kh_l
         ldx K_CUR
-        lda a:PCB_POOL+P_RLEN,x
+        lda K_L0
+        xba
+        sta K_L1
+        lda a:PCB_POOL+P_FBASE,x
         sec
-        sbc K_P2
-        sta K_P0
-        sta a:PCB_POOL+P_RLEN,x
+        sbc K_L1
+        cmp #$0100
+        bcs kh_store
+        lda #0
+kh_store:
+        sta a:PCB_POOL+P_FBASE,x
 kh_done:clc
         rts
 

@@ -76,15 +76,17 @@ start:
         pla
         sta local_bank & $ffff
         rep #$30
-        lda #0
+        lda #4                  ; relocation, names, values, metadata banks
         cop #MEM_SBRK
         bcs trel_alloc_fail
-        lda $04                 ; high word of the initial region top
-        and #$00ff
         sta trel_bank & $ffff
-        lda #TREL_BYTES
-        cop #MEM_SBRK
-        bcc trel_alloc_ok
+        inc a
+        sta sym_names_bank & $ffff
+        inc a
+        sta sym_vals_bank & $ffff
+        inc a
+        sta sym_meta_bank & $ffff
+        bra trel_alloc_ok
 trel_alloc_fail:
         lda #(msg_trel_nomem & $ffff)
         ldx #msg_trel_nomem_len
@@ -94,18 +96,6 @@ trel_alloc_fail:
 trel_alloc_ok:
         lda #1
         sta trel_allocated & $ffff
-        lda #SYM_PADDING
-        cop #MEM_SBRK
-        bcs sym_alloc_fail
-        inc sym_allocated & $ffff
-        lda #$FFFF
-        cop #MEM_SBRK
-        bcs sym_alloc_fail
-        inc sym_allocated & $ffff
-        lda #SYM_META_BYTES
-        cop #MEM_SBRK
-        bcs sym_alloc_fail
-        inc sym_allocated & $ffff
         jsr sym_patch_banks
         bra sym_alloc_ok
 sym_alloc_fail:
@@ -2711,13 +2701,13 @@ sym_off:
 ; Patch the bank byte of the long-indexed symbol operations once at startup.
 sym_patch_banks:
         sep #$20
-        lda trel_bank & $ffff
-        inc a
+        lda sym_names_bank & $ffff
         sta sym_lda_names+3 & $ffff
         sta sym_sta_names+3 & $ffff
+        lda sym_vals_bank & $ffff
         sta sym_lda_vals+3 & $ffff
         sta sym_sta_vals+3 & $ffff
-        inc a
+        lda sym_meta_bank & $ffff
         sta sym_lda_seg+3 & $ffff
         sta sym_sta_seg+3 & $ffff
         sta sym_lda_flags+3 & $ffff
@@ -4810,6 +4800,9 @@ dsf_loc: jmp ds_fail
 dpbase:      .word 0
 local_bank:  .word 0
 trel_bank:   .word 0
+sym_vals_bank:  .word 0
+sym_names_bank: .word 0
+sym_meta_bank:  .word 0
 eoo_bank:    .word 0
 trel_allocated: .word 0
 sym_allocated: .word 0
