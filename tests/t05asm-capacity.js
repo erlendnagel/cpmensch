@@ -51,7 +51,7 @@ try {
   }
   const consoleText = Buffer.from(m.uart.console).toString("latin1");
   const [sym, reloc, data] = fs.readFileSync(path.join(__dirname, "golden/t05asm-capacity.txt"), "utf8").trimEnd().split("\n");
-  const expected = `A0\r\nB0\r\nC0\r\nTEXT\r\n${reloc}\r\nD1\r\nE0\r\nG0\r\nSYMBOLS\r\n${sym}\r\nH1\r\nDATA\r\n${data}\r\nF1\r\nCAPEND\r\n`;
+  const expected = `A0\r\nB0\r\nC0\r\nTEXT\r\n${reloc}\r\nD2\r\nE0\r\nG0\r\nSYMBOLS\r\n${sym}\r\nH2\r\nDATA\r\n${data}\r\nF2\r\nCAPEND\r\n`;
   assert(!m.halted && consoleText.includes(expected), `unexpected output: ${JSON.stringify(consoleText)}`);
   for (const [file, count] of [["/small", 1024], ["/past", 1100], ["/limit", 8192]]) {
     const obj = readFile(m.ch.sd, file);

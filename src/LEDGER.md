@@ -3405,3 +3405,19 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   commits (stale `t05lib`/`t05err` goldens and real `t05asm-*`/`t05bigarchive`
   errors) that surface now that the build progresses; those are separate from
   this guard/golden work.
+
+## D188 — Update t05asm-capacity exit codes for D-taxon (2026-12-24)
+
+- Symptom: CI failed `t05asm-capacity` (tests/t05asm-capacity.js:55) after
+  D186/D187 let the build progress; the console assert expected exit `1`
+  (`D1`/`H1`/`F1`) for asm816 table-overflow errors but asm816 returned `2`.
+- Root cause: commit 65e008a intentionally redefined the exit taxonomy
+  (doc/asm816.MD: `1`=syntax/symbol error, `2`=capacity/table overflow,
+  `3`=I/O), reclassifying table-overflow as a capacity error. The test's
+  hardcoded exit codes were not updated; the error messages (golden
+  t05asm-capacity.txt) are unchanged and still match.
+- Fix: updated the hardcoded expectations `D1`/`H1`/`F1` -> `D2`/`H2`/`F2` in
+  tests/t05asm-capacity.js. Verified `node tests/t05asm-capacity.js` PASSes
+  locally against the canonical full build (including the reloc-table
+  assertions). Test maintenance for the PR's intentional change; not a
+  regression and unrelated to the D186 guard.
