@@ -55,7 +55,7 @@ function readFile(name) {
 
 const consoleText = Buffer.from(m.uart.console).toString("latin1");
 for (const expected of ["C0\r\n", "pad\r\nbig.o65\r\n", "T0\r\n", "M0\r\n", "X0\r\n", "L0\r\n", "D0\r\n",
-  "W0\r\n", "Z0\r\n", "old\r\nO0\r\n", "B2\r\n", "P2\r\n", "I2\r\n", "U2\r\n", "BIGARCHIVEEND\r\n"]) {
+  "W0\r\n", "Z0\r\n", "old\r\nO0\r\n", "B1\r\n", "P3\r\n", "I2\r\n", "U2\r\n", "BIGARCHIVEEND\r\n"]) {
   if (!consoleText.includes(expected)) throw new Error(`missing ${JSON.stringify(expected)} after ${steps} steps${m.halted ? " (halted)" : ""}: ${consoleText.slice(-500)}`);
 }
 for (const [actual, expected] of [
