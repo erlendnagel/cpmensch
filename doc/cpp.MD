@@ -14,8 +14,8 @@ By default, if an output path is not explicitly provided via `-o`, **cpp** strip
 ## PURPOSE & DIALECTS
 Unlike standard C-only preprocessors, **cpp** supports three distinct processing dialects to accommodate different toolchains and text workflows without colliding with language-specific syntax (such as `#` immediate addressing in 6502/65816 assembly):
 
-* **`c` (C Dialect):** Recognizes `#` as the sole directive prefix. Automatically inferred for input files ending in `.c` or `.h`.
-* **`asm` (Assembly Dialect):** Recognizes both `%` and `#` as directive prefixes, allowing NASM-style `%define`/`%include` directives alongside C-style `#define`/`#include` directives. Automatically inferred for input files ending in `.a` or `.s` (e.g., `.asm`, `.s`).
+* **`c` (C Dialect):** Recognizes `#` as the sole directive prefix. Automatically inferred for input files ending in `.c` or `.h`. Consumed directive lines emit a blank newline to preserve line numbering.
+* **`asm` (Assembly Dialect):** Recognizes `%` and `#` as directive prefixes, as well as the specific dot-prefixed directives `.include`, `.ifndef`, `.define`, and `.endif`. This allows NASM-style, C-style, and assembler-style directives to coexist. Automatically inferred for input files ending in `.a` or `.s` (e.g., `.asm`, `.s`).
 * **`gen` (General Dialect):** Recognizes `%` as the sole directive prefix. Used as the default fallback when no `-x` flag is supplied and the input file extension does not match C or assembly extensions.
 
 ## OPTIONS
@@ -32,21 +32,21 @@ Options may be passed with an attached argument (e.g., `-DFOO=1`) or separated b
 * **`-I` *dir***
   Append *dir* to the search path list used when resolving included files. Up to 8 search directories may be specified.
 * **`-i`**
-  Enable case-insensitive macro matching mode.
+  Enable case-insensitive macro matching mode (flag accepted and recorded).
 * **`-m`**
   Emit line synchronization markers (e.g., `# 1 "filename.ext" 1`) at file boundaries and include transitions when operating in `gen` dialect mode.
 * **`-k`**
   Accepted for command-line compatibility (no-op).
 
 ## DIRECTIVES
-Directives must appear as the first non-whitespace token on a line, prefixed by `#` and/or `%` according to the active dialect:
+Directives must appear as the first non-whitespace token on a line, prefixed by `#`, `%`, or (in `asm` mode for supported keywords) `.` according to the active dialect:
 
 * **`define` *name* [*value*]**
   Define an object-like macro *name* that expands to *value* (or `1` if *value* is omitted). Subsequent occurrences of the identifier *name* in active text lines are replaced with *value*.
 * **`undef` *name***
   Remove the macro definition for *name*.
 * **`include` `"file"` | `<file>`**
-  Read and preprocess the specified file inline. **cpp** first attempts to open the path directly, then searches each directory registered via `-I` in order. Supports up to 16 levels of nested inclusion.
+  Read and preprocess the specified file inline. **cpp** first attempts to open the path directly, then searches each directory registered via `-I` in order. Supports up to 4 levels of nested inclusion. Unread bytes from the parent file's input buffer are preserved across nested includes.
 * **`ifdef` *name***
   Conditionally emit subsequent lines only if *name* is currently defined.
 * **`ifndef` *name***
@@ -74,19 +74,19 @@ Due to static buffer allocation in the 65816 memory model, the following archite
 * **Maximum Macro Name Length:** 31 characters
 * **Maximum Macro Body Length:** 255 characters
 * **Maximum Recursive Macro Expansion Depth:** 16 levels
-* **Maximum Include Nesting Depth:** 16 levels
+* **Maximum Include Nesting Depth:** 4 levels (exceeding this triggers a fatal error reporting the current file and line number)
 * **Maximum Conditional Nesting Depth:** 16 levels
 * **Maximum `-I` Include Directories:** 8 directories
-* **Maximum Line Length:** 511 characters (characters beyond this limit on a single line are truncated)
+* **Maximum Line Length:** 511 characters (exceeding this triggers a fatal error reporting the line number)
 * **Maximum Path Length:** 127 characters
 
 ## EXIT STATUS
 * **`0`** — Preprocessing completed successfully.
-* **`1`** — Preprocessor directive error (e.g., `%error` / `#error` triggered, malformed directive, unmatched `%else`/`%endif`, or missing include file).
+* **`1`** — Preprocessor directive or limit error (e.g., `%error` / `#error` triggered, malformed directive, unmatched `%else`/`%endif`, missing include file, line too long, or include nesting too deep).
 * **`2`** — Command-line usage error, input/output path collision, or file I/O failure.
 
 ## EXAMPLES
-Preprocess an assembly source file using `%` or `#` directives and output to stdout:
+Preprocess an assembly source file using `%`, `#`, or supported `.` directives and output to stdout:
 ```sh
 cpp -x asm -I ./inc -D DEBUG=1 -o - main.s
 ```
