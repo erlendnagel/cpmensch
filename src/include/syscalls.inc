@@ -1,8 +1,17 @@
 ; CP/Mensch syscall signatures (cop #SIG).
 ; Every source and test tool must use these names, never literal signatures.
 
+; Idempotent include guard for both ca65 and cpp. ca65 .ifndef tests the
+; symbol table (equates), not .define macros, and its tokenizer expands
+; .define macros even inside .ifndef arguments, so a single .ifndef/.define
+; pair cannot serve both tools (ledger D186). The outer equate guard serves
+; ca65 and the inner .define macro guard serves cpp; on re-inclusion each
+; rests inside the other's false branch, so neither tool re-evaluates the
+; other's guard argument.
 .ifndef _CPMENSCH_SYSCALLS_INC
-.define _CPMENSCH_SYSCALLS_INC
+.ifndef _CPMENSCH_SYSCALLS_INC_CPP
+.define _CPMENSCH_SYSCALLS_INC_CPP
+_CPMENSCH_SYSCALLS_INC = 1
 
 ; Process
 PROC_NEW     = 0
@@ -37,4 +46,5 @@ IO_PIPE      = 74
 IO_CHDIR     = 76
 IO_GETWD     = 78
 
+.endif
 .endif

@@ -3358,3 +3358,32 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   asm-mode directive recognition for those three dot spellings. ca65 handles
   the guard natively; cpp consumes it before target assembly, leaving only the
   shared equates in both assembler inputs.
+
+## D186 — Fix syscall-header guard for ca65 (2026-12-24)
+
+- Symptom: PR copilot/observability-pr2 CI failed in the host ca65 build of
+  `t05libref.asm` (which includes `syscalls.inc` four times: directly and via
+  libc/io.asm, mem.asm, stdio.asm) with `Expected an identifier but found
+  'end-of-line'` on the `.ifndef` line, then `macro ... already defined` and
+  `Symbol ... is already defined` for every equate.
+- Root cause: the D185 guard cannot work in ca65. ca65 `.ifndef` tests the
+  symbol table (equates) via ParseAnySymName/SymIsDef, but `.define` creates a
+  macro in a separate namespace, and ca65's tokenizer expands define-style
+  macros even inside `.ifndef` arguments (NextRawTok -> FindDefine ->
+  MacExpandStart; only DoDefine disables that expansion). On second inclusion
+  the empty `_CPMENSCH_SYSCALLS_INC` macro expands away, the `.ifndef`
+  argument vanishes, the condition stays true, and the body is re-emitted.
+  On-target cpp was never broken: its `.ifndef` checks its own macro table, so
+  the `.define` guard already worked there (verified in the emulator).
+- Fix: nested guard in `src/include/syscalls.inc` only. An outer equate guard
+  (`_CPMENSCH_SYSCALLS_INC = 1`) serves ca65 and an inner `.define` macro guard
+  (`_CPMENSCH_SYSCALLS_INC_CPP`) serves cpp; on re-inclusion each rests inside
+  the other's false branch, so neither tool re-evaluates the other's guard
+  argument at true state. Two distinct names are required so the equate line is
+  not poisoned by the macro of the same name. cpp.asm is unchanged.
+- Regression check: host ca65/ld65 assemble+link the exact failing
+  `t05libref.asm` and a triple-include TU cleanly, and all applets plus the
+  kernel still assemble; on-target cpp emits each equate exactly once in both
+  sequential and nested include scenarios (asm816 accepts the result).
+  `tools/host/build-syscall.js` still parses the 25 equates (the `_`-prefixed
+  guard equate does not match its `[A-Z]` ledger regex).
