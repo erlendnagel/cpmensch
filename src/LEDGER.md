@@ -3436,3 +3436,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   Verified `node tests/t05asm-self.js` PASSes locally (18263 self-assembled
   bytes byte-exact) against the canonical full build; local transcript matches
   CI byte-for-byte. Test maintenance for the PR's intentional change.
+
+## D190 — Regenerate t05lib golden for asm816 layout shift (2026-12-24)
+
+- Symptom: `t05lib` byte-exact console compare failed after the PR's asm816
+  changes: the printed heap pointer changed from `06AD` to `06B5`.
+- Root cause: asm816 code-size changes moved the `malloc(100)` result printed
+  by `tests/input/t05lib.asm`; libc output, CRC, `LIB OK`, and `DONE` were
+  unchanged. The golden was stale, not a syscall-guard regression.
+- Fix/regression: captured a fresh on-target console from the canonical
+  `build/sd.img` and `build/kernel.bin`, regenerated
+  `tests/golden/t05lib.console.txt`; `node tests/t05lib.js` PASS (696 bytes,
+  120000000 steps).
