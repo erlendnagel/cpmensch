@@ -92,6 +92,7 @@ it_p:   stz params & $ffff,x
         stz retflag & $ffff
         stz histn & $ffff
         stz histhead & $ffff
+        stz dtrace_level & $ffff
         lda #$FFFF
         sta hrecall & $ffff
         rts
@@ -680,6 +681,11 @@ rw_t_rw_let:
         bcc rw_t_rw_test
         jmp rw_test
 rw_t_rw_test:
+        lda #(eq_dstrace & $ffff)
+        jsr streq
+        bcc rw_t_rw_dstrace
+        jmp rw_dstrace
+rw_t_rw_dstrace:
         ; external: canvas 28 resolution order: WORD.RC (script) -> WORD.X65
         lda dpbase & $ffff
         clc
@@ -831,6 +837,8 @@ rw_enoent:
         sta pcur & $ffff
         rts
 rw_echo: jsr bi_echo
+        bra rw_none
+rw_dstrace: jsr bi_dstrace
         bra rw_none
 rw_cd:  jsr bi_cd
         bra rw_none
@@ -3128,6 +3136,13 @@ ep_sp0: lda #0
         sta stg & $ffff
         sta sx & $ffff
 ep_l:   ; tokenize stage from line index sx
+        lda dtrace_level & $ffff
+        beq ep_l_trace_done
+        lda #2
+        ldx #(msg_pipe_trace & $ffff)
+        ldy #msg_pipe_trace_len
+        cop #IO_WRITE
+ep_l_trace_done:
         rep #$30
         lda #LINE_DP
         sta wcur & $ffff
@@ -3621,6 +3636,45 @@ st_no:  rep #$30
         rts
 
 ; bi_echo: print argv[1..] space-separated + CRLF
+bi_dstrace:
+        lda argi & $ffff
+        cmp #2
+        bcc bd_off
+        lda #ARGV_TBL+2
+        tax
+        lda $00,x               ; DP offset of argv[1]
+        tax
+        lda $00,x               ; first character
+        and #$00FF
+        cmp #'+'
+        beq bd_plus
+        cmp #'1'
+        beq bd_plus
+        cmp #'2'
+        beq bd_two
+bd_off:
+        lda #1
+        ldy #11
+        bra bd_ctl
+bd_plus:
+        lda #1
+        sta dtrace_level & $ffff
+        lda #1
+        ldy #12
+        bra bd_ctl
+bd_two:
+        lda #2
+        sta dtrace_level & $ffff
+        lda #1
+        ldy #13
+bd_ctl:
+        ldx #1
+        cop #IO_CTL
+        lda #0
+        sta lastst & $ffff
+        rts
+
+; bi_echo: print argv[1..] space-separated + CRLF
 bi_echo:
         lda #1
         sta i & $ffff
@@ -3970,6 +4024,7 @@ fcur:    .word 0               ; run_file_lines file cursor (pathlen is IO_WRITE
 histn:   .word 0               ; history ring: entries used (max 5)
 histhead: .word 0              ; next ring slot to overwrite
 hrecall: .word 0               ; recall cursor ($FFFF = editing a fresh line)
+dtrace_level: .word 0          ; 0 off, 1 summary, 2 pipe-per-stage
 histbuf: .res 1280             ; 5 x 256 B history lines (interactive only)
 elsest:  .word 0               ; do_if else-block start ($FFFF = no else)
 elseend: .word 0               ; do_if else-block end
@@ -4093,6 +4148,8 @@ errnf:   .byte "sh: no such dir",13,10
 errnflen = *-errnf
 errsyn:  .byte "sh: syntax error",13,10
 errsynlen = *-errsyn
+msg_pipe_trace: .byte "sh: pipe trace",13,10
+msg_pipe_trace_len = *-msg_pipe_trace
 perr1:   .byte "sh: cannot open "
 perr1len = *-perr1
 eq_echo: .byte "echo",0
@@ -4106,3 +4163,4 @@ eq_return: .byte "return",0
 eq_read:  .byte "read",0
 eq_let:   .byte "let",0
 eq_test:  .byte "test",0
+eq_dstrace: .byte "dstrace",0

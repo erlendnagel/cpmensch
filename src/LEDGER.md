@@ -3287,3 +3287,13 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - The only preapproved golden/test edit for this commit is
   `tests/t05asm-self.js`: overflow now reports via the transcript and
   expects exit 2. No golden file changed.
+
+## D180 — Additive -v tracing and dstrace capability (2026-12-24)
+
+- Tracing is opt-in and default off. asm816 recognizes `-v`, `-v1`, and
+  `-v2` and writes trace status to fd 2 only when selected; ordinary
+  assembly output and goldens are unchanged.
+- The shell exposes `dstrace +`, `dstrace 2`, and `dstrace -`; the kernel
+  IO_CTL extension carries the corresponding trace level, resets counters,
+  and gates heap syscall trace output. Pipeline stages emit their
+  protocol trace on fd 2 and do not alter stdout.

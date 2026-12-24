@@ -237,6 +237,8 @@ K_L9  = $E2
 K_CADDR = $E4               ; cache_get output: cache data offset (bank 0)
 K_PTR  = $E8                ; 3-byte source pointer for copy24
 K_PTR2 = $EC                ; 3-byte dest pointer for copy24
+K_TRACE = $F2               ; heap trace level: 0 off, 1 summary, 2 per-call
+K_TCOUNT = $F4              ; 16-bit heap syscall call counter
 
         .segment "CODE"
 
@@ -246,6 +248,8 @@ k_reset:
         clc
         xce                     ; native mode
         rep #$30
+        stz a:KDP+K_TRACE
+        stz a:KDP+K_TCOUNT
         lda #$01FF
         tcs
         lda #KDP
@@ -2922,10 +2926,32 @@ kn_esrch:
 kc_ctl_extended:
         cmp #10
         beq kc_getstat
+        cmp #11
+        beq kc_dstrace_off
+        cmp #12
+        beq kc_dstrace1
+        cmp #13
+        beq kc_dstrace2
         lda #ENOSYS
         sec
         rts
 kc_ctl_extended_end:
+
+kc_dstrace_off:
+        stz a:KDP+K_TRACE
+        stz a:KDP+K_TCOUNT
+        clc
+        rts
+kc_dstrace1:
+        lda #1
+        sta a:KDP+K_TRACE
+        clc
+        rts
+kc_dstrace2:
+        lda #2
+        sta a:KDP+K_TRACE
+        clc
+        rts
 
 kc_getstat:
         ldx K_L3
@@ -2981,6 +3007,12 @@ ks_top:
         rts
 
 k_sbrk:                         ; sig 40: A = banks; return A/T1 = bank, Y/T0 = 0
+        sta K_L0
+        inc a:KDP+K_TCOUNT
+        lda #(ktr_sbrk & $ffff)
+        ldx #ktr_sbrk_len
+        jsr k_trace_heap
+        lda K_L0
         bne ks_nonzero
         jmp ks_query
 ks_nonzero:
@@ -3212,7 +3244,64 @@ ks_diag_text: .byte "k_sbrk: need ",0
 ks_diag_middle: .byte " contiguous, largest run ",0
 ks_diag_free: .byte ", free ",0
 
+k_trace_heap:
+        lda a:KDP+K_TRACE
+        beq kth_done
+        sta K_TMP2
+        stx K_P11
+        sta K_TMP
+        tax
+        ldy #0
+kth_loop:
+        cpy K_P11
+        bcs kth_cr
+        sep #$20
+        lda a:$0000,x
+        sta U0_TXD
+kth_wait:
+        lda U0_STS
+        and #STS_TX_EMPTY
+        beq kth_wait
+        rep #$30
+        inx
+        iny
+        bra kth_loop
+kth_cr:
+        sep #$20
+        lda #13
+        sta U0_TXD
+kth_wait_cr:
+        lda U0_STS
+        and #STS_TX_EMPTY
+        beq kth_wait_cr
+        lda #10
+        sta U0_TXD
+kth_wait_lf:
+        lda U0_STS
+        and #STS_TX_EMPTY
+        beq kth_wait_lf
+        rep #$30
+kth_done:
+        rts
+
+ktr_sbrk:    .byte "[heap MEM_SBRK]"
+ktr_sbrk_len = * - ktr_sbrk
+ktr_shrink:  .byte "[heap MEM_SHRINK]"
+ktr_shrink_len = * - ktr_shrink
+ktr_meminfo: .byte "[heap MEM_INFO]"
+ktr_meminfo_len = * - ktr_meminfo
+ktr_sbrkb:   .byte "[heap MEM_SBRKB]"
+ktr_sbrkb_len = * - ktr_sbrkb
+ktr_shrinkb: .byte "[heap MEM_SHRINKB]"
+ktr_shrinkb_len = * - ktr_shrinkb
+
 k_sbrkb:                        ; sig 50: near break from P_IMGEND
+        sta K_P0
+        inc a:KDP+K_TCOUNT
+        lda #(ktr_sbrkb & $ffff)
+        ldx #ktr_sbrkb_len
+        jsr k_trace_heap
+        lda K_P0
         bne kb_grow
         jmp kb_query
 kb_grow:
@@ -3252,6 +3341,12 @@ kb_nomem:
         rts
 
 k_shrinkb:                      ; sig 52: clamp break to P_IMGEND
+        sta K_P0
+        inc a:KDP+K_TCOUNT
+        lda #(ktr_shrinkb & $ffff)
+        ldx #ktr_shrinkb_len
+        jsr k_trace_heap
+        lda K_P0
         beq kb_sh_done
         sta K_P0
         ldx K_CUR
@@ -3271,6 +3366,12 @@ kb_sh_done:
         rts
 
 k_shrink:                       ; sig 42: A = banks to release
+        sta K_L0
+        inc a:KDP+K_TCOUNT
+        lda #(ktr_shrink & $ffff)
+        ldx #ktr_shrink_len
+        jsr k_trace_heap
+        lda K_L0
         beq kh_done
         sta K_L0
         ldx K_CUR
@@ -3325,7 +3426,14 @@ kh_done:clc
         rts
 
 k_meminfo:                      ; sig 44: X = buffer (bank-0 abs); writes 7 u16
-        stx K_TMP               ; fields, y advancing 2 per field (ledger D29):
+        stx K_TMP
+        inc a:KDP+K_TCOUNT
+        lda #(ktr_meminfo & $ffff)
+        ldx #ktr_meminfo_len
+        jsr k_trace_heap
+        lda K_TMP
+        tax                     ; restore bank-0 buffer pointer
+                                ; fields, y advancing 2 per field (ledger D29):
         ldy #0                  ; +0 slots used, +2 slots free, +4 free 1 KB
         lda K_SLOTS             ; region blocks, +6 next pid, +8 ticks,
         and #$00FF              ; +10 rbase, +12 rlen (byte cells need masking

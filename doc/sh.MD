@@ -56,6 +56,14 @@ Unquoted words containing `*` or `?` match directory entries in the target direc
 * **`>> file`** — Redirects standard output (`fd 1`) to `file` in append mode (opens and reads to EOF).
 * **`cmd1 | cmd2 [| ...]`** — Connects stages with `IO_PIPE` (up to 4 stages / 3 pipes per line). Per-stage file redirections override pipe endpoints. `$?` is set to the exit status of the final stage.
 
+### Tracing
+* **`asm816 -v` / `asm816 -v1`** — Enable assembler trace level 1 on
+  fd 2. **`asm816 -v2`** — Enable per-pass/per-stage trace level 2.
+  Tracing is off by default, and normal goldens remain unchanged.
+* **`dstrace +`** — Enable kernel heap tracing at level 1.
+  **`dstrace 2`** — Enable level 2 per-call tracing and counters.
+  **`dstrace -`** — Disable tracing.
+
 ### Control Flow
 * **`for ( var in w1 w2 ... ) { stmt1; stmt2 }`** — Single-line loop binding `var` to each word in the list and executing semicolon-separated statements in `{ ... }` (non-nestable).
 * **`if <cond> { then_stmts } [else { else_stmts }]`** — Single-line conditional executing `<cond>` and running `{ then_stmts }` if `$? == 0`, or `{ else_stmts }` otherwise.

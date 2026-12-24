@@ -36,6 +36,32 @@ start:
         rep #$30
         tdc
         sta dpbase & $ffff
+        stx trace_argv & $ffff
+        sty trace_argc & $ffff
+        stz trace_level & $ffff
+        lda trace_argc & $ffff
+        cmp #2
+        bcc trace_done
+        ldx trace_argv & $ffff
+        lda $02,x               ; argv[1] DP offset
+        tax
+        lda $0000,x             ; '-'
+        and #$00FF
+        cmp #'-'
+        bne trace_done
+        lda $0001,x             ; 'v'
+        and #$00FF
+        cmp #'v'
+        bne trace_done
+        lda #1
+        sta trace_level & $ffff
+        lda $0002,x
+        and #$00FF
+        cmp #'2'
+        bne trace_done
+        lda #2
+        sta trace_level & $ffff
+trace_done:
         sep #$20
         lda $01
         ora #3                  ; nonblocking stdin and stdout
@@ -63,6 +89,25 @@ start:
         stz trel_bank & $ffff
         stz sym_allocated & $ffff
         stz capacity_error & $ffff
+        lda trace_level & $ffff
+        beq trace_start_done
+        lda #(msg_trace & $ffff)
+        ldx #msg_trace_len
+        jsr write_err
+        lda trace_level & $ffff
+        clc
+        adc #$30
+        ldx #1
+        sep #$20
+        sta trace_digit & $ffff
+        rep #$30
+        lda #(trace_digit & $ffff)
+        ldx #1
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+trace_start_done:
         phb
         sep #$20
         pla
@@ -4568,6 +4613,9 @@ msg_cleanup:
 msg_capacity:
         .byte "asm816: capacity overflow"
 msg_capacity_len = * - msg_capacity
+msg_trace:
+        .byte "asm816: trace level "
+msg_trace_len = * - msg_trace
 msg_cleanup_len = * - msg_cleanup
 
 msg_trel_nomem:
@@ -4845,7 +4893,6 @@ dsfx25:
         jmp emit_byte_val
 
 
-        
 dsf_loc: jmp ds_fail
 
 .segment "DATA"
@@ -4861,6 +4908,10 @@ sym_allocated: .word 0
 sym_scratch: .word 0
 overflow_site: .word 0
 capacity_error: .word 0
+trace_level: .word 0
+trace_argv: .word 0
+trace_argc: .word 0
+trace_digit: .byte 0
 src_len:     .word 0
 src_pos:     .word 0
 spool_fd:    .word 0
