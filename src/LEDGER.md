@@ -3297,3 +3297,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   IO_CTL extension carries the corresponding trace level, resets counters,
   and gates heap syscall trace output. Pipeline stages emit their
   protocol trace on fd 2 and do not alter stdout.
+
+## D181 — Hygiene riders and mem/ps smoke coverage (2026-12-24)
+
+- Correct `puthex`'s high-nibble extraction so the first hex digit no
+  longer duplicates bits 4-7. The preapproved `t05lib.console.txt`
+  consequence is updated for the rendered pointer.
+- Change archive malformed-input reporting from generic `i/o error` to
+  `ar: malformed object` while retaining `i/o error` for actual I/O paths.
+- Correct the stale crt0 entry comment to state that DBR is the child image
+  bank rather than DBR=0.
+- Add `tests/t06memps.js` smoke coverage for `mem` and `ps`; it is wired
+  into rebuild.sh and uses no golden output.

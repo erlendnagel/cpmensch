@@ -1,7 +1,7 @@
 ; libc/crt0.asm - Phase 3 step 6a: C startup module (canvas 19).
 ; Entry = image offset 0, so the first linked module must be crt0.o65.
 ; Kernel entry ABI (19): A=0, X=argv, Y=argc, DP $10/$12 = argc/argv,
-; DBR=0, P = 16-bit M/X, bss zeroed, fd 0/1/2 = con.
+; DBR=image bank, P = 16-bit M/X, bss zeroed, fd 0/1/2 = con.
 ; malloc_init/stdio_init join here in step 6b, once the libc modules carry
 ; .global exports for cross-module linking (ledger D100).
 ; Step 6g (D148): argv strings live in the bank-0 DP page, but C pointers are

@@ -31,6 +31,14 @@ puthex:
         lsr a
         lsr a
         lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
         lsr a                   ; bits 12-15
         jsr ph_n
         lda $2c

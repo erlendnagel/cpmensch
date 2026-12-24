@@ -682,7 +682,7 @@ rd_advanced:
         lda rd_byte
         and #$00FF
         rts
-rd_bad: jmp au_io
+rd_bad: jmp au_malformed
 rd16:   jsr rd8
         sta r16_lo
         jsr rd8
@@ -722,7 +722,7 @@ aok_version:
         sta arch_version
         clc
         rts
-aok_no: sec
+aok_no: jmp au_malformed
         rts
 
 ; Copy or discard a u32 member length from la_fd. A zero destination discards.
@@ -962,12 +962,18 @@ au_usage:
         lda #(msg_usage & $ffff)
         ldx #msg_usage_len
         jsr write_err
-        lda #2
+        lda #1
         cop #PROC_EXIT
 au_io:  lda #(msg_io & $ffff)
         ldx #msg_io_len
         jsr write_err
-        lda #2
+        lda #3
+        cop #PROC_EXIT
+au_malformed:
+        lda #(msg_malformed & $ffff)
+        ldx #msg_malformed_len
+        jsr write_err
+        lda #1
         cop #PROC_EXIT
 
 write_err:
@@ -975,7 +981,7 @@ write_err:
         pha
         ldy t1
         plx
-        lda #1
+        lda #2
         cop #IO_WRITE
         rts
 
@@ -1043,3 +1049,6 @@ msg_usage:  .byte "ar: usage: ar c|t|x ...",13,10
 msg_usage_len = *-msg_usage
 msg_io:     .byte "ar: i/o error",13,10
 msg_io_len = *-msg_io
+msg_malformed:
+        .byte "ar: malformed object",13,10
+msg_malformed_len = *-msg_malformed

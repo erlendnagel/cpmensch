@@ -137,6 +137,7 @@ for f in \
   tests/input/sys816.asm \
   tests/golden/t06lsc.console.txt \
   tests/t06arg.js \
+  tests/t06memps.js \
   tests/t06syscall.js \
   tests/t02fd2.js \
   tests/input/t02fd2.txt \
