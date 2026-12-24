@@ -234,7 +234,7 @@ def build(out_path, size_kb, files):
     fs = HD6FS(blocks)
     root = fs.alloc_inode(T_DIR)
     assert root == ROOT_INO
-    for d in ("boot", "bin", "lib", "etc", "src", "doc", "tmp", "home", "mnt"):
+    for d in ("boot", "bin", "lib", "include", "etc", "src", "doc", "tmp", "home", "mnt"):
         fs.new_dir(d, root)
     bin_ino = None
     root_data = fs.dirbuf.get(root, b"")

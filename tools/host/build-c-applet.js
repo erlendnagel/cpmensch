@@ -16,7 +16,9 @@ try {
   const cmd = path.join(work, "build.cmd");
   const image = path.join(work, "build.img");
   fs.writeFileSync(cmd, [
-    "cc816 < /src/input.c > /tmp/input.s",
+    "cpp -x c -I /include -o /tmp/input.i /src/input.c",
+    "echo P$?",
+    "cc816 < /tmp/input.i > /tmp/input.s",
     "echo C$?",
     "asm816 < /tmp/input.s > /tmp/input.o65",
     "echo A$?",
@@ -30,8 +32,9 @@ try {
   execFileSync("python3", ["tools/host/mksd.py", image, "8192",
     "bin/main.x65=build/sh.x65", "bin/sh.x65=build/sh.x65",
     "bin/cc816.x65=build/cc816.x65", "bin/asm816.x65=build/asm816.x65",
-    "bin/ld816.x65=build/ld816.x65", `src/input.c=${source}`,
+    "bin/cpp.x65=build/cpp.x65", "bin/ld816.x65=build/ld816.x65", `src/input.c=${source}`,
     "src/crt0.asm=src/libc/crt0.asm", "lib/syscall.a65=build/syscall.a65",
+    "include/errno.h=src/include/errno.h", "include/fcntl.h=src/include/fcntl.h",
     `tmp/build.cmd=${cmd}`], { cwd: root, stdio: "pipe" });
 
   const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(image)));
@@ -46,15 +49,17 @@ try {
   if (process.env.KEEP === "1") fs.writeFileSync(image, m.ch.sd);
   const transcript = Buffer.from(m.uart.console).toString("latin1");
   let pos = 0;
-  for (const result of ["C0", "A0", "R0", "L0", "CBUILDEND"]) {
+  for (const result of ["P0", "C0", "A0", "R0", "L0", "CBUILDEND"]) {
     pos = transcript.indexOf(`\r\n${result}\r\n`, pos);
     if (pos < 0 || m.halted) {
       // Compiler and assembler diagnostics go to stdout, i.e. into the redirected file.
       let diag = "";
-      for (const f of ["/tmp/input.s", "/tmp/input.o65"]) {
+      const cppDiag = transcript.search(/cpp: /);
+      if (cppDiag >= 0) diag += transcript.slice(cppDiag, cppDiag + 300);
+      for (const f of ["/tmp/input.i", "/tmp/input.s", "/tmp/input.o65"]) {
         try {
           const t = readFile(m.ch.sd, f).toString("latin1");
-          const i = t.search(/cc816: |asm816: |syntax or table/);
+          const i = t.search(/cpp: |cc816: |asm816: |syntax or table/);
           if (i >= 0) diag += t.slice(i, i + 300);
         } catch (e) { /* stage never ran */ }
       }

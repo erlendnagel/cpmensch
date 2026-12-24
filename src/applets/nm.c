@@ -8,6 +8,9 @@
  *   _serrno()             - returns kernel errno (11 = EAGAIN)
  */
 
+#include <errno.h>
+#include <fcntl.h>
+
 char g_buf[256];
 char g_out[64];
 char g_hex[17] = "0123456789ABCDEF";
@@ -23,7 +26,7 @@ void write_all(char *s, int n) {
     while (off < n) {
         r = _swrite(1, s + off, n - off);
         if (r < 0) {
-            if (_serrno() == 11) {
+            if (_serrno() == EAGAIN) {
                 continue;
             }
             return;
@@ -70,7 +73,7 @@ void put_hex32(unsigned long v) {
 int get_byte() {
     if (g_pos >= g_len) {
         g_len = _sread(g_fd, g_buf, 256);
-        while (g_len < 0 && _serrno() == 11) {
+        while (g_len < 0 && _serrno() == EAGAIN) {
             g_len = _sread(g_fd, g_buf, 256);
         }
         g_pos = 0;

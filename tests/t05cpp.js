@@ -99,6 +99,7 @@ if (!out) {
 }
 if (ok) {
   console.log(`t05cpp: PASS (console ${got.length} bytes byte-exact, /o ${out.length} bytes byte-identical to host ca65/ld65 artifact, ${steps} steps)`);
+  require("./t05cpp-stream.js");
   process.exit(0);
 }
 process.exit(1);

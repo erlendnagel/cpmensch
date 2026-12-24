@@ -21,6 +21,7 @@ K0
 boot
 bin
 lib
+include
 etc
 src
 doc

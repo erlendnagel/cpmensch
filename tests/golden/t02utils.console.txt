@@ -16,6 +16,7 @@ RC LINE 5
 boot
 bin
 lib
+include
 etc
 src
 doc
