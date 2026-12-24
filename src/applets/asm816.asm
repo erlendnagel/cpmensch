@@ -76,47 +76,33 @@ start:
         pla
         sta local_bank & $ffff
         rep #$30
-        lda #0
+        lda #4                  ; relocation, names, values, metadata banks
         cop #MEM_SBRK
         bcs trel_alloc_fail
-        lda $04                 ; high word of the initial region top
-        and #$00ff
         sta trel_bank & $ffff
-        lda #TREL_BYTES
-        cop #MEM_SBRK
-        bcc trel_alloc_ok
+        inc a
+        sta sym_names_bank & $ffff
+        inc a
+        sta sym_vals_bank & $ffff
+        inc a
+        sta sym_meta_bank & $ffff
+        bra trel_alloc_ok
 trel_alloc_fail:
         lda #(msg_trel_nomem & $ffff)
         ldx #msg_trel_nomem_len
-        jsr write_err
-        lda #1
+        jsr write_alloc_err
+        lda #2
         jmp asm_exit
 trel_alloc_ok:
         lda #1
         sta trel_allocated & $ffff
-        lda #SYM_PADDING
-        cop #MEM_SBRK
-        bcs sym_alloc_fail
-        inc sym_allocated & $ffff
-        lda #32768
-        cop #MEM_SBRK
-        bcs sym_alloc_fail
-        inc sym_allocated & $ffff
-        lda #32768
-        cop #MEM_SBRK
-        bcs sym_alloc_fail
-        inc sym_allocated & $ffff
-        lda #SYM_META_BYTES
-        cop #MEM_SBRK
-        bcs sym_alloc_fail
-        inc sym_allocated & $ffff
         jsr sym_patch_banks
         bra sym_alloc_ok
 sym_alloc_fail:
         lda #(msg_sym_nomem & $ffff)
         ldx #msg_sym_nomem_len
-        jsr write_err
-        lda #1
+        jsr write_alloc_err
+        lda #2
         jmp asm_exit
 sym_alloc_ok:
 
@@ -270,34 +256,6 @@ fail_reloc_full:
 
 asm_exit:
         pha
-        lda sym_allocated & $ffff
-        cmp #4
-        bcc asm_exit_sym3
-        lda #SYM_META_BYTES
-        cop #MEM_SHRINK
-asm_exit_sym3:
-        lda sym_allocated & $ffff
-        cmp #3
-        bcc asm_exit_sym2
-        lda #32768
-        cop #MEM_SHRINK
-asm_exit_sym2:
-        lda sym_allocated & $ffff
-        cmp #2
-        bcc asm_exit_sym1
-        lda #32768
-        cop #MEM_SHRINK
-asm_exit_sym1:
-        lda sym_allocated & $ffff
-        beq asm_exit_trel
-        lda #SYM_PADDING
-        cop #MEM_SHRINK
-asm_exit_trel:
-        lda trel_allocated & $ffff
-        beq asm_exit_done
-        lda #TREL_BYTES
-        cop #MEM_SHRINK
-asm_exit_done:
         pla
         cop #PROC_EXIT
 
@@ -2743,13 +2701,13 @@ sym_off:
 ; Patch the bank byte of the long-indexed symbol operations once at startup.
 sym_patch_banks:
         sep #$20
-        lda trel_bank & $ffff
-        inc a
+        lda sym_names_bank & $ffff
         sta sym_lda_names+3 & $ffff
         sta sym_sta_names+3 & $ffff
-        inc a
+        lda sym_vals_bank & $ffff
         sta sym_lda_vals+3 & $ffff
         sta sym_sta_vals+3 & $ffff
+        lda sym_meta_bank & $ffff
         sta sym_lda_seg+3 & $ffff
         sta sym_sta_seg+3 & $ffff
         sta sym_lda_flags+3 & $ffff
@@ -3923,7 +3881,8 @@ trel_store16:
         plb
         rep #$30
         pla
-        sta a:$0000,x
+        .byte $9d
+        .word $0000
         plb
         rts
 trel_store8:
@@ -3936,7 +3895,8 @@ trel_store8:
         rep #$30
         pla
         sep #$20
-        sta a:$0000,x
+        .byte $9d
+        .word $0000
         rep #$30
         plb
         rts
@@ -4360,7 +4320,8 @@ eoo_load16:
         pha
         plb
         rep #$30
-        lda a:$0000,x
+        .byte $bd
+        .word $0000
         plb
         rts
 eoo_load8:
@@ -4369,7 +4330,8 @@ eoo_load8:
         lda eoo_bank & $ffff
         pha
         plb
-        lda a:$0000,x
+        .byte $bd
+        .word $0000
         rep #$30
         and #$00ff
         plb
@@ -4552,7 +4514,15 @@ write_err:
         phx
         tax
         ply
-        lda #1                  ; fd 1: child fd-2 writes do not reach the console yet (D80)
+        lda #1
+        cop #IO_WRITE
+        rts
+
+write_alloc_err:
+        phx
+        tax
+        ply
+        lda #2
         cop #IO_WRITE
         rts
 
@@ -4842,6 +4812,9 @@ dsf_loc: jmp ds_fail
 dpbase:      .word 0
 local_bank:  .word 0
 trel_bank:   .word 0
+sym_vals_bank:  .word 0
+sym_names_bank: .word 0
+sym_meta_bank:  .word 0
 eoo_bank:    .word 0
 trel_allocated: .word 0
 sym_allocated: .word 0

@@ -1817,6 +1817,150 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tl exercises malloc_init/open/write/close/puts via sbrk, crc32 checks
   /tmp/t05lib.txt). Golden tests/golden/t05lib.console.txt: "LIB OK",
   crc32 989F0A83, DONE. rebuild.sh 24 tests green.
+- Heap-contract update: pointer output changes from 1017 (661c167,
+  2026-12-06, old heap geometry) to A6AD. The actual pointer $02:06AD
+  was verified in-process by write/read-back and heap bounds checks.
+  A6AD is puthex's garbled rendering; the deferred puthex fix must update
+  this golden again.
+
+## D100A — k_sbrk heap-contract commit 0: bitmap tail and exhaustion test
+
+- sched_init initializes all 1024 region-bitmap bits and permanently marks
+  bits 1008-1023 occupied by the MEMBIT tail in bank 15. The 1008-block
+  pool covers banks 0-14; bank 15 remains partial and is never a whole-bank
+  allocation target.
+- t06heap.js seeds the exhaustion contract with a booted-machine bitmap
+  check and verifies that the tail bytes are occupied before heap rework.
+
+## D101 — k_sbrk heap-contract commit 1: far and near heap split
+
+- The PCB reserves P_NBREAK/P_IMGEND for the libc break and seeds both from
+  PROC_NEW's image end. P_RESERVED remains untouched.
+- MEM_SBRK/MEM_SHRINK remain the far bank allocator surface at 40/42.
+  The original 44/46 assignment for MEM_SBRKB/MEM_SHRINKB was erroneous;
+  D106A corrects it to 50/52. The near break clamps to P_IMGEND and never
+  crosses the task bank top.
+- asm816 coalesces the two 32 KB symbol-name requests into one 64 KB far
+  request and has no exit-side MEM_SHRINK calls. libc routes malloc/free
+  growth and shrink through SBRKB/SHRINKB and captures m_grow's returned
+  base before restoring X/Y.
+
+## D102 — near sbrk pre-growth break and DBR heap bank correction
+
+- Near SBRK return convention corrected to pre-growth break; libc heap bank
+  derives from DBR (PHB); T1 is not a bank for near queries.
+
+## D103 — far heap ownership and atomic bank-count allocation
+
+- MEM_SBRK takes a 16-bit count of whole banks in A (zero queries the
+  current far top). A positive request returns the allocated base bank in A
+  and T1, with offset zero in Y and T0. MEM_SHRINK takes a bank count and
+  releases trailing banks. This defines the far ABI in its natural unit:
+  no legacy byte-count callers survive. Near SBRKB/SHRINKB remain byte-based.
+- Far ownership uses separate PCB start/length bytes, leaving image ownership,
+  near fields and the reserved byte untouched. Initial allocation is aligned
+  first-fit; subsequent growth is adjacent-only, and exit releases far banks.
+  Corrected the old top low-word calculation, block-scan advance, returned
+  post-growth top, and image-region field clobber.
+- Consumers must request their full far demand in one call: extension is
+  best-effort under preemption. In the piped assembler case the first bank
+  was 3, the second process took bank 4, and extension failed even while
+  banks 5-14 were free. asm816 now requests four banks atomically, deriving
+  table banks only within that owned region. The previous coalescing gate
+  missed overlapping symbol tables and assumed growth could not interleave.
+- Near growth is safe by ownership of the process image bank. Far extension
+  and far shrink remain supported but have no in-tree consumers; migration
+  for guaranteed incremental far growth is deferred.
+- Deferred unrelated findings: stdio puthex duplicates bits 4-7 in its
+  first hex digit; its eventual fix must update tests/golden/t05lib.console.txt,
+  whose A6AD pointer rendering depends on that defect. ar's "i/o error" can
+  indicate malformed input; crt0's DBR=0 comment is stale; yield/resume DBR
+  handling needs a separate audit.
+
+## D104 — asm816 absolute-indexed accessor encodings
+
+- The on-target assembler encodes `a:$0000,x` as absolute-long bank 00,
+  unlike the host assembler's DBR-relative absolute,X encoding. This latent
+  defect in four far-table accessors was masked by the heap defect. The
+  accessors now explicitly encode STA as 9D 00 00 and LDA as BD 00 00.
+  The WDC programming manual specifies these encodings on pages 401 and 363.
+- Follow-up, outside this PR: make the encoder honor `a:` or document it as
+  unsupported, with a separate assessment of affected goldens.
+- Before this change, a tree grep of numeric `a:$...` occurrences in asm,
+  inc and C files found 94: asm816 4, cc816 9, cpp 27, ld816 15, kmain 17,
+  crt0 2, string 1, sysdir 4, syspath 1, tests/input/sys816 14. Another
+  604 symbolic `a:name` occurrences are in kmain. These counts include
+  comments and emitted strings, not just instructions. cc816 emits `a:`
+  syntax, so the C pipeline needs a separate semantic audit; some emitted
+  bank-0 long accesses may be intentional.
+
+## D105A — asm816 allocation-failure diagnostics
+
+- The relocation and symbol-table ENOMEM diagnostics use fd 2 and exit 2.
+  Other errors, including the combined syntax/overflow diagnostic, retain
+  their existing fd 1 and exit 1 behavior. Broader error taxonomy and its
+  associated acceptance-test changes remain queued for the observability PR.
+- Shell startup duplicates the console to fd 2 and the loader inherits it;
+  t02fd2 verifies both child output streams reach the console.
+
+## D106A — restore MEM_INFO and enumerate syscall consumers
+
+- The near pair was mistakenly assigned 44/46 despite the design's 41/43
+  intent. 44 collided with MEM_INFO, breaking t01soak's final line, mem,
+  and ps; t01soak was skipped in intermediate suite runs, so those commits
+  were not verified green. Main rejects every odd signature before dispatch:
+  41/43 are unavailable. Use the next verified-free even slots 50/52 for
+  SBRKB/SHRINKB; restore MEM_INFO at 44 and ENOSYS at 46.
+- mem and ps had no dedicated suite smoke tests; add both in the
+  observability PR. Promote a shared syscall-constants include to the top
+  of that PR's rider list: this collision demonstrates why it is needed.
+- With the same minimal shell image, branch `mem` and `ps` output matched
+  main byte-for-byte, both exiting 0. `mem` reported 880/1024 KB free,
+  4 slots used and 28 free, region base 128 and length 64 KB. `ps`
+  reported 4 live tasks, 28 free slots, pid 6/ppid 4, and the same five
+  task records (pids 1, 2, 3, 4 and 6) as main.
+- t01soak passed byte-exact in 1,179,648 steps, equal to main. t05lib
+  passed unchanged; its actual malloc pointer remained $02:06AD, verified
+  in-process with write/read-back and bounds checks. All 44 `tests/t*.js`
+  passed; t05asm-self also passed five consecutive runs.
+- Full direct COP consumer inventory follows. Applet names are under
+  `src/applets/` with `.asm`; other paths are relative to the repository.
+  Generated source strings and test fixtures are included; libc wrappers'
+  C callers use the wrapper rather than issuing COP directly.
+
+| Sig | Handler | Direct consumers |
+| --- | --- | --- |
+| 0 | PROC_NEW | make; libc/syspath; shell/sh; tests/t01race, t01soak |
+| 2 | PROC_WAIT | make; libc/sysproc; shell/sh; tests/t01soak |
+| 4 | PROC_EXIT | ar, asm816, cat, cc816, cp, cpp, crc32, date, fd2test, fsck, hd, head, hello, ld816, ls, make, mem, mkdir, mv, pas816, ps, rm, rmdir, sleep, strings, strip, tail, type, wc; libc/crt0, sysproc; shell/sh; tests/input/t05ld1, t05lib; tests/t01cut, t01race, t01soak, t02mtime |
+| 6 | PROC_YIELD | ar, ld816; kernel/kmain; libc/sysproc |
+| 8 | PROC_SLEEP | sleep; libc/sysproc |
+| 10 | PROC_RFORK | none |
+| 12 | PROC_GETPID | asm816, ps; libc/sysproc |
+| 20 | IPC_RENDZ | none |
+| 22 | IPC_NOTE | none |
+| 40 | MEM_SBRK | asm816 |
+| 42 | MEM_SHRINK | none |
+| 44 | MEM_INFO | mem, ps; tests/t01soak |
+| 48 | PROC_STAT | ps |
+| 50 | MEM_SBRKB | libc/mem |
+| 52 | MEM_SHRINKB | libc/mem |
+| 60 | IO_OPEN | ar, asm816, cat, cp, cpp, crc32, date, fsck, hd, head, ld816, ls, make, mv, pas816, strings, strip, tail, type; libc/io, syspath; shell/sh; tests/input/sys816; tests/t01cut, t01race, t02mtime |
+| 62 | IO_CLOSE | ar, asm816, cp, cpp, date, fsck, head, ld816, make, mv, pas816, strings, strip, tail, type; libc/io, sysio; shell/sh; tests/input/sys816; tests/t01cut, t01race, t02mtime |
+| 64 | IO_READ | ar, asm816, cat, cc816, cp, cpp, crc32, date, fsck, hd, head, ld816, make, mv, pas816, strings, strip, tail, wc; libc/io, pasrt, sysio; shell/sh; tests/input/sys816; tests/t02mtime |
+| 66 | IO_WRITE | ar, asm816, cat, cc816, cp, cpp, crc32, date, fd2test, fsck, hd, head, hello, ld816, ls, make, mem, mkdir, mv, pas816, ps, rm, rmdir, sleep, strings, strip, tail, type, wc; libc/io, pasrt, stdio, sysio; shell/sh; tests/input/sys816; tests/t01cut, t01race, t01soak, t02mtime |
+| 68 | IO_SEEK | ar, asm816, ld816; libc/sysio; tests/t02mtime |
+| 70 | IO_CTL | asm816, ls, make, mkdir, mv, rm, rmdir; libc/sysdir, syspath; shell/sh; tests/input/sys816; tests/t01race |
+| 72 | IO_DUP | pas816; libc/sysio; shell/sh |
+| 74 | IO_PIPE | libc/sysio; shell/sh |
+| 76 | IO_CHDIR | make; libc/syspath; shell/sh |
+| 78 | IO_GETWD | ls; libc/sysdir; tests/input/sys816 |
+
+- In the inventory, `libc/foo` means `src/libc/foo.asm`, `shell/sh` means
+  `src/shell/sh.asm`, and extensionless test names mean `.asm` under
+  `tests/input/` or `.t65` under `tests/`. Remaining table entries are
+  ENOSYS: 14-18, 24-38, 46, 54-58 and 80-86 (even values); all odd
+  signatures are rejected. No other dispatch entry differs from main.
 
 ## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
 

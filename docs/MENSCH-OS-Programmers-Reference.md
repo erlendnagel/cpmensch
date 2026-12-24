@@ -132,9 +132,11 @@ ledger D18).
 
 | sig | Call | Args | Returns |
 | --- | --- | --- | --- |
-| 40 | MEM_SBRK | A = bytes (0 = query) | Y = old region top; C=1 ENOMEM. This is the heap base/top — malloc lives in your libc, not the kernel |
-| 42 | MEM_SHRINK | A = bytes to release from the top | C=0 / ENOMEM |
+| 40 | MEM_SBRK | A = banks (0 = query) | A/T1 = allocated base bank, Y/T0 = offset 0; C=1 ENOMEM. Request the full far demand in one call; extension is best-effort |
+| 42 | MEM_SHRINK | A = trailing banks to release | C=0 |
 | 44 | MEM_INFO | X = buffer (DBR-off) | region/bitmap summary copied to buffer (powers `mem`/`ps`) |
+| 50 | MEM_SBRKB | A = bytes (0 = query) | Y/T0 = pre-growth near break, or current break for a query; C=1 ENOMEM. T1 is not a bank |
+| 52 | MEM_SHRINKB | A = bytes to release | C=0; clamps the near break at image end |
 
 ### IO — everything is a file (canvas §10a OFT)
 
