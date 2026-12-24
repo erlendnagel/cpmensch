@@ -11,9 +11,7 @@
         .p816
         .smart  on
 
-PROC_EXIT  = 4
-IO_READ    = 64
-IO_WRITE   = 66
+        .include "syscalls.inc"
 
 MAX_SRC    = 4096
 MAX_VARS   = 32

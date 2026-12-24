@@ -4,14 +4,15 @@
         .smart on
         .segment "CODE"
         .global __sexit, __syield, __ssleep, __sgetpid, __swait
+        .include "syscalls.inc"
 
 __sexit:
         lda 3,s
-        cop #4
+        cop #PROC_EXIT
 
 __syield:
         phb
-        cop #6
+        cop #PROC_YIELD
         plb
         lda #0
         rts
@@ -19,20 +20,20 @@ __syield:
 __ssleep:
         lda 3,s
         phb
-        cop #8
+        cop #PROC_SLEEP
         plb
         lda #0
         rts
 
 __sgetpid:
-        cop #12
+        cop #PROC_GETPID
         bcs proc_error
         rts
 
 ; Return the reaped PID and optionally store its status in the image bank.
 __swait:
         lda 5,s
-        cop #2
+        cop #PROC_WAIT
         bcs proc_error
         sta $02
         lda 3,s

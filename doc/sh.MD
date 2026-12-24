@@ -14,6 +14,12 @@ sh
 
 **sh** (`sh.x65`) is the native command shell for CP/Mensch. At startup, it duplicates standard output (`fd 1`) onto standard error (`fd 2`), executes `/etc/rc.cmd` once if present, and enters an interactive read-eval-print loop displaying the current working directory followed by `> ` (e.g., `/> `).
 
+Standard error (`fd 2`) is a console channel unless a command explicitly
+redirects it. Diagnostics never enter standard output (`fd 1`) or pipeline
+stdout.
+
+Process exit status is classified as: `1` syntax, `2` capacity, `3` I/O.
+
 Commands are resolved in the following order:
 1. Built-in shell commands executed in-process.
 2. `.rc` shell scripts (if the command contains `/`, `<path>` then `<path>.rc`; otherwise `/bin/<word>.rc`), executed in-process with isolated `$0`–`$9` positional parameters and working directory (`cwd`) restoration on exit.
@@ -49,6 +55,14 @@ Unquoted words containing `*` or `?` match directory entries in the target direc
 * **`> file`** — Redirects standard output (`fd 1`) to `file` (created/truncated).
 * **`>> file`** — Redirects standard output (`fd 1`) to `file` in append mode (opens and reads to EOF).
 * **`cmd1 | cmd2 [| ...]`** — Connects stages with `IO_PIPE` (up to 4 stages / 3 pipes per line). Per-stage file redirections override pipe endpoints. `$?` is set to the exit status of the final stage.
+
+### Tracing
+* **`asm816 -v` / `asm816 -v1`** — Enable assembler trace level 1 on
+  fd 2. **`asm816 -v2`** — Enable per-pass/per-stage trace level 2.
+  Tracing is off by default, and normal goldens remain unchanged.
+* **`dstrace +`** — Enable kernel heap tracing at level 1.
+  **`dstrace 2`** — Enable level 2 per-call tracing and counters.
+  **`dstrace -`** — Disable tracing.
 
 ### Control Flow
 * **`for ( var in w1 w2 ... ) { stmt1; stmt2 }`** — Single-line loop binding `var` to each word in the list and executing semicolon-separated statements in `{ ... }` (non-nestable).

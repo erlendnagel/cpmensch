@@ -53,25 +53,27 @@ for a in src/applets/*.asm src/shell/*.asm; do
 done
 # Bootstrap the shipped library with the native assembler and archiver.
 cat > build/syscall-build.cmd <<'CMDEOF'
-asm816 < /src/sysio.asm > /tmp/io.o65
+cd /tmp
+if cpp -x asm -I /include -o i.i i.asm {asm816 < i.i > i.o;}
 echo I$?
-asm816 < /src/syspath.asm > /tmp/path.o65
+if cpp -x asm -I /include -o p.i p.asm {asm816 < p.i > p.o;}
 echo P$?
-asm816 < /src/sysdir.asm > /tmp/dir.o65
+if cpp -x asm -I /include -o d.i d.asm {asm816 < d.i > d.o;}
 echo D$?
-asm816 < /src/sysproc.asm > /tmp/proc.o65
+if cpp -x asm -I /include -o r.i r.asm {asm816 < r.i > r.o;}
 echo R$?
 cd /tmp
 echo C$?
-ar c /lib/syscall.a65 io.o65 path.o65 dir.o65 proc.o65
+ar c /lib/syscall.a65 i.o p.o d.o r.o
 echo A$?
 echo SYSBUILDEND
 CMDEOF
 python3 tools/host/mksd.py build/syscall-build.img 8192 \
   "bin/main.x65=build/sh.x65" "bin/sh.x65=build/sh.x65" \
   "bin/asm816.x65=build/asm816.x65" "bin/ar.x65=build/ar.x65" \
-  "src/sysio.asm=src/libc/sysio.asm" "src/syspath.asm=src/libc/syspath.asm" \
-  "src/sysdir.asm=src/libc/sysdir.asm" "src/sysproc.asm=src/libc/sysproc.asm" \
+  "bin/cpp.x65=build/cpp.x65" "include/syscalls.inc=src/include/syscalls.inc" \
+  "tmp/i.asm=src/libc/sysio.asm" "tmp/p.asm=src/libc/syspath.asm" \
+  "tmp/d.asm=src/libc/sysdir.asm" "tmp/r.asm=src/libc/sysproc.asm" \
   "tmp/build.cmd=build/syscall-build.cmd"
 node tools/host/build-syscall.js
 
@@ -185,7 +187,8 @@ tlv = bytes([4, 1]) + struct.pack("<HH", 0x0400, 0) + bytes([0])
 open(sys.argv[2], "wb").write(bytes(hdr) + tlv + text)
 PYINNER
 cat > build/t05lib.cmd <<'CMDEOF'
-asm816 < /tmp/t05lib.i > /o
+cpp -x asm -I /include -o /tmp/t05lib.s /tmp/t05lib.i
+asm816 < /tmp/t05lib.s > /o
 cp /o /bin/tl.x65
 tl
 crc32 /tmp/t05lib.txt
@@ -310,7 +313,8 @@ cat > build/t05cc.cmd <<'CMDEOF'
 cc816 < /tmp/t05cc.c > /tmp/t.s
 crc32 /tmp/t.s
 asm816 < /tmp/t.s > /tmp/t.o65
-asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
+cpp -x asm -I /include -o /tmp/crt0.s /src/libc_crt0.asm
+asm816 < /tmp/crt0.s > /tmp/crt0.o65
 ld816 /tmp/crt0.o65 /tmp/t.o65 > /o
 cp /o /bin/tc.x65
 tc
@@ -478,7 +482,8 @@ asm816 < /tmp/ls.s > /tmp/ls.o65
 echo A$?
 ar t /lib/syscall.a65 > /tmp/syslist
 echo S$?
-asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
+cpp -x asm -I /include -o /tmp/crt0.s /src/libc_crt0.asm
+asm816 < /tmp/crt0.s > /tmp/crt0.o65
 echo R$?
 ld816 /tmp/crt0.o65 /tmp/ls.o65 /lib/syscall.a65 > /o
 echo L$?
@@ -500,7 +505,8 @@ ar t /lib/syscall.a65 > /tmp/syslist
 echo S$?
 asm816 < /src/libc_string.asm > /tmp/t.o65
 echo T$?
-asm816 < /src/libc_crt0.asm > /tmp/c.o65
+cpp -x asm -I /include -o /tmp/crt0.s /src/libc_crt0.asm
+asm816 < /tmp/crt0.s > /tmp/c.o65
 echo R$?
 ld816 /tmp/c.o65 /tmp/t.o65 /tmp/a.o65 /lib/syscall.a65 > /o
 echo L$?
@@ -515,7 +521,8 @@ cc816 < /tmp/t06syscall.c > /tmp/sc.s
 echo C$?
 asm816 < /tmp/sc.s > /tmp/sc.o65
 echo A$?
-asm816 < /src/libc_crt0.asm > /tmp/crt0.o65
+cpp -x asm -I /include -o /tmp/crt0.s /src/libc_crt0.asm
+asm816 < /tmp/crt0.s > /tmp/crt0.o65
 echo R$?
 ld816 /tmp/crt0.o65 /tmp/sc.o65 /lib/syscall.a65 > /o
 echo L$?
@@ -586,7 +593,7 @@ for a in src/libc/*.asm; do
   [ -f "$a" ] || continue
   LIBC="$LIBC src/libc_$(basename "$a")=$a"
 done
-python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=build/syscall.a65" "include/errno.h=src/include/errno.h" "include/fcntl.h=src/include/fcntl.h" "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=build/syscall.a65" "include/errno.h=src/include/errno.h" "include/fcntl.h=src/include/fcntl.h" "include/syscalls.inc=src/include/syscalls.inc" "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
   "tmp/t05rng.asm=tests/input/t05rng.asm" \

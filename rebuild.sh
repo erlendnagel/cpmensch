@@ -137,6 +137,7 @@ for f in \
   tests/input/sys816.asm \
   tests/golden/t06lsc.console.txt \
   tests/t06arg.js \
+  tests/t06memps.js \
   tests/t06syscall.js \
   tests/t02fd2.js \
   tests/input/t02fd2.txt \
@@ -168,6 +169,12 @@ tools/host/build.sh || exit 1   # host toolchain: build/kernel.bin
 
 for t in tests/t*.js; do
   node "$t" || exit 1
+  if [ "$t" = "tests/t05asm-self.js" ]; then
+    node "$t" || exit 1
+    node "$t" || exit 1
+    node "$t" || exit 1
+    node "$t" || exit 1
+  fi
 done
 
 echo "rebuild: OK"

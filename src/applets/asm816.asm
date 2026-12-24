@@ -5,16 +5,7 @@
         .p816
         .smart  on
 
-PROC_EXIT = 4
-PROC_GETPID = 12
-MEM_SBRK  = 40
-MEM_SHRINK = 42
-IO_OPEN   = 60
-IO_CLOSE  = 62
-IO_READ   = 64
-IO_WRITE  = 66
-IO_SEEK   = 68
-IO_CTL    = 70
+        .include "syscalls.inc"
 EAGAIN    = 11
 EEXIST    = 17
 PATH_DP   = $14
@@ -45,6 +36,32 @@ start:
         rep #$30
         tdc
         sta dpbase & $ffff
+        stx trace_argv & $ffff
+        sty trace_argc & $ffff
+        stz trace_level & $ffff
+        lda trace_argc & $ffff
+        cmp #2
+        bcc trace_done
+        ldx trace_argv & $ffff
+        lda $02,x               ; argv[1] DP offset
+        tax
+        lda $0000,x             ; '-'
+        and #$00FF
+        cmp #'-'
+        bne trace_done
+        lda $0001,x             ; 'v'
+        and #$00FF
+        cmp #'v'
+        bne trace_done
+        lda #1
+        sta trace_level & $ffff
+        lda $0002,x
+        and #$00FF
+        cmp #'2'
+        bne trace_done
+        lda #2
+        sta trace_level & $ffff
+trace_done:
         sep #$20
         lda $01
         ora #3                  ; nonblocking stdin and stdout
@@ -71,6 +88,26 @@ start:
         stz local_bank & $ffff
         stz trel_bank & $ffff
         stz sym_allocated & $ffff
+        stz capacity_error & $ffff
+        lda trace_level & $ffff
+        beq trace_start_done
+        lda #(msg_trace & $ffff)
+        ldx #msg_trace_len
+        jsr write_err
+        lda trace_level & $ffff
+        clc
+        adc #$30
+        ldx #1
+        sep #$20
+        sta trace_digit & $ffff
+        rep #$30
+        lda #(trace_digit & $ffff)
+        ldx #1
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+trace_start_done:
         phb
         sep #$20
         pla
@@ -197,7 +234,7 @@ fail_io:
         lda #(msg_io & $ffff)
         ldx #msg_io_len
         jsr write_err
-        lda #1
+        lda #3
         jmp asm_exit
 
 fail_line:
@@ -205,7 +242,7 @@ fail_line:
         lda #(msg_long_line & $ffff)
         ldx #msg_long_line_len
         jsr write_err
-        lda #1
+        lda #2
         jmp asm_exit
 
 fail_sym_full:
@@ -219,7 +256,7 @@ fail_sym_full:
         lda #(msg_crlf & $ffff)
         ldx #msg_crlf_len
         jsr write_err
-        lda #1
+        lda #2
         jmp asm_exit
 
 fail_trel_full:
@@ -251,7 +288,7 @@ fail_reloc_full:
         lda #(msg_crlf & $ffff)
         ldx #msg_crlf_len
         jsr write_err
-        lda #1
+        lda #2
         jmp asm_exit
 
 asm_exit:
@@ -261,6 +298,10 @@ asm_exit:
 
 fail_err:
         jsr spool_cleanup_report
+        lda capacity_error & $ffff
+        beq fc_ok
+        jmp fail_capacity
+fc_ok:
         lda #(msg_asm & $ffff)
         ldx #msg_asm_len
         jsr write_err
@@ -270,7 +311,7 @@ fail_err:
         stz hex_ix & $ffff
         lda cur_line & $ffff
         jsr hex4
-        lda #1
+        lda #2
         ldx #(hexbuf & $ffff)
         ldy #4
         cop #IO_WRITE
@@ -289,7 +330,7 @@ fail_err:
         sep #$20
         sta hexbuf & $ffff,x
         rep #$30
-        lda #1
+        lda #2
         ldx #(hexbuf & $ffff)
         ldy #1
         cop #IO_WRITE
@@ -313,7 +354,7 @@ LBR950: clc
         bcc LBR951
         lda #40
 LBR951: tay                     ; Y = count
-        lda #1
+        lda #2
         cop #IO_WRITE
         lda #(msg_sl & $ffff)
         ldx #msg_sl_len
@@ -321,7 +362,7 @@ LBR951: tay                     ; Y = count
         stz hex_ix & $ffff
         lda src_len & $ffff
         jsr hex4
-        lda #1
+        lda #2
         ldx #(hexbuf & $ffff)
         ldy #4
         cop #IO_WRITE
@@ -332,6 +373,15 @@ LBR951: tay                     ; Y = count
         ldx #msg_crlf_len
         jsr write_err
         lda #1
+        jmp asm_exit
+fail_capacity:
+        lda #(msg_capacity & $ffff)
+        ldx #msg_capacity_len
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #2
         jmp asm_exit
 
 ; The current line is retained in src_buf for diagnostics.
@@ -361,7 +411,7 @@ esl_c:  lda scan_pos & $ffff
         inc hex_ix & $ffff
         inc scan_pos & $ffff
         jmp esl_c
-esl_wr: lda #1
+esl_wr: lda #2
         ldx #(hexbuf & $ffff)
         ldy hex_ix & $ffff
         cop #IO_WRITE
@@ -2494,6 +2544,8 @@ ebv_done:
         clc
         rts
 ebv_full:
+        lda #1
+        sta capacity_error & $ffff
         sec
         rts
 
@@ -2644,7 +2696,7 @@ tfe_rstd:
         sta tok_len & $ffff
         jsr add_sym_val
         bcc LBR622
-        jmp tl_err
+        jmp tl_dup_equate
 LBR622:
         clc
         lda #0
@@ -2664,7 +2716,7 @@ LBR106:
 
         jsr add_symbol
         bcc LBR107
-        jmp tl_err
+        jmp tl_dup_label
 LBR107:
 
 tl_adv:
@@ -2682,6 +2734,32 @@ tl_not_label:
 tl_err:
         sec
         rts
+tl_dup_label:
+        jsr spool_cleanup_report
+        lda #(msg_duplicate_label & $ffff)
+        ldx #msg_duplicate_label_len
+        jsr write_err
+        lda #(tok_buf & $ffff)
+        ldx tok_len & $ffff
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+tl_dup_equate:
+        jsr spool_cleanup_report
+        lda #(msg_duplicate_equate & $ffff)
+        ldx #msg_duplicate_equate_len
+        jsr write_err
+        lda #(tok_buf & $ffff)
+        ldx tok_len & $ffff
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
 
 ; sym_x32: A = A * SYM_LEN (32); 16-bit mode, caller has index in A
 sym_x32:
@@ -4514,7 +4592,7 @@ write_err:
         phx
         tax
         ply
-        lda #1
+        lda #2
         cop #IO_WRITE
         rts
 
@@ -4534,6 +4612,12 @@ msg_long_line:
 msg_long_line_len = * - msg_long_line
 msg_cleanup:
         .byte "asm816: temporary cleanup failed", 13, 10
+msg_capacity:
+        .byte "asm816: capacity overflow"
+msg_capacity_len = * - msg_capacity
+msg_trace:
+        .byte "asm816: trace level "
+msg_trace_len = * - msg_trace
 msg_cleanup_len = * - msg_cleanup
 
 msg_trel_nomem:
@@ -4556,6 +4640,12 @@ msg_drel_full_len = * - msg_drel_full
 msg_asm:
         .byte "asm816: syntax or table error"
 msg_asm_len = * - msg_asm
+msg_duplicate_label:
+        .byte "asm816: duplicate label "
+msg_duplicate_label_len = * - msg_duplicate_label
+msg_duplicate_equate:
+        .byte "asm816: duplicate equate "
+msg_duplicate_equate_len = * - msg_duplicate_equate
 msg_line:
         .byte " line "
 msg_line_len = * - msg_line
@@ -4805,7 +4895,6 @@ dsfx25:
         jmp emit_byte_val
 
 
-        
 dsf_loc: jmp ds_fail
 
 .segment "DATA"
@@ -4820,6 +4909,11 @@ trel_allocated: .word 0
 sym_allocated: .word 0
 sym_scratch: .word 0
 overflow_site: .word 0
+capacity_error: .word 0
+trace_level: .word 0
+trace_argv: .word 0
+trace_argc: .word 0
+trace_digit: .byte 0
 src_len:     .word 0
 src_pos:     .word 0
 spool_fd:    .word 0

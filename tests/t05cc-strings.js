@@ -17,14 +17,16 @@ try {
   fs.writeFileSync(cmd, [
     "cc816 < /src/input.c > /tmp/input.s", "echo C$?",
     "asm816 < /tmp/input.s > /tmp/input.o65", "echo A$?",
-    "asm816 < /src/crt0.asm > /tmp/crt0.o65", "echo R$?",
+    "cpp -x asm -I /include -o /tmp/crt0.s /src/crt0.asm",
+    "asm816 < /tmp/crt0.s > /tmp/crt0.o65", "echo R$?",
     "ld816 /tmp/crt0.o65 /tmp/input.o65 > /o", "echo L$?",
     "cp /o /bin/ctest.x65", "ctest", "echo T$?", "echo STRINGEND", "",
   ].join("\n"));
   execFileSync("python3", ["tools/host/mksd.py", image, "8192",
     "bin/main.x65=build/sh.x65", "bin/sh.x65=build/sh.x65",
     "bin/cc816.x65=build/cc816.x65", "bin/asm816.x65=build/asm816.x65",
-    "bin/ld816.x65=build/ld816.x65", "bin/cp.x65=build/cp.x65", `src/input.c=${source}`,
+    "bin/ld816.x65=build/ld816.x65", "bin/cp.x65=build/cp.x65",
+    "bin/cpp.x65=build/cpp.x65", "include/syscalls.inc=src/include/syscalls.inc", `src/input.c=${source}`,
     "src/crt0.asm=src/libc/crt0.asm", `tmp/test.cmd=${cmd}`], { cwd: root });
   const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(image)));
   m.loadFlashPage0(fs.readFileSync(path.join(root, "build/kernel.bin")));

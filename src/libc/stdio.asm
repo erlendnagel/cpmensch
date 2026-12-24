@@ -3,6 +3,7 @@
 ;   puthex: A = u16 -> 4 hex digits on fd 1
 
         .segment "CODE"
+        .include "syscalls.inc"
 
 puts:
         stx $2a                 ; string DBR-off into DP temp
@@ -18,15 +19,23 @@ p_d:
         lda #1                  ; fd 1
         ldx $2a
         ldy $2c
-        cop #66                 ; IO_WRITE
+        cop #IO_WRITE
         lda #1
         ldx #(crlf & $ffff)
         ldy #2
-        cop #66                 ; IO_WRITE
+        cop #IO_WRITE
         rts
 
 puthex:
         sta $2c
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
         lsr a
         lsr a
         lsr a
@@ -63,7 +72,7 @@ ph_w:
         lda #1
         ldx #(chbyte & $ffff)
         ldy #1
-        cop #66                 ; IO_WRITE
+        cop #IO_WRITE
         pla
         rts
 

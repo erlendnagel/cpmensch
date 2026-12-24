@@ -3,6 +3,7 @@
         .p816
         .smart on
         .segment "CODE"
+        .include "syscalls.inc"
         .global __sclose, __sread, __swrite, __sseek, __sdup, __spipe, __serrno, __snonblock
 
 __serrno:
@@ -31,7 +32,7 @@ __snonblock:
 
 __sclose:
         lda 3,s
-        cop #62
+        cop #IO_CLOSE
         bcc sclose_ok
         jmp io_error
 sclose_ok:
@@ -53,7 +54,7 @@ __sread:
         plb
         rep #$30
         lda 8,s
-        cop #64
+        cop #IO_READ
         tax
         plb
         txa
@@ -65,7 +66,7 @@ sread_image:
         lda 5,s
         tax
         lda 7,s
-        cop #64
+        cop #IO_READ
         bcs io_error
         rts
 
@@ -84,7 +85,7 @@ __swrite:
         plb
         rep #$30
         lda 8,s
-        cop #66
+        cop #IO_WRITE
         tax
         plb
         txa
@@ -96,7 +97,7 @@ swrite_image:
         lda 5,s
         tax
         lda 7,s
-        cop #66
+        cop #IO_WRITE
         bcs io_error
         rts
 
@@ -107,7 +108,7 @@ __sseek:
         lda 5,s
         tax
         lda 7,s
-        cop #68
+        cop #IO_SEEK
         bcs io_error
         lda #0
         rts
@@ -116,12 +117,12 @@ __sdup:
         lda 3,s
         tax
         lda 5,s
-        cop #72
+        cop #IO_DUP
         bcs io_error
         rts
 
 __spipe:
-        cop #74
+        cop #IO_PIPE
         bcs io_error
         sta $02
         lda 3,s

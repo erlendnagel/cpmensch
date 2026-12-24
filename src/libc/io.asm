@@ -7,10 +7,7 @@
 ;   read:  A = fd, X = buf, Y = len    -> A = bytes read
 ;   write: A = fd, X = buf, Y = len    -> A = bytes written
 
-IO_OPEN  = 60
-IO_CLOSE = 62
-IO_READ  = 64
-IO_WRITE = 66
+        .include "syscalls.inc"
 
         .segment "CODE"
 

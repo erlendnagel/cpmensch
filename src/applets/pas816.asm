@@ -7,12 +7,7 @@
         .p816
         .smart  on
 
-PROC_EXIT  = 4
-IO_READ    = 64
-IO_WRITE   = 66
-IO_OPEN    = 60
-IO_CLOSE   = 62
-IO_DUP     = 72
+        .include "syscalls.inc"
 O_RDONLY   = $0001
 
 MAX_SRC    = 2048
@@ -3952,9 +3947,7 @@ hdr_prolog:
         .byte "        .setcpu ", 34, "65816", 34, 13, 10
         .byte "        .p816", 13, 10
         .byte "        .smart  on", 13, 10, 13, 10
-        .byte "PROC_EXIT = 4", 13, 10
-        .byte "IO_READ   = 64", 13, 10
-        .byte "IO_WRITE  = 66", 13, 10, 13, 10
+        .byte "        .include ", 34, "syscalls.inc", 34, 13, 10
         .byte "        .segment ", 34, "CODE", 34, 13, 10
         .byte "start:", 13, 10
         .byte "        clc", 13, 10

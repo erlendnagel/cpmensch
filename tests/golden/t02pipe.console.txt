@@ -16,7 +16,7 @@ RC LINE 5
 /> echo x|cat|cat
 x
 /> cat /src/libc_io.asm|wc
-61 253 1664
+58 243 1640
 /> echo x|cat|cat
 x
 /> echo x|cat

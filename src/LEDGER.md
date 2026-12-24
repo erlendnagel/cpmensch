@@ -3262,3 +3262,226 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - The tradeoff is accepted: bank-0 RAM is packed through $7FFF with no
   stack/pool growth headroom. The future lever remains moving bulk
   CACHE_DAT/KSCRATCH_POOL to a far kernel bank using absolute-long access.
+
+## D178 — Single-source every syscall signature (2026-12-24)
+
+- Symptom: syscall numbers were duplicated across kernel, libc, applets,
+  assembler and test sources. A heap/CRT signature audit could change one
+  copy while leaving the dispatch table or ABI wrappers inconsistent.
+- Fix: add `src/include/syscalls.inc` with the complete process, IPC,
+  memory and I/O signature table. KJTAB, libc, applets, test assembly and
+  the assembler now include this file; executable `cop` instructions and
+  syscall constant definitions use names, and the host syscall builder
+  verifies the include values. The tripwire is the absence of literal
+  syscall signatures outside the include.
+
+## D179 — fd 2 diagnostics and exit-code taxonomy (2026-12-24)
+
+- Standard error is normative on fd 2: shell startup duplicates fd 1 to
+  fd 2 as the unredirected console fallback, and pipeline stages inherit
+  that channel. Diagnostics do not enter fd 1 or stdout.
+- Program exit statuses are classified as `1` syntax, `2` capacity, and
+  `3` I/O. asm816 allocation and table/output overflow failures use
+  capacity and exit 2; I/O failures use 3; syntax and named duplicate
+  label/equate failures use 1. asm816 writes diagnostics to fd 2.
+- The only preapproved golden/test edit for this commit is
+  `tests/t05asm-self.js`: overflow now reports via the transcript and
+  expects exit 2. No golden file changed.
+
+## D180 — Additive -v tracing and dstrace capability (2026-12-24)
+
+- Tracing is opt-in and default off. asm816 recognizes `-v`, `-v1`, and
+  `-v2` and writes trace status to fd 2 only when selected; ordinary
+  assembly output and goldens are unchanged.
+- The shell exposes `dstrace +`, `dstrace 2`, and `dstrace -`; the kernel
+  IO_CTL extension carries the corresponding trace level, resets counters,
+  and gates heap syscall trace output. Pipeline stages emit their
+  protocol trace on fd 2 and do not alter stdout.
+
+## D181 — Hygiene riders and mem/ps smoke coverage (2026-12-24)
+
+- Correct `puthex`'s high-nibble extraction so the first hex digit no
+  longer duplicates bits 4-7. The preapproved `t05lib.console.txt`
+  consequence is updated for the rendered pointer.
+- Change archive malformed-input reporting from generic `i/o error` to
+  `ar: malformed object` while retaining `i/o error` for actual I/O paths.
+- Correct the stale crt0 entry comment to state that DBR is the child image
+  bank rather than DBR=0.
+- Add `tests/t06memps.js` smoke coverage for `mem` and `ps`; it is wired
+  into rebuild.sh and uses no golden output.
+
+## D182 — asm816 host-assembler branch-range fix and fragility scan (2026-12-24)
+
+- Host-assembler range error: `src/applets/asm816.asm:302` was a short
+  `bne fail_capacity` whose target was pushed beyond ±127 bytes by the
+  observability insertions. Replace it only with
+  `beq fc_ok / jmp fail_capacity / fc_ok:`; no source or golden data changed
+  at the site beyond this range fix.
+- Read-only fragility scan: no short branch in asm816 was within 10 source
+  lines of a nearby target; the closest-by-source-gap candidates with
+  forward targets are `1137 bcs dseg_fail` (+56), `1139 bne dseg_fail`
+  (+54), `3153 beq pt_end` (+52), `4278 bcs eoo_flush` (+50), and
+  `3155 beq pt_end` (+50). This source-gap scan is conservative; exact
+  byte offsets remain the ca65/target CI concern.
+
+## D183 — Preprocess assembly includes on target (2026-12-24)
+
+- `cpp -x asm` now recognizes `.include` in addition to `%include` and
+  `#include`, routing all three spellings through the existing include
+  handler with no flag. Non-include assembler directives remain pass-through;
+  C mode is unchanged.
+- The target syscall bootstrap preprocesses its four libc assembly inputs
+  before asm816 and stages both cpp.x65 and `/include/syscalls.inc`.
+  Include-dependent on-target crt0 and libc test paths use the same
+  preprocessor. Host applet assembly remains ca65-direct.
+- `t05asm-self` now compares cpp-flattened self-assembly to the ca65-built
+  binary and asserts cpp success; rebuild.sh runs that acceptance five
+  times. No golden changes. cpp is the first non-C source-language customer
+  of the P0 preprocessor.
+
+## D184 — Close asm-include and bootstrap status gaps (2026-12-24)
+
+- Fixed the inverted carry branch in cpp's asm-mode dot-directive detector:
+  `.include` now reaches the shared include handler, while other assembler
+  dot directives pass through.
+- The syscall bootstrap now gates each asm816 invocation on cpp success and
+  reports the gated command's status. A cpp failure therefore skips assembly
+  and makes the host stage's existing result-marker check fail instead of
+  accepting an empty object/archive. This closes a vacuous-success hole.
+
+## D185 — Guard repeated syscall-header inclusion (2026-12-24)
+
+- nm's target build reported duplicate syscall equates whose previous
+  definitions point to the same `src/include/syscalls.inc` lines, identifying
+  repeated include expansion rather than cc816-generated equates.
+- Guarded the header with `.ifndef` / `.define` / `.endif` and extended cpp
+  asm-mode directive recognition for those three dot spellings. ca65 handles
+  the guard natively; cpp consumes it before target assembly, leaving only the
+  shared equates in both assembler inputs.
+
+## D186 — Fix syscall-header guard for ca65 (2026-12-24)
+
+- Symptom: PR copilot/observability-pr2 CI failed in the host ca65 build of
+  `t05libref.asm` (which includes `syscalls.inc` four times: directly and via
+  libc/io.asm, mem.asm, stdio.asm) with `Expected an identifier but found
+  'end-of-line'` on the `.ifndef` line, then `macro ... already defined` and
+  `Symbol ... is already defined` for every equate.
+- Root cause: the D185 guard cannot work in ca65. ca65 `.ifndef` tests the
+  symbol table (equates) via ParseAnySymName/SymIsDef, but `.define` creates a
+  macro in a separate namespace, and ca65's tokenizer expands define-style
+  macros even inside `.ifndef` arguments (NextRawTok -> FindDefine ->
+  MacExpandStart; only DoDefine disables that expansion). On second inclusion
+  the empty `_CPMENSCH_SYSCALLS_INC` macro expands away, the `.ifndef`
+  argument vanishes, the condition stays true, and the body is re-emitted.
+  On-target cpp was never broken: its `.ifndef` checks its own macro table, so
+  the `.define` guard already worked there (verified in the emulator).
+- Fix: nested guard in `src/include/syscalls.inc` only. An outer equate guard
+  (`_CPMENSCH_SYSCALLS_INC = 1`) serves ca65 and an inner `.define` macro guard
+  (`_CPMENSCH_SYSCALLS_INC_CPP`) serves cpp; on re-inclusion each rests inside
+  the other's false branch, so neither tool re-evaluates the other's guard
+  argument at true state. Two distinct names are required so the equate line is
+  not poisoned by the macro of the same name. cpp.asm is unchanged.
+- Regression check: host ca65/ld65 assemble+link the exact failing
+  `t05libref.asm` and a triple-include TU cleanly, and all applets plus the
+  kernel still assemble; on-target cpp emits each equate exactly once in both
+  sequential and nested include scenarios (asm816 accepts the result).
+  `tools/host/build-syscall.js` still parses the 25 equates (the `_`-prefixed
+  guard equate does not match its `[A-Z]` ledger regex).
+
+## D187 — Regenerate t02pipe golden for refactored io.asm (2026-12-24)
+
+- Symptom: with D186 unblocking the host build, CI advanced to `t02pipe`, which
+  failed byte-exact compare: `cat /src/libc_io.asm | wc` printed `58 243 1640`
+  but the golden expected `61 253 1664`.
+- Root cause: the PR's hygiene refactor replaced four literal equates in
+  `src/libc/io.asm` with `.include "syscalls.inc"` (net -3 lines / -24 bytes),
+  changing the file's wc signature; `tests/golden/t02pipe.console.txt` was not
+  regenerated. Not related to the D186 guard (verified the guard is
+  assembly-neutral: old vs new guard give byte-identical on-target output).
+- Fix: regenerated the golden by running the on-target test in the emulator and
+  capturing the console; verified byte-identical to a capture from the canonical
+  full `tools/host/build.sh` image. Only the wc line changed.
+- Note: the PR has further pre-existing failures from its own later asm816/ar
+  commits (stale `t05lib`/`t05err` goldens and real `t05asm-*`/`t05bigarchive`
+  errors) that surface now that the build progresses; those are separate from
+  this guard/golden work.
+
+## D188 — Update t05asm-capacity exit codes for D-taxon (2026-12-24)
+
+- Symptom: CI failed `t05asm-capacity` (tests/t05asm-capacity.js:55) after
+  D186/D187 let the build progress; the console assert expected exit `1`
+  (`D1`/`H1`/`F1`) for asm816 table-overflow errors but asm816 returned `2`.
+- Root cause: commit 65e008a intentionally redefined the exit taxonomy
+  (doc/asm816.MD: `1`=syntax/symbol error, `2`=capacity/table overflow,
+  `3`=I/O), reclassifying table-overflow as a capacity error. The test's
+  hardcoded exit codes were not updated; the error messages (golden
+  t05asm-capacity.txt) are unchanged and still match.
+- Fix: updated the hardcoded expectations `D1`/`H1`/`F1` -> `D2`/`H2`/`F2` in
+  tests/t05asm-capacity.js. Verified `node tests/t05asm-capacity.js` PASSes
+  locally against the canonical full build (including the reloc-table
+  assertions). Test maintenance for the PR's intentional change; not a
+  regression and unrelated to the D186 guard.
+
+## D189 — Update t05asm-self console sequence for fd-2 diagnostics (2026-12-24)
+
+- Symptom: CI failed `t05asm-self` (tests/t05asm-self.js:52) after D188; the
+  contiguous console-sequence check expected `O0\r\nE2\r\nF0...` but the
+  transcript had `O0\r\nasm816: capacity overflow\r\nE2\r\nF0...`.
+- Root cause: commit 65e008a moved asm816 diagnostics to fd 2 (stderr), so the
+  overflow diagnostic now appears on the console between the `O0` and `E2`
+  echoes, breaking the test's contiguous-match expectation. The test already
+  asserted the diagnostic's presence separately; only the contiguous sequence
+  was stale. Self-assembly itself still succeeds (S0) and byte-compares pass.
+- Fix: inserted `asm816: capacity overflow\r\n` into the expected sequence.
+  Verified `node tests/t05asm-self.js` PASSes locally (18263 self-assembled
+  bytes byte-exact) against the canonical full build; local transcript matches
+  CI byte-for-byte. Test maintenance for the PR's intentional change.
+
+## D190 — Regenerate t05lib golden for asm816 layout shift (2026-12-24)
+
+- Symptom: `t05lib` byte-exact console compare failed after the PR's asm816
+  changes: the printed heap pointer changed from `06AD` to `06B5`.
+- Root cause: asm816 code-size changes moved the `malloc(100)` result printed
+  by `tests/input/t05lib.asm`; libc output, CRC, `LIB OK`, and `DONE` were
+  unchanged. The golden was stale, not a syscall-guard regression.
+- Fix/regression: captured a fresh on-target console from the canonical
+  `build/sd.img` and `build/kernel.bin`, regenerated
+  `tests/golden/t05lib.console.txt`; `node tests/t05lib.js` PASS (696 bytes,
+  120000000 steps).
+
+## D191 — Regenerate t05err golden for concise duplicate diagnostics (2026-12-24)
+
+- Symptom: `t05err` failed its byte-exact console compare (797 actual bytes vs
+  846 expected) at the duplicate-label case in `/tmp/t05dup.asm`.
+- Root cause: the PR gives duplicate labels a dedicated concise fd-2 diagnostic
+  (`asm816: duplicate label A`) instead of the old generic verbose syntax/table
+  report. The golden still contained the old five-line report; all other
+  console bytes were unchanged.
+- Fix/regression: regenerated `tests/golden/t05err.console.txt` from a fresh
+  emulator capture using the test's input and 30000000-step budget;
+  `node tests/t05err.js` PASS (797 console bytes byte-exact).
+
+## D192 — Update t05asm-stream for fd-2 diagnostics and capacity exits (2026-12-24)
+
+- Symptom: `t05asm-stream` stopped at missing `O1`; its diagnostic checks read
+  redirected output files and expected the old verbose duplicate-label report.
+- Root cause: asm816 now writes diagnostics to fd 2 (the emulator console),
+  classifies an overlong source line as capacity error exit 2 (`O2`), and uses
+  the concise duplicate-label diagnostic. The test still asserted the old fd-1
+  file routing, exit 1, and diagnostic format.
+- Fix/regression: updated only those expectations to inspect the console
+  transcript, expect `O2`, and match the current diagnostics. `node
+  tests/t05asm-stream.js` PASS (112088 source bytes, 300000000 steps), including
+  output byte comparisons and spool-cleanup checks.
+
+## D193 — Update t05bigarchive for ar error taxonomy (2026-12-24)
+
+- Symptom: `t05bigarchive` missed `B2` and `P2`; the console reported `B1` after
+  `ar: malformed object` for a truncated archive and `P3` after `ar: i/o error`
+  for the escape-path extraction case.
+- Root cause: commit a94bf40 split ar's fatal exits into malformed/usage exit 1
+  and I/O exit 3, while the test retained the old universal exit-2 expectation.
+  The `I2`/`U2` ld816 expectations were already correct.
+- Fix/regression: changed only `B2` -> `B1` and `P2` -> `P3`. `node
+  tests/t05bigarchive.js` PASS (147072 archive bytes, 140000000 steps), including
+  every extraction/relink byte comparison and the 64-KiB index assertion.

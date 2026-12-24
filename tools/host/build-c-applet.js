@@ -22,7 +22,8 @@ try {
     "echo C$?",
     "asm816 < /tmp/input.s > /tmp/input.o65",
     "echo A$?",
-    "asm816 < /src/crt0.asm > /tmp/crt0.o65",
+    "cpp -x asm -I /include -o /tmp/crt0.s /src/crt0.asm",
+    "asm816 < /tmp/crt0.s > /tmp/crt0.o65",
     "echo R$?",
     "ld816 /tmp/crt0.o65 /tmp/input.o65 /lib/syscall.a65 > /o",
     "echo L$?",
@@ -35,6 +36,7 @@ try {
     "bin/cpp.x65=build/cpp.x65", "bin/ld816.x65=build/ld816.x65", `src/input.c=${source}`,
     "src/crt0.asm=src/libc/crt0.asm", "lib/syscall.a65=build/syscall.a65",
     "include/errno.h=src/include/errno.h", "include/fcntl.h=src/include/fcntl.h",
+    "include/syscalls.inc=src/include/syscalls.inc",
     `tmp/build.cmd=${cmd}`], { cwd: root, stdio: "pipe" });
 
   const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(image)));

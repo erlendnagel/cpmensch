@@ -6,11 +6,7 @@
         .p816
         .smart  on
 
-PROC_EXIT = 4
-IO_OPEN   = 60
-IO_CLOSE  = 62
-IO_READ   = 64
-IO_WRITE  = 66
+        .include "syscalls.inc"
 O_RDONLY  = $0001
 MIN_RUN   = 4
 MAX_MIN_RUN = 256             ; -n cap: runbuf must hold min_run bytes

@@ -12,7 +12,7 @@ SHELL UP
 RC LINE 4
 RC LINE 5
 /> /tmp/tl.cmd
-A6ADCP/MENSCH libc ok
+06B5CP/MENSCH libc ok
 LIB OK
 
 989F0A83

@@ -7,11 +7,7 @@
         .p816
         .smart  on
 
-PROC_NEW   = 0
-PROC_WAIT  = 2
-PROC_EXIT  = 4
-MEM_INFO   = 44
-IO_WRITE   = 66
+        .include "syscalls.inc"
 ; CYCLES: canvas 26c target is 10k; the committed check-in value is 20 —
 ; beyond ~20 spawns the pre-existing k_block_at/cop_resume corruption
 ; (ledger D25, D29 known issue) loses the parent from the run queue.
