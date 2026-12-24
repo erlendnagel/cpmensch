@@ -963,8 +963,8 @@ KJTAB:  .word k_new, k_wait, k_exit, k_yield        ; 0,2,4,6
         .word kop_enosys, kop_enosys                 ; 16,18
         .word k_rendz, k_note, kop_enosys, kop_enosys ; 20,22,24,26
         .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 28-38
-        .word k_sbrk, k_shrink, k_sbrkb, k_shrinkb   ; 40,42,44,46
-        .word k_procstat, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 48-58
+        .word k_sbrk, k_shrink, k_meminfo, kop_enosys ; 40,42,44,46
+        .word k_procstat, k_sbrkb, k_shrinkb, kop_enosys, kop_enosys, kop_enosys ; 48-58
         .word k_open, k_close, k_read, k_write, k_seek, k_ctl, k_dup, k_pipe ; 60-74
         .word k_chdir, k_getwd, kop_enosys, kop_enosys ; 76-82
         .word kop_enosys, kop_enosys                 ; 84,86
@@ -3211,7 +3211,7 @@ ks_diag_text: .byte "k_sbrk: need ",0
 ks_diag_middle: .byte " contiguous, largest run ",0
 ks_diag_free: .byte ", free ",0
 
-k_sbrkb:                        ; sig 44: near break from P_IMGEND
+k_sbrkb:                        ; sig 50: near break from P_IMGEND
         bne kb_grow
         jmp kb_query
 kb_grow:
@@ -3250,7 +3250,7 @@ kb_nomem:
         sec
         rts
 
-k_shrinkb:                      ; sig 46: clamp break to P_IMGEND
+k_shrinkb:                      ; sig 52: clamp break to P_IMGEND
         beq kb_sh_done
         sta K_P0
         ldx K_CUR

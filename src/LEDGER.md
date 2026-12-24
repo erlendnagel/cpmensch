@@ -1837,8 +1837,9 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - The PCB reserves P_NBREAK/P_IMGEND for the libc break and seeds both from
   PROC_NEW's image end. P_RESERVED remains untouched.
 - MEM_SBRK/MEM_SHRINK remain the far bank allocator surface at 40/42.
-  MEM_SBRKB/MEM_SHRINKB operate at 44/46, clamp to
-  P_IMGEND, and never cross the task bank top.
+  The original 44/46 assignment for MEM_SBRKB/MEM_SHRINKB was erroneous;
+  D106A corrects it to 50/52. The near break clamps to P_IMGEND and never
+  crosses the task bank top.
 - asm816 coalesces the two 32 KB symbol-name requests into one 64 KB far
   request and has no exit-side MEM_SHRINK calls. libc routes malloc/free
   growth and shrink through SBRKB/SHRINKB and captures m_grow's returned
@@ -1901,6 +1902,65 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   associated acceptance-test changes remain queued for the observability PR.
 - Shell startup duplicates the console to fd 2 and the loader inherits it;
   t02fd2 verifies both child output streams reach the console.
+
+## D106A — restore MEM_INFO and enumerate syscall consumers
+
+- The near pair was mistakenly assigned 44/46 despite the design's 41/43
+  intent. 44 collided with MEM_INFO, breaking t01soak's final line, mem,
+  and ps; t01soak was skipped in intermediate suite runs, so those commits
+  were not verified green. Main rejects every odd signature before dispatch:
+  41/43 are unavailable. Use the next verified-free even slots 50/52 for
+  SBRKB/SHRINKB; restore MEM_INFO at 44 and ENOSYS at 46.
+- mem and ps had no dedicated suite smoke tests; add both in the
+  observability PR. Promote a shared syscall-constants include to the top
+  of that PR's rider list: this collision demonstrates why it is needed.
+- With the same minimal shell image, branch `mem` and `ps` output matched
+  main byte-for-byte, both exiting 0. `mem` reported 880/1024 KB free,
+  4 slots used and 28 free, region base 128 and length 64 KB. `ps`
+  reported 4 live tasks, 28 free slots, pid 6/ppid 4, and the same five
+  task records (pids 1, 2, 3, 4 and 6) as main.
+- t01soak passed byte-exact in 1,179,648 steps, equal to main. t05lib
+  passed unchanged; its actual malloc pointer remained $02:06AD, verified
+  in-process with write/read-back and bounds checks. All 44 `tests/t*.js`
+  passed; t05asm-self also passed five consecutive runs.
+- Full direct COP consumer inventory follows. Applet names are under
+  `src/applets/` with `.asm`; other paths are relative to the repository.
+  Generated source strings and test fixtures are included; libc wrappers'
+  C callers use the wrapper rather than issuing COP directly.
+
+| Sig | Handler | Direct consumers |
+| --- | --- | --- |
+| 0 | PROC_NEW | make; libc/syspath; shell/sh; tests/t01race, t01soak |
+| 2 | PROC_WAIT | make; libc/sysproc; shell/sh; tests/t01soak |
+| 4 | PROC_EXIT | ar, asm816, cat, cc816, cp, cpp, crc32, date, fd2test, fsck, hd, head, hello, ld816, ls, make, mem, mkdir, mv, pas816, ps, rm, rmdir, sleep, strings, strip, tail, type, wc; libc/crt0, sysproc; shell/sh; tests/input/t05ld1, t05lib; tests/t01cut, t01race, t01soak, t02mtime |
+| 6 | PROC_YIELD | ar, ld816; kernel/kmain; libc/sysproc |
+| 8 | PROC_SLEEP | sleep; libc/sysproc |
+| 10 | PROC_RFORK | none |
+| 12 | PROC_GETPID | asm816, ps; libc/sysproc |
+| 20 | IPC_RENDZ | none |
+| 22 | IPC_NOTE | none |
+| 40 | MEM_SBRK | asm816 |
+| 42 | MEM_SHRINK | none |
+| 44 | MEM_INFO | mem, ps; tests/t01soak |
+| 48 | PROC_STAT | ps |
+| 50 | MEM_SBRKB | libc/mem |
+| 52 | MEM_SHRINKB | libc/mem |
+| 60 | IO_OPEN | ar, asm816, cat, cp, cpp, crc32, date, fsck, hd, head, ld816, ls, make, mv, pas816, strings, strip, tail, type; libc/io, syspath; shell/sh; tests/input/sys816; tests/t01cut, t01race, t02mtime |
+| 62 | IO_CLOSE | ar, asm816, cp, cpp, date, fsck, head, ld816, make, mv, pas816, strings, strip, tail, type; libc/io, sysio; shell/sh; tests/input/sys816; tests/t01cut, t01race, t02mtime |
+| 64 | IO_READ | ar, asm816, cat, cc816, cp, cpp, crc32, date, fsck, hd, head, ld816, make, mv, pas816, strings, strip, tail, wc; libc/io, pasrt, sysio; shell/sh; tests/input/sys816; tests/t02mtime |
+| 66 | IO_WRITE | ar, asm816, cat, cc816, cp, cpp, crc32, date, fd2test, fsck, hd, head, hello, ld816, ls, make, mem, mkdir, mv, pas816, ps, rm, rmdir, sleep, strings, strip, tail, type, wc; libc/io, pasrt, stdio, sysio; shell/sh; tests/input/sys816; tests/t01cut, t01race, t01soak, t02mtime |
+| 68 | IO_SEEK | ar, asm816, ld816; libc/sysio; tests/t02mtime |
+| 70 | IO_CTL | asm816, ls, make, mkdir, mv, rm, rmdir; libc/sysdir, syspath; shell/sh; tests/input/sys816; tests/t01race |
+| 72 | IO_DUP | pas816; libc/sysio; shell/sh |
+| 74 | IO_PIPE | libc/sysio; shell/sh |
+| 76 | IO_CHDIR | make; libc/syspath; shell/sh |
+| 78 | IO_GETWD | ls; libc/sysdir; tests/input/sys816 |
+
+- In the inventory, `libc/foo` means `src/libc/foo.asm`, `shell/sh` means
+  `src/shell/sh.asm`, and extensionless test names mean `.asm` under
+  `tests/input/` or `.t65` under `tests/`. Remaining table entries are
+  ENOSYS: 14-18, 24-38, 46, 54-58 and 80-86 (even values); all odd
+  signatures are rejected. No other dispatch entry differs from main.
 
 ## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
 
