@@ -3348,3 +3348,13 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   reports the gated command's status. A cpp failure therefore skips assembly
   and makes the host stage's existing result-marker check fail instead of
   accepting an empty object/archive. This closes a vacuous-success hole.
+
+## D185 — Guard repeated syscall-header inclusion (2026-12-24)
+
+- nm's target build reported duplicate syscall equates whose previous
+  definitions point to the same `src/include/syscalls.inc` lines, identifying
+  repeated include expansion rather than cc816-generated equates.
+- Guarded the header with `.ifndef` / `.define` / `.endif` and extended cpp
+  asm-mode directive recognition for those three dot spellings. ca65 handles
+  the guard natively; cpp consumes it before target assembly, leaving only the
+  shared equates in both assembler inputs.

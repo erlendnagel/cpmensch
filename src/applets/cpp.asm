@@ -1775,6 +1775,12 @@ idc_asm_dot:
         bcs idc_dot_no
         jsr cmp_kw_include
         bcs idc_dot_yes
+        jsr cmp_kw_ifndef
+        bcs idc_dot_yes
+        jsr cmp_kw_define
+        bcs idc_dot_yes
+        jsr cmp_kw_endif
+        bcs idc_dot_yes
 idc_dot_no:
         pla
         sta line_lead_idx

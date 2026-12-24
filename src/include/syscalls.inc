@@ -1,6 +1,9 @@
 ; CP/Mensch syscall signatures (cop #SIG).
 ; Every source and test tool must use these names, never literal signatures.
 
+.ifndef _CPMENSCH_SYSCALLS_INC
+.define _CPMENSCH_SYSCALLS_INC
+
 ; Process
 PROC_NEW     = 0
 PROC_WAIT    = 2
@@ -33,3 +36,5 @@ IO_DUP       = 72
 IO_PIPE      = 74
 IO_CHDIR     = 76
 IO_GETWD     = 78
+
+.endif
