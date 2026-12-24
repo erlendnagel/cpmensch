@@ -3881,7 +3881,8 @@ trel_store16:
         plb
         rep #$30
         pla
-        sta a:$0000,x
+        .byte $9d
+        .word $0000
         plb
         rts
 trel_store8:
@@ -3894,7 +3895,8 @@ trel_store8:
         rep #$30
         pla
         sep #$20
-        sta a:$0000,x
+        .byte $9d
+        .word $0000
         rep #$30
         plb
         rts
@@ -4318,7 +4320,8 @@ eoo_load16:
         pha
         plb
         rep #$30
-        lda a:$0000,x
+        .byte $bd
+        .word $0000
         plb
         rts
 eoo_load8:
@@ -4327,7 +4330,8 @@ eoo_load8:
         lda eoo_bank & $ffff
         pha
         plb
-        lda a:$0000,x
+        .byte $bd
+        .word $0000
         rep #$30
         and #$00ff
         plb

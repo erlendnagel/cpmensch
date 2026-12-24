@@ -1869,6 +1869,23 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   first hex digit; ar's "i/o error" can indicate malformed input; crt0's
   DBR=0 comment is stale; yield/resume DBR handling needs a separate audit.
 
+## D104 — asm816 absolute-indexed accessor encodings
+
+- The on-target assembler encodes `a:$0000,x` as absolute-long bank 00,
+  unlike the host assembler's DBR-relative absolute,X encoding. This latent
+  defect in four far-table accessors was masked by the heap defect. The
+  accessors now explicitly encode STA as 9D 00 00 and LDA as BD 00 00.
+  The WDC programming manual specifies these encodings on pages 401 and 363.
+- Follow-up, outside this PR: make the encoder honor `a:` or document it as
+  unsupported, with a separate assessment of affected goldens.
+- Before this change, a tree grep of numeric `a:$...` occurrences in asm,
+  inc and C files found 94: asm816 4, cc816 9, cpp 27, ld816 15, kmain 17,
+  crt0 2, string 1, sysdir 4, syspath 1, tests/input/sys816 14. Another
+  604 symbolic `a:name` occurrences are in kmain. These counts include
+  comments and emitted strings, not just instructions. cc816 emits `a:`
+  syntax, so the C pipeline needs a separate semantic audit; some emitted
+  bank-0 long accesses may be intentional.
+
 ## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
 
 - eoo_trel (obj trailer emission) ran with M=8-bit: eoo_unl's sym_flags probe
