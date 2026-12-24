@@ -1893,6 +1893,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   syntax, so the C pipeline needs a separate semantic audit; some emitted
   bank-0 long accesses may be intentional.
 
+## D105A — asm816 allocation-failure diagnostics
+
+- The relocation and symbol-table ENOMEM diagnostics use fd 2 and exit 2.
+  Other errors, including the combined syntax/overflow diagnostic, retain
+  their existing fd 1 and exit 1 behavior. Broader error taxonomy and its
+  associated acceptance-test changes remain queued for the observability PR.
+- Shell startup duplicates the console to fd 2 and the loader inherits it;
+  t02fd2 verifies both child output streams reach the console.
+
 ## D100 — asm816 obj-mode: two latent bugs found by the step-6a pipeline (2026-12-06)
 
 - eoo_trel (obj trailer emission) ran with M=8-bit: eoo_unl's sym_flags probe

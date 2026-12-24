@@ -90,8 +90,8 @@ start:
 trel_alloc_fail:
         lda #(msg_trel_nomem & $ffff)
         ldx #msg_trel_nomem_len
-        jsr write_err
-        lda #1
+        jsr write_alloc_err
+        lda #2
         jmp asm_exit
 trel_alloc_ok:
         lda #1
@@ -101,8 +101,8 @@ trel_alloc_ok:
 sym_alloc_fail:
         lda #(msg_sym_nomem & $ffff)
         ldx #msg_sym_nomem_len
-        jsr write_err
-        lda #1
+        jsr write_alloc_err
+        lda #2
         jmp asm_exit
 sym_alloc_ok:
 
@@ -4514,7 +4514,15 @@ write_err:
         phx
         tax
         ply
-        lda #1                  ; fd 1: child fd-2 writes do not reach the console yet (D80)
+        lda #1
+        cop #IO_WRITE
+        rts
+
+write_alloc_err:
+        phx
+        tax
+        ply
+        lda #2
         cop #IO_WRITE
         rts
 
