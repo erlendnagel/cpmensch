@@ -299,7 +299,9 @@ asm_exit:
 fail_err:
         jsr spool_cleanup_report
         lda capacity_error & $ffff
-        bne fail_capacity
+        beq fc_ok
+        jmp fail_capacity
+fc_ok:
         lda #(msg_asm & $ffff)
         ldx #msg_asm_len
         jsr write_err

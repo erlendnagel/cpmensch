@@ -3309,3 +3309,17 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   bank rather than DBR=0.
 - Add `tests/t06memps.js` smoke coverage for `mem` and `ps`; it is wired
   into rebuild.sh and uses no golden output.
+
+## D182 — asm816 host-assembler branch-range fix and fragility scan (2026-12-24)
+
+- Host-assembler range error: `src/applets/asm816.asm:302` was a short
+  `bne fail_capacity` whose target was pushed beyond ±127 bytes by the
+  observability insertions. Replace it only with
+  `beq fc_ok / jmp fail_capacity / fc_ok:`; no source or golden data changed
+  at the site beyond this range fix.
+- Read-only fragility scan: no short branch in asm816 was within 10 source
+  lines of a nearby target; the closest-by-source-gap candidates with
+  forward targets are `1137 bcs dseg_fail` (+56), `1139 bne dseg_fail`
+  (+54), `3153 beq pt_end` (+52), `4278 bcs eoo_flush` (+50), and
+  `3155 beq pt_end` (+50). This source-gap scan is conservative; exact
+  byte offsets remain the ca65/target CI concern.
