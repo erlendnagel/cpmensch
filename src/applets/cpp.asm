@@ -1774,7 +1774,7 @@ idc_asm_dot:
         jsr parse_dir_keyword
         bcs idc_dot_no
         jsr cmp_kw_include
-        bcc idc_dot_yes
+        bcs idc_dot_yes
 idc_dot_no:
         pla
         sta line_lead_idx

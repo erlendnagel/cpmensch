@@ -3338,3 +3338,13 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   binary and asserts cpp success; rebuild.sh runs that acceptance five
   times. No golden changes. cpp is the first non-C source-language customer
   of the P0 preprocessor.
+
+## D184 — Close asm-include and bootstrap status gaps (2026-12-24)
+
+- Fixed the inverted carry branch in cpp's asm-mode dot-directive detector:
+  `.include` now reaches the shared include handler, while other assembler
+  dot directives pass through.
+- The syscall bootstrap now gates each asm816 invocation on cpp success and
+  reports the gated command's status. A cpp failure therefore skips assembly
+  and makes the host stage's existing result-marker check fail instead of
+  accepting an empty object/archive. This closes a vacuous-success hole.

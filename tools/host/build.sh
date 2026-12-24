@@ -53,21 +53,18 @@ for a in src/applets/*.asm src/shell/*.asm; do
 done
 # Bootstrap the shipped library with the native assembler and archiver.
 cat > build/syscall-build.cmd <<'CMDEOF'
-cpp -x asm -I /include -o /tmp/io.s /src/sysio.asm
-asm816 < /tmp/io.s > /tmp/io.o65
+cd /tmp
+if cpp -x asm -I /include -o i.i i.asm {asm816 < i.i > i.o;}
 echo I$?
-cpp -x asm -I /include -o /tmp/path.s /src/syspath.asm
-asm816 < /tmp/path.s > /tmp/path.o65
+if cpp -x asm -I /include -o p.i p.asm {asm816 < p.i > p.o;}
 echo P$?
-cpp -x asm -I /include -o /tmp/dir.s /src/sysdir.asm
-asm816 < /tmp/dir.s > /tmp/dir.o65
+if cpp -x asm -I /include -o d.i d.asm {asm816 < d.i > d.o;}
 echo D$?
-cpp -x asm -I /include -o /tmp/proc.s /src/sysproc.asm
-asm816 < /tmp/proc.s > /tmp/proc.o65
+if cpp -x asm -I /include -o r.i r.asm {asm816 < r.i > r.o;}
 echo R$?
 cd /tmp
 echo C$?
-ar c /lib/syscall.a65 io.o65 path.o65 dir.o65 proc.o65
+ar c /lib/syscall.a65 i.o p.o d.o r.o
 echo A$?
 echo SYSBUILDEND
 CMDEOF
@@ -75,8 +72,8 @@ python3 tools/host/mksd.py build/syscall-build.img 8192 \
   "bin/main.x65=build/sh.x65" "bin/sh.x65=build/sh.x65" \
   "bin/asm816.x65=build/asm816.x65" "bin/ar.x65=build/ar.x65" \
   "bin/cpp.x65=build/cpp.x65" "include/syscalls.inc=src/include/syscalls.inc" \
-  "src/sysio.asm=src/libc/sysio.asm" "src/syspath.asm=src/libc/syspath.asm" \
-  "src/sysdir.asm=src/libc/sysdir.asm" "src/sysproc.asm=src/libc/sysproc.asm" \
+  "tmp/i.asm=src/libc/sysio.asm" "tmp/p.asm=src/libc/syspath.asm" \
+  "tmp/d.asm=src/libc/sysdir.asm" "tmp/r.asm=src/libc/sysproc.asm" \
   "tmp/build.cmd=build/syscall-build.cmd"
 node tools/host/build-syscall.js
 
