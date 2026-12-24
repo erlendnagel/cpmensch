@@ -5,16 +5,7 @@
         .p816
         .smart  on
 
-PROC_EXIT = 4
-PROC_GETPID = 12
-MEM_SBRK  = 40
-MEM_SHRINK = 42
-IO_OPEN   = 60
-IO_CLOSE  = 62
-IO_READ   = 64
-IO_WRITE  = 66
-IO_SEEK   = 68
-IO_CTL    = 70
+        .include "syscalls.inc"
 EAGAIN    = 11
 EEXIST    = 17
 PATH_DP   = $14

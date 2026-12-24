@@ -3262,3 +3262,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - The tradeoff is accepted: bank-0 RAM is packed through $7FFF with no
   stack/pool growth headroom. The future lever remains moving bulk
   CACHE_DAT/KSCRATCH_POOL to a far kernel bank using absolute-long access.
+
+## D178 — Single-source every syscall signature (2026-12-24)
+
+- Symptom: syscall numbers were duplicated across kernel, libc, applets,
+  assembler and test sources. A heap/CRT signature audit could change one
+  copy while leaving the dispatch table or ABI wrappers inconsistent.
+- Fix: add `src/include/syscalls.inc` with the complete process, IPC,
+  memory and I/O signature table. KJTAB, libc, applets, test assembly and
+  the assembler now include this file; executable `cop` instructions and
+  syscall constant definitions use names, and the host syscall builder
+  verifies the include values. The tripwire is the absence of literal
+  syscall signatures outside the include.

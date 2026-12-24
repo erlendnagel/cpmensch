@@ -44,10 +44,10 @@ main:
         ldx #(okmsg & $ffff)
         jsr puts
         lda #0
-        cop #4
+        cop #PROC_EXIT
 fail:
         lda #1
-        cop #4
+        cop #PROC_EXIT
 
         .segment "DATA"
 path1:
@@ -62,3 +62,4 @@ buf:
 #include "/src/libc_io.asm"
 #include "/src/libc_mem.asm"
 #include "/src/libc_stdio.asm"
+        .include "syscalls.inc"

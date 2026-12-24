@@ -3,6 +3,7 @@
         .p816
         .smart on
 
+        .include "syscalls.inc"
         .segment "CODE"
 start:  rep #$30
         tdc
@@ -20,14 +21,14 @@ start:  rep #$30
         stz $28
         lda #4                 ; read/write RTC
         ldx pathabs & $ffff
-        cop #60
+        cop #IO_OPEN
         bcc rtc_open
         jmp fail
 rtc_open:
         sta fd & $ffff
         ldx #(clockbuf & $ffff)
         ldy #4
-        cop #64
+        cop #IO_READ
         bcc rtc_read
         jmp fail
 rtc_read:
@@ -52,7 +53,7 @@ rtc_valid:
         lda fd & $ffff
         ldx #(clockbuf & $ffff)
         ldy #4
-        cop #66
+        cop #IO_WRITE
         bcc rtc_written
         jmp fail
 rtc_written:
@@ -61,7 +62,7 @@ rtc_written:
         lda fd & $ffff
         ldx #(clockbuf & $ffff)
         ldy #4
-        cop #64
+        cop #IO_READ
         bcc rtc_reread
         jmp fail
 rtc_reread:
@@ -76,7 +77,7 @@ rtc_set_ok:
         jmp fail
 rtc_done:
         lda fd & $ffff
-        cop #62
+        cop #IO_CLOSE
         lda #$6D2F              ; "/mtime"
         sta $20
         lda #$6974
@@ -86,7 +87,7 @@ rtc_done:
         stz $26
         lda #$0302             ; create, truncate, write
         ldx pathabs & $ffff
-        cop #60
+        cop #IO_OPEN
         bcc opened
         jmp fail
 opened:
@@ -94,22 +95,22 @@ opened:
         lda #1
         ldx #(created & $ffff)
         ldy #created_len
-        cop #66
+        cop #IO_WRITE
         lda fd & $ffff
         ldx #(data & $ffff)
         ldy #4
-        cop #66
+        cop #IO_WRITE
         bcc growth_ok
         jmp fail
 growth_ok:
         lda #1
         ldx #(grown & $ffff)
         ldy #grown_len
-        cop #66
+        cop #IO_WRITE
         lda fd & $ffff
         ldx #0
         ldy #0
-        cop #68
+        cop #IO_SEEK
         bcc seek_ok
         jmp fail
 seek_ok:
@@ -118,58 +119,58 @@ seek_ok:
         lda fd & $ffff
         ldx #(data & $ffff)
         ldy #1
-        cop #66
+        cop #IO_WRITE
         bcs fail
         lda #1
         ldx #(overwritten & $ffff)
         ldy #overwritten_len
-        cop #66
+        cop #IO_WRITE
         lda fd & $ffff
         ldx #(data & $ffff)
         ldy #0
-        cop #66
+        cop #IO_WRITE
         bcs fail
         lda #1
         ldx #(zeroed & $ffff)
         ldy #zeroed_len
-        cop #66
+        cop #IO_WRITE
         lda fd & $ffff
-        cop #62
+        cop #IO_CLOSE
         lda #$0202             ; truncate existing file
         ldx pathabs & $ffff
-        cop #60
+        cop #IO_OPEN
         bcs fail
         sta fd & $ffff
         lda #1
         ldx #(truncated & $ffff)
         ldy #truncated_len
-        cop #66
+        cop #IO_WRITE
         lda fd & $ffff
         ldx #$05FF
         ldy #$0081
-        cop #68
+        cop #IO_SEEK
         bcs fail
         lda fd & $ffff
         ldx #(data & $ffff)
         ldy #4
-        cop #66
+        cop #IO_WRITE
         bcs fail
         cmp #1
         bne fail
         lda #1
         ldx #(partial & $ffff)
         ldy #partial_len
-        cop #66
+        cop #IO_WRITE
         lda fd & $ffff
-        cop #62
+        cop #IO_CLOSE
         lda #0
-        cop #4
+        cop #PROC_EXIT
 fail:   lda #1
         ldx #(failed & $ffff)
         ldy #failed_len
-        cop #66
+        cop #IO_WRITE
         lda #1
-        cop #4
+        cop #PROC_EXIT
 
         .segment "DATA"
 pathabs: .word 0

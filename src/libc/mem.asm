@@ -7,17 +7,18 @@
 ; +2 u16 next ($0000 = list end).
 
         .segment "CODE"
+        .include "syscalls.inc"
 
 ; sbrk: A = bytes (0 = query) -> Y = old top lo, C=1 ENOMEM.
 ; Query also leaves DP$02 = top lo; DP$04 is not a heap bank.
 sbrk:
-        cop #50                 ; MEM_SBRKB
+        cop #MEM_SBRKB
         rts
 
 ; malloc_init: HEAPB from DBR, HEAPTOP from MEM_SBRKB(0), FREEL = 0.
 malloc_init:
         lda #0
-        cop #50                 ; MEM_SBRKB
+        cop #MEM_SBRKB
         bcs mi_e
         stz $20                 ; HEAPB high/low clear
         sep #$20
@@ -122,7 +123,7 @@ m_grow:
         lda $26
         phx
         phy
-        cop #50                 ; MEM_SBRKB          ; A = NEED -> Y = old break
+        cop #MEM_SBRKB          ; A = NEED -> Y = old break
         tya
         sta $32                 ; capture returned base before register restore
         ply
@@ -188,7 +189,7 @@ f_nc:
         cmp $22                 ; FREEL + FREEL.size == HEAPTOP ?
         bne f_d
         lda $2c
-        cop #52                 ; MEM_SHRINKB: clamp at P_IMGEND
+        cop #MEM_SHRINKB        ; clamp at P_IMGEND
         lda $22
         sec
         sbc $2c

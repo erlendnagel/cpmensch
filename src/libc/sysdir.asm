@@ -3,13 +3,14 @@
         .p816
         .smart on
         .segment "CODE"
+        .include "syscalls.inc"
         .global __sctl, __sreaddir, __sstat, __sgetwd
 
 __sctl:
         lda 3,s
         tay
         lda 5,s
-        cop #70
+        cop #IO_CTL
         bcs ctl_error
         rts
 ctl_error:
@@ -19,7 +20,7 @@ ctl_error:
 __sreaddir:
         lda 5,s
         ldy #3
-        cop #70
+        cop #IO_CTL
         bcs sreaddir_error
         cmp #0
         beq dir_done
@@ -50,7 +51,7 @@ sreaddir_error:
 __sstat:
         lda 5,s
         ldy #10
-        cop #70
+        cop #IO_CTL
         bcs sstat_error
         sta $02
         lda 3,s
@@ -91,7 +92,7 @@ __sgetwd:
         tsc
         inc a
         tax
-        cop #78
+        cop #IO_GETWD
         bcs cwd_error
         sta $02
         lda 131,s

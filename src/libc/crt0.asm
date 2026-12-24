@@ -15,6 +15,7 @@
 
         .segment "CODE"
         .import _main
+        .include "syscalls.inc"
 
 crt0:
         rep #$30                 ; idempotent per contract
@@ -34,7 +35,7 @@ crt0:
         adc #4                  ; drop the two word args
         tcs
         txa
-        cop #4                  ; PROC_EXIT, A = exit status
+        cop #PROC_EXIT          ; A = exit status
 
 ; build_argv: copy each argv string from the bank-0 DP page into _argbuf
 ; (image bank) and store its DBR-relative pointer into _argvt[i].

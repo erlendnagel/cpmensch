@@ -9,9 +9,7 @@
         .p816
         .smart  on
 
-PROC_EXIT = 4
-IO_WRITE  = 66
-MEM_INFO  = 44
+        .include "syscalls.inc"
 
 MIBUF     = $60                 ; DP user area A, bank-0 landing for MEM_INFO
 

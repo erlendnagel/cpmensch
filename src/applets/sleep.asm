@@ -9,9 +9,7 @@
         .p816
         .smart  on
 
-PROC_EXIT    = 4
-PROC_SLEEP   = 8
-IO_WRITE     = 66
+        .include "syscalls.inc"
 LF_CHAR      = $0A
 DEFAULT_TICKS = 100               ; 1 second = 100 ticks (10ms each)
 

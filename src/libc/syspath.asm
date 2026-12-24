@@ -3,6 +3,7 @@
         .p816
         .smart on
         .segment "CODE"
+        .include "syscalls.inc"
         .global __sopen, __sopenf, __schdir, __sunlink, __smkdir, __srmdir, __sspawn, __sspawnv
 
 __sopen:
@@ -27,7 +28,7 @@ path_open:
         inc a
         tax
         lda $06
-        cop #60
+        cop #IO_OPEN
         bcs path_error
         bra path_return
 
@@ -71,7 +72,7 @@ path_modify:
         beq path_spawn
         cmp #76
         bne path_ctl
-        cop #76
+        cop #IO_CHDIR
         bcs path_error
         lda #0
         bra path_return
@@ -79,14 +80,14 @@ path_spawn:
         txa
         ldx #0
         ldy #0
-        cop #0
+        cop #PROC_NEW
         bcs path_error
         bra path_return
 path_ctl:
         tay
         stx $02
         lda #1
-        cop #70
+        cop #IO_CTL
         bcs path_error
         lda #0
         bra path_return
@@ -214,7 +215,7 @@ spawn_call:
         inc a
         ldx #$e0
         ldy $1c
-        cop #0
+        cop #PROC_NEW
         bcs spawn_fail
         sta $16
         bra spawn_restore

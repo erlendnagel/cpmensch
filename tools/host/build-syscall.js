@@ -7,6 +7,27 @@ const root = path.join(__dirname, "../..");
 const { Machine, loadIncludes } = require(path.join(root, "emu/mensch.js"));
 const { readFile } = require("./hd6fs-read.js");
 
+const syscallInclude = fs.readFileSync(path.join(root, "src/include/syscalls.inc"), "latin1");
+const syscallNumbers = new Map();
+for (const match of syscallInclude.matchAll(/^([A-Z][A-Z0-9_]*)\s*=\s*(\d+)$/gm)) {
+  syscallNumbers.set(match[1], Number(match[2]));
+}
+const requiredSyscalls = [
+  ["PROC_NEW", 0], ["PROC_WAIT", 2], ["PROC_EXIT", 4], ["PROC_YIELD", 6],
+  ["PROC_SLEEP", 8], ["PROC_RFORK", 10], ["PROC_GETPID", 12],
+  ["IPC_RENDZ", 20], ["IPC_NOTE", 22],
+  ["MEM_SBRK", 40], ["MEM_SHRINK", 42], ["MEM_INFO", 44],
+  ["PROC_STAT", 48], ["MEM_SBRKB", 50], ["MEM_SHRINKB", 52],
+  ["IO_OPEN", 60], ["IO_CLOSE", 62], ["IO_READ", 64], ["IO_WRITE", 66],
+  ["IO_SEEK", 68], ["IO_CTL", 70], ["IO_DUP", 72], ["IO_PIPE", 74],
+  ["IO_CHDIR", 76], ["IO_GETWD", 78],
+];
+for (const [name, number] of requiredSyscalls) {
+  if (syscallNumbers.get(name) !== number) {
+    throw new Error(`syscall include mismatch: ${name} != ${number}`);
+  }
+}
+
 const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(path.join(root, "build/syscall-build.img"))));
 m.loadFlashPage0(fs.readFileSync(path.join(root, "build/kernel.bin")));
 m.uart.inject(Buffer.from("/tmp/build.cmd\n"));

@@ -12,6 +12,7 @@
 
         .include "w65c265s.inc"
         .include "ch376.inc"
+        .include "syscalls.inc"
 
 ; The emulator models 0xA3/0x83 as direct sr,S (no ,Y), and this code uses
 ; "N,s" as absolute stack offsets everywhere. lds/sts keep Y=0 at the site so
@@ -7376,7 +7377,7 @@ bootpath: .byte "/bin/sh.x65",0
 idle_loop:
         ldx #0
         jsr log_slot
-        cop #$06                ; PROC_YIELD: console RX belongs to the shell now
+        cop #PROC_YIELD         ; console RX belongs to the shell now
         bra idle_loop
 
 task1:  ldx #1
@@ -7388,7 +7389,7 @@ demo:   jsr log_slot
         inc a                   ;  share a byte -- ledger D37)
         sta CNT,x
         rep #$30
-        cop #$06                ; PROC_YIELD
+        cop #PROC_YIELD
         bra demo
 
 log_slot:

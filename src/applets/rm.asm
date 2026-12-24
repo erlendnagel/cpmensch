@@ -5,9 +5,7 @@
         .p816
         .smart  on
 
-PROC_EXIT = 4
-IO_WRITE  = 66
-IO_CTL    = 70
+        .include "syscalls.inc"
 CTL_UNLINK = 4
 
         .segment "CODE"

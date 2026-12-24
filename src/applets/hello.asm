@@ -4,6 +4,7 @@
         .setcpu "65816"
         .p816
         .smart  on
+        .include "syscalls.inc"
 
         .segment "CODE"
 start:                          ; entry offset 0 within the image bank
@@ -11,7 +12,7 @@ start:                          ; entry offset 0 within the image bank
         lda #1                  ; fd 1 = stdout
         ldx #(msg & $ffff)      ; DBR-off buffer (DBR = image bank)
         ldy #19
-        cop #$42                ; IO_WRITE (sig 66)
+        cop #IO_WRITE
         lda #0
-        cop #$04                ; PROC_EXIT (sig 4), status 0
+        cop #PROC_EXIT          ; status 0
 msg:    .byte "HELLO FROM APPLET",13,10

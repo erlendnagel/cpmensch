@@ -24,17 +24,7 @@
         .smart  on
 
 ; COP signatures (canvas 10d)
-PROC_NEW   = 0
-PROC_WAIT  = 2
-PROC_EXIT  = 4
-IO_OPEN    = 60
-IO_CLOSE   = 62
-IO_READ    = 64
-IO_WRITE   = 66
-IO_CHDIR   = 76
-IO_CTL     = 70
-IO_DUP     = 72
-IO_PIPE    = 74
+        .include "syscalls.inc"
 O_RDONLY   = $0001
 O_WRONLY   = $0002
 O_RDWR     = $0004

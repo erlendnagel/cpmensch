@@ -7,11 +7,7 @@
         .p816
         .smart  on
 
-PROC_EXIT = 4
-IO_OPEN   = 60
-IO_WRITE  = 66
-IO_CTL    = 70
-IO_GETWD  = 78
+        .include "syscalls.inc"
 O_RDONLY  = $0001
 EAGAIN    = 11
 ENOTDIR   = 20
