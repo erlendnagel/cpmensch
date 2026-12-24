@@ -3215,9 +3215,9 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   in the cpp implementation diff; the near heap remains behind libc
   MEM_SBRKB/MEM_SHRINKB at 50/52, while MEM_INFO remains at 44.
   C applet generation in this PR has no malloc/free call sites; nm.c uses
-  the existing libc syscall wrappers and EAGAIN constant. Suite green at
-  rebased implementation commit `413de52` and no golden beyond t02utils and
-  t06lsc include-directory updates.
+  the existing libc syscall wrappers and EAGAIN constant. No golden changes
+  beyond t02utils and t06lsc include-directory updates. The rebased CI run
+  was `action_required` before jobs started, so suite green was not recorded.
 
 ## D176 — Pack kernel buffers below the stock 32 KB window (2026-12-23)
 
