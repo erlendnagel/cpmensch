@@ -3210,6 +3210,14 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   cmp byte identity is passed. Remaining applets remain riders on later
   PRs. cc816 diagnostics after P0 refer to preprocessed coordinates;
   blank-line preservation reduces but does not eliminate that caveat.
+- Rebase: rebased onto post-heap-contract `e3d77e6` (PR #98) as of
+  2026-12-24. The syscall-literal check found no heap or MEM_INFO literals
+  in the cpp implementation diff; the near heap remains behind libc
+  MEM_SBRKB/MEM_SHRINKB at 50/52, while MEM_INFO remains at 44.
+  C applet generation in this PR has no malloc/free call sites; nm.c uses
+  the existing libc syscall wrappers and EAGAIN constant. Suite green at
+  rebased implementation commit `413de52` and no golden beyond t02utils and
+  t06lsc include-directory updates.
 
 ## D176 — Pack kernel buffers below the stock 32 KB window (2026-12-23)
 
