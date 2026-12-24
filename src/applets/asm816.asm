@@ -62,6 +62,7 @@ start:
         stz local_bank & $ffff
         stz trel_bank & $ffff
         stz sym_allocated & $ffff
+        stz capacity_error & $ffff
         phb
         sep #$20
         pla
@@ -188,7 +189,7 @@ fail_io:
         lda #(msg_io & $ffff)
         ldx #msg_io_len
         jsr write_err
-        lda #1
+        lda #3
         jmp asm_exit
 
 fail_line:
@@ -196,7 +197,7 @@ fail_line:
         lda #(msg_long_line & $ffff)
         ldx #msg_long_line_len
         jsr write_err
-        lda #1
+        lda #2
         jmp asm_exit
 
 fail_sym_full:
@@ -210,7 +211,7 @@ fail_sym_full:
         lda #(msg_crlf & $ffff)
         ldx #msg_crlf_len
         jsr write_err
-        lda #1
+        lda #2
         jmp asm_exit
 
 fail_trel_full:
@@ -242,7 +243,7 @@ fail_reloc_full:
         lda #(msg_crlf & $ffff)
         ldx #msg_crlf_len
         jsr write_err
-        lda #1
+        lda #2
         jmp asm_exit
 
 asm_exit:
@@ -252,6 +253,8 @@ asm_exit:
 
 fail_err:
         jsr spool_cleanup_report
+        lda capacity_error & $ffff
+        bne fail_capacity
         lda #(msg_asm & $ffff)
         ldx #msg_asm_len
         jsr write_err
@@ -323,6 +326,15 @@ LBR951: tay                     ; Y = count
         ldx #msg_crlf_len
         jsr write_err
         lda #1
+        jmp asm_exit
+fail_capacity:
+        lda #(msg_capacity & $ffff)
+        ldx #msg_capacity_len
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #2
         jmp asm_exit
 
 ; The current line is retained in src_buf for diagnostics.
@@ -2485,6 +2497,8 @@ ebv_done:
         clc
         rts
 ebv_full:
+        lda #1
+        sta capacity_error & $ffff
         sec
         rts
 
@@ -2635,7 +2649,7 @@ tfe_rstd:
         sta tok_len & $ffff
         jsr add_sym_val
         bcc LBR622
-        jmp tl_err
+        jmp tl_dup_equate
 LBR622:
         clc
         lda #0
@@ -2655,7 +2669,7 @@ LBR106:
 
         jsr add_symbol
         bcc LBR107
-        jmp tl_err
+        jmp tl_dup_label
 LBR107:
 
 tl_adv:
@@ -2673,6 +2687,32 @@ tl_not_label:
 tl_err:
         sec
         rts
+tl_dup_label:
+        jsr spool_cleanup_report
+        lda #(msg_duplicate_label & $ffff)
+        ldx #msg_duplicate_label_len
+        jsr write_err
+        lda #(tok_buf & $ffff)
+        ldx tok_len & $ffff
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
+tl_dup_equate:
+        jsr spool_cleanup_report
+        lda #(msg_duplicate_equate & $ffff)
+        ldx #msg_duplicate_equate_len
+        jsr write_err
+        lda #(tok_buf & $ffff)
+        ldx tok_len & $ffff
+        jsr write_err
+        lda #(msg_crlf & $ffff)
+        ldx #msg_crlf_len
+        jsr write_err
+        lda #1
+        jmp asm_exit
 
 ; sym_x32: A = A * SYM_LEN (32); 16-bit mode, caller has index in A
 sym_x32:
@@ -4505,7 +4545,7 @@ write_err:
         phx
         tax
         ply
-        lda #1
+        lda #2
         cop #IO_WRITE
         rts
 
@@ -4525,6 +4565,9 @@ msg_long_line:
 msg_long_line_len = * - msg_long_line
 msg_cleanup:
         .byte "asm816: temporary cleanup failed", 13, 10
+msg_capacity:
+        .byte "asm816: capacity overflow"
+msg_capacity_len = * - msg_capacity
 msg_cleanup_len = * - msg_cleanup
 
 msg_trel_nomem:
@@ -4547,6 +4590,12 @@ msg_drel_full_len = * - msg_drel_full
 msg_asm:
         .byte "asm816: syntax or table error"
 msg_asm_len = * - msg_asm
+msg_duplicate_label:
+        .byte "asm816: duplicate label "
+msg_duplicate_label_len = * - msg_duplicate_label
+msg_duplicate_equate:
+        .byte "asm816: duplicate equate "
+msg_duplicate_equate_len = * - msg_duplicate_equate
 msg_line:
         .byte " line "
 msg_line_len = * - msg_line
@@ -4811,6 +4860,7 @@ trel_allocated: .word 0
 sym_allocated: .word 0
 sym_scratch: .word 0
 overflow_site: .word 0
+capacity_error: .word 0
 src_len:     .word 0
 src_pos:     .word 0
 spool_fd:    .word 0

@@ -48,7 +48,7 @@ try {
     steps += m.run(5000000, 5000000);
   }
   const transcript = Buffer.from(m.uart.console).toString("latin1");
-  if (m.halted || !transcript.includes("\r\nL0\r\nP0\r\nO0\r\nE1\r\nS0\r\nSELFEND\r\n")) {
+  if (m.halted || !transcript.includes("\r\nL0\r\nP0\r\nO0\r\nE2\r\nS0\r\nSELFEND\r\n")) {
     let diagnostic = "";
     try { diagnostic = readFile(m.ch.sd, "/tmp/obj.o65").toString("latin1").slice(-500); }
     catch (e) { diagnostic = e.message; }
@@ -70,8 +70,8 @@ try {
       !obj.subarray(20033).equals(trailer)) {
     throw new Error(`large relocatable output differs: ${obj.subarray(20033).toString("hex")}`);
   }
-  if (!readFile(m.ch.sd, "/tmp/overflow.o65").toString("latin1").includes("syntax or table error")) {
-    throw new Error("oversized image did not fail");
+  if (!transcript.includes("asm816: capacity overflow")) {
+    throw new Error("oversized image did not report capacity overflow on fd 2");
   }
   const self = readFile(m.ch.sd, "/tmp/self.o65").subarray(33);
   const reference = fs.readFileSync(path.join(root, "build/asm816.bin"));

@@ -14,6 +14,12 @@ sh
 
 **sh** (`sh.x65`) is the native command shell for CP/Mensch. At startup, it duplicates standard output (`fd 1`) onto standard error (`fd 2`), executes `/etc/rc.cmd` once if present, and enters an interactive read-eval-print loop displaying the current working directory followed by `> ` (e.g., `/> `).
 
+Standard error (`fd 2`) is a console channel unless a command explicitly
+redirects it. Diagnostics never enter standard output (`fd 1`) or pipeline
+stdout.
+
+Process exit status is classified as: `1` syntax, `2` capacity, `3` I/O.
+
 Commands are resolved in the following order:
 1. Built-in shell commands executed in-process.
 2. `.rc` shell scripts (if the command contains `/`, `<path>` then `<path>.rc`; otherwise `/bin/<word>.rc`), executed in-process with isolated `$0`–`$9` positional parameters and working directory (`cwd`) restoration on exit.

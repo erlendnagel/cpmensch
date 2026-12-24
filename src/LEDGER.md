@@ -3274,3 +3274,16 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   syscall constant definitions use names, and the host syscall builder
   verifies the include values. The tripwire is the absence of literal
   syscall signatures outside the include.
+
+## D179 — fd 2 diagnostics and exit-code taxonomy (2026-12-24)
+
+- Standard error is normative on fd 2: shell startup duplicates fd 1 to
+  fd 2 as the unredirected console fallback, and pipeline stages inherit
+  that channel. Diagnostics do not enter fd 1 or stdout.
+- Program exit statuses are classified as `1` syntax, `2` capacity, and
+  `3` I/O. asm816 allocation and table/output overflow failures use
+  capacity and exit 2; I/O failures use 3; syntax and named duplicate
+  label/equate failures use 1. asm816 writes diagnostics to fd 2.
+- The only preapproved golden/test edit for this commit is
+  `tests/t05asm-self.js`: overflow now reports via the transcript and
+  expects exit 2. No golden file changed.
