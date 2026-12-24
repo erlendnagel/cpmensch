@@ -50,7 +50,7 @@ try {
     steps += m.run(5000000, 5000000);
   }
   const transcript = Buffer.from(m.uart.console).toString("latin1");
-  if (m.halted || !transcript.includes("\r\nL0\r\nP0\r\nO0\r\nE2\r\nF0\r\nS0\r\nSELFEND\r\n")) {
+  if (m.halted || !transcript.includes("\r\nL0\r\nP0\r\nO0\r\nasm816: capacity overflow\r\nE2\r\nF0\r\nS0\r\nSELFEND\r\n")) {
     let diagnostic = "";
     try { diagnostic = readFile(m.ch.sd, "/tmp/obj.o65").toString("latin1").slice(-500); }
     catch (e) { diagnostic = e.message; }

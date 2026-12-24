@@ -3421,3 +3421,18 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   locally against the canonical full build (including the reloc-table
   assertions). Test maintenance for the PR's intentional change; not a
   regression and unrelated to the D186 guard.
+
+## D189 — Update t05asm-self console sequence for fd-2 diagnostics (2026-12-24)
+
+- Symptom: CI failed `t05asm-self` (tests/t05asm-self.js:52) after D188; the
+  contiguous console-sequence check expected `O0\r\nE2\r\nF0...` but the
+  transcript had `O0\r\nasm816: capacity overflow\r\nE2\r\nF0...`.
+- Root cause: commit 65e008a moved asm816 diagnostics to fd 2 (stderr), so the
+  overflow diagnostic now appears on the console between the `O0` and `E2`
+  echoes, breaking the test's contiguous-match expectation. The test already
+  asserted the diagnostic's presence separately; only the contiguous sequence
+  was stale. Self-assembly itself still succeeds (S0) and byte-compares pass.
+- Fix: inserted `asm816: capacity overflow\r\n` into the expected sequence.
+  Verified `node tests/t05asm-self.js` PASSes locally (18263 self-assembled
+  bytes byte-exact) against the canonical full build; local transcript matches
+  CI byte-for-byte. Test maintenance for the PR's intentional change.
