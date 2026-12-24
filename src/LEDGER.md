@@ -3387,3 +3387,21 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   sequential and nested include scenarios (asm816 accepts the result).
   `tools/host/build-syscall.js` still parses the 25 equates (the `_`-prefixed
   guard equate does not match its `[A-Z]` ledger regex).
+
+## D187 — Regenerate t02pipe golden for refactored io.asm (2026-12-24)
+
+- Symptom: with D186 unblocking the host build, CI advanced to `t02pipe`, which
+  failed byte-exact compare: `cat /src/libc_io.asm | wc` printed `58 243 1640`
+  but the golden expected `61 253 1664`.
+- Root cause: the PR's hygiene refactor replaced four literal equates in
+  `src/libc/io.asm` with `.include "syscalls.inc"` (net -3 lines / -24 bytes),
+  changing the file's wc signature; `tests/golden/t02pipe.console.txt` was not
+  regenerated. Not related to the D186 guard (verified the guard is
+  assembly-neutral: old vs new guard give byte-identical on-target output).
+- Fix: regenerated the golden by running the on-target test in the emulator and
+  capturing the console; verified byte-identical to a capture from the canonical
+  full `tools/host/build.sh` image. Only the wc line changed.
+- Note: the PR has further pre-existing failures from its own later asm816/ar
+  commits (stale `t05lib`/`t05err` goldens and real `t05asm-*`/`t05bigarchive`
+  errors) that surface now that the build progresses; those are separate from
+  this guard/golden work.
