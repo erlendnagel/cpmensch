@@ -3323,3 +3323,18 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   (+54), `3153 beq pt_end` (+52), `4278 bcs eoo_flush` (+50), and
   `3155 beq pt_end` (+50). This source-gap scan is conservative; exact
   byte offsets remain the ca65/target CI concern.
+
+## D183 — Preprocess assembly includes on target (2026-12-24)
+
+- `cpp -x asm` now recognizes `.include` in addition to `%include` and
+  `#include`, routing all three spellings through the existing include
+  handler with no flag. Non-include assembler directives remain pass-through;
+  C mode is unchanged.
+- The target syscall bootstrap preprocesses its four libc assembly inputs
+  before asm816 and stages both cpp.x65 and `/include/syscalls.inc`.
+  Include-dependent on-target crt0 and libc test paths use the same
+  preprocessor. Host applet assembly remains ca65-direct.
+- `t05asm-self` now compares cpp-flattened self-assembly to the ca65-built
+  binary and asserts cpp success; rebuild.sh runs that acceptance five
+  times. No golden changes. cpp is the first non-C source-language customer
+  of the P0 preprocessor.

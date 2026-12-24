@@ -29,12 +29,14 @@ try {
     "asm816 < /src/large.s | cat > /tmp/pipe.o65", "echo P$?",
     "asm816 < /src/object.s > /tmp/obj.o65", "echo O$?",
     "asm816 < /src/overflow.s > /tmp/overflow.o65", "echo E$?",
-    "asm816 < /src/self.s > /tmp/self.o65", "echo S$?",
+    "cpp -x asm -I /include -o /tmp/self.i /src/self.s",
+    "echo F$?", "asm816 < /tmp/self.i > /tmp/self.o65", "echo S$?",
     "echo SELFEND", "",
   ].join("\n"));
   execFileSync("python3", ["tools/host/mksd.py", image, "8192",
     "bin/main.x65=build/sh.x65", "bin/sh.x65=build/sh.x65",
     "bin/asm816.x65=build/asm816.x65", "bin/cat.x65=build/cat.x65",
+    "bin/cpp.x65=build/cpp.x65", "include/syscalls.inc=src/include/syscalls.inc",
     `src/large.s=${source}`, `src/object.s=${object}`, `src/overflow.s=${overflow}`,
     "src/self.s=src/applets/asm816.asm", `tmp/test.cmd=${command}`,
   ], { cwd: root, stdio: "pipe" });
@@ -48,7 +50,7 @@ try {
     steps += m.run(5000000, 5000000);
   }
   const transcript = Buffer.from(m.uart.console).toString("latin1");
-  if (m.halted || !transcript.includes("\r\nL0\r\nP0\r\nO0\r\nE2\r\nS0\r\nSELFEND\r\n")) {
+  if (m.halted || !transcript.includes("\r\nL0\r\nP0\r\nO0\r\nE2\r\nF0\r\nS0\r\nSELFEND\r\n")) {
     let diagnostic = "";
     try { diagnostic = readFile(m.ch.sd, "/tmp/obj.o65").toString("latin1").slice(-500); }
     catch (e) { diagnostic = e.message; }

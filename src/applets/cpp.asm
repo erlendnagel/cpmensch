@@ -2,7 +2,8 @@
 ; Supports:
 ;   -x c|asm|gen, -o <file|->, -D name[=val], -U name, -I dir,
 ;   -i (case-insensitive macros), -m (gen markers)
-;   %include / #include (up to 16 levels), %define / #define, %undef / #undef
+;   %include / #include (up to 16 levels; .include in asm mode),
+;   %define / #define, %undef / #undef
 ;   %ifdef / %ifndef / %else / %endif (up to 16 levels), %error, %pragma
 ;   Predefined macros via /dev/rtc: __DATE__, __TIME__, __TIMESTAMP__
 ; Entry ABI: A=0, X=argv table DP off, Y=argc, fd 0/1/2 = con.
@@ -1748,21 +1749,41 @@ is_directive_char:
         cmp #DIAL_GEN
         beq idc_pct
         cmp #DIAL_ASM
-        beq idc_pct_or_hash
+        beq idc_asm
         lda first_ch
         and #$00FF
         cmp #'#'
         beq idc_yes
         clc
         rts
-idc_pct_or_hash:
+idc_asm:
         lda first_ch
         and #$00FF
+        cmp #'.'
+        beq idc_asm_dot
         cmp #'%'
         beq idc_yes
         cmp #'#'
         beq idc_yes
         clc
+        rts
+idc_asm_dot:
+        lda line_lead_idx
+        pha
+        inc line_lead_idx
+        jsr parse_dir_keyword
+        bcs idc_dot_no
+        jsr cmp_kw_include
+        bcc idc_dot_yes
+idc_dot_no:
+        pla
+        sta line_lead_idx
+        clc
+        rts
+idc_dot_yes:
+        pla
+        sta line_lead_idx
+        sec
         rts
 idc_pct:
         lda first_ch

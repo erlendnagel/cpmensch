@@ -169,6 +169,12 @@ tools/host/build.sh || exit 1   # host toolchain: build/kernel.bin
 
 for t in tests/t*.js; do
   node "$t" || exit 1
+  if [ "$t" = "tests/t05asm-self.js" ]; then
+    node "$t" || exit 1
+    node "$t" || exit 1
+    node "$t" || exit 1
+    node "$t" || exit 1
+  fi
 done
 
 echo "rebuild: OK"
