@@ -1817,6 +1817,11 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tl exercises malloc_init/open/write/close/puts via sbrk, crc32 checks
   /tmp/t05lib.txt). Golden tests/golden/t05lib.console.txt: "LIB OK",
   crc32 989F0A83, DONE. rebuild.sh 24 tests green.
+- Heap-contract update: pointer output changes from 1017 (661c167,
+  2026-12-06, old heap geometry) to A6AD. The actual pointer $02:06AD
+  was verified in-process by write/read-back and heap bounds checks.
+  A6AD is puthex's garbled rendering; the deferred puthex fix must update
+  this golden again.
 
 ## D100A — k_sbrk heap-contract commit 0: bitmap tail and exhaustion test
 
@@ -1866,8 +1871,10 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   and far shrink remain supported but have no in-tree consumers; migration
   for guaranteed incremental far growth is deferred.
 - Deferred unrelated findings: stdio puthex duplicates bits 4-7 in its
-  first hex digit; ar's "i/o error" can indicate malformed input; crt0's
-  DBR=0 comment is stale; yield/resume DBR handling needs a separate audit.
+  first hex digit; its eventual fix must update tests/golden/t05lib.console.txt,
+  whose A6AD pointer rendering depends on that defect. ar's "i/o error" can
+  indicate malformed input; crt0's DBR=0 comment is stale; yield/resume DBR
+  handling needs a separate audit.
 
 ## D104 — asm816 absolute-indexed accessor encodings
 
