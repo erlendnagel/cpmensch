@@ -3,7 +3,7 @@ NAME
 make — minimal dependency-driven build driver for CP/Mensch
 
 SYNOPSIS
-make [-f makefile] [target ...]
+make [-n] [-f makefile] [target ...]
 
 DESCRIPTION
 make reads explicit dependency rules, compares hd6fs inode modification
@@ -12,10 +12,18 @@ timestamps, and runs stale recipes serially. Each recipe is executed by one
 script files. The default goal is the first target in the makefile.
 
 OPTIONS
+ * -n
+   Dry-run: print each expanded stale recipe to standard output instead of
+   spawning a shell. No recipe runs and no target is created or updated.
+   Dependency walking still takes place; a planned prerequisite rebuild marks
+   its dependents stale so the printed plan matches a successful real build,
+   assuming each recipe succeeds and updates its target.
  * -f makefile
    Read makefile instead of MAKEFILE in the current directory.
  * target ...
    Build the named targets in order instead of only the default goal.
+
+Options may appear in either order before the target operands.
 
 MAKEFILE SYNTAX
  * Rules: `target: prerequisite ...` on one line. Exactly one target is
@@ -25,7 +33,10 @@ MAKEFILE SYNTAX
  * Variables: `NAME = value` defines or replaces a variable. `$(NAME)`
    substitutes its value in rules and recipes. Variables must be defined
    before use; command-line assignments are not supported.
- * Blank lines and full-line `#` comments are rejected, not ignored.
+ * Blank and whitespace-only lines are ignored. Full-line comments whose
+   first non-whitespace character is `#` are ignored when the line does not
+   begin with TAB. A line beginning with TAB remains a recipe, so TAB followed
+   by `#` is passed to the shell. Inline comments are not stripped.
 
 No pattern or implicit rules, multiple-target rules, automatic variables,
 functions, conditionals, includes, phony declarations, or other directives
@@ -58,10 +69,14 @@ DIAGNOSTICS
 All diagnostics are written to standard error (fd 2), never standard output.
 
 EXAMPLE
+# Compiler selection remains a plain variable.
 CC = cc816 -f
+
 all: prog.x65
+
 prog.s: prog.c
 	$(CC) < prog.c > prog.s
+
 prog.x65: prog.s
 	asm816 < prog.s > prog.x65
 

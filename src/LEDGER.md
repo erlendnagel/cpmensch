@@ -3621,3 +3621,43 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Verification limit: `./rebuild.sh` and repeated `tests/t05asm-self.js` runs
   were deliberately not run under the user's AI-credit limit. This entry is
   focused acceptance evidence, not a claim that the full suite is green.
+
+## D202 — Readable makefiles and dry-run mode (2026-12-25)
+
+- Symptom: the frozen parser rejected blank lines and full-line comments,
+  making real makefiles difficult to read, and provided no way to inspect
+  expanded recipes without executing them. `-f` already existed.
+- Fix: ignore whitespace-only lines and full-line comments whose first
+  non-whitespace character is `#`, except that a line beginning with TAB is
+  still a recipe. Inline comments remain untouched. Option parsing accepts
+  `-n` and `-f` in either order before target operands.
+- Dry-run prints each expanded stale recipe to fd 1 without spawning a shell
+  or updating targets. `rule_state = 3` records a planned stale target so a
+  shared or missing intermediate marks its dependents stale without creating
+  files or printing duplicate recipes. The real-build state-2 path is
+  unchanged. A planned rebuild assumes its recipes would succeed and update
+  their targets, as with traditional dry-run tools.
+- cc816 constraint: the first version added two globals and exceeded
+  `MAX_VARS = 32` in `emit_var`. Encoding planned state in `rule_state`
+  leaves only one additional global, exactly at the existing compiler
+  boundary; the usage literal also stays within the 30-character limit.
+  cc816 itself is unchanged.
+- Test harness: the first expanded test injected grammar as a second
+  interactive script after the longer dry-run script and stalled at that
+  boundary, while a fresh script replay passed. Keeping dry-run and grammar
+  phases in one script removed the injection boundary; no shell or target
+  change was made for that harness issue.
+- Regression: one `node tools/host/build-make.js` run passed with the real,
+  newly commented `src/MAKEFILE`: make 32,312 bytes and grep 6,155 bytes;
+  clean/incremental mtimes `851509486,851509534`, touched/post-touch
+  `851510264,851510314`, with incremental passes unchanged and artifact byte
+  comparisons passing. `node tests/t07make.js` passed twice (capture and
+  normal golden comparison) in 35,000,000 steps, worst stack margin 124 bytes
+  in slot 4. Coverage includes both option orders, clean/stale/missing-
+  intermediate dry-runs, a recipe that would fail if executed, unchanged
+  contents/mtimes, readable makefiles, grammar, exits 1/2/3, and fd 2.
+- Golden: `tests/golden/t07make.console.txt` changed from 1,050 to 1,061 bytes
+  (+11), SHA-256
+  `f01b64de0d295054e5f8e105b16e7c6b59eb275f28822803ec3c4b03bfa2ff67`.
+  `./rebuild.sh` and repeated self-assembly were not run under the standing
+  AI-credit limit.

@@ -42,7 +42,7 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 - **`/lib/syscall.a65`** — C-callable system call archive built on-target with `asm816` and `ar`, covering file, pathname, directory, and process calls (`t06syscall`).
 - **`ed`** — Native C text editor built via `cc816` -> `asm816` -> `ld816` (`t06ed`).
 - **`pas816`** — Native Pascal compiler (ships as `/bin/pas816.x65`; still under development for full language/runtime completion).
-- **`make`** — Minimal timestamp-based build driver with explicit rules, TAB recipes, and `$(NAME)` variables. Recipes run through `sh -c`; the JS/cc816 harness bootstraps it once, then native make rebuilds both itself and grep from `src/MAKEFILE` (`t07make`, `tools/host/build-make.js`).
+- **`make`** — Minimal timestamp-based build driver with explicit rules, TAB recipes, `$(NAME)` variables, blank lines, and full-line comments. `-n` prints stale recipes without executing them and `-f` selects a makefile. Recipes run through `sh -c`; the JS/cc816 harness bootstraps make once, then native make rebuilds both itself and grep from `src/MAKEFILE` (`t07make`, `tools/host/build-make.js`).
 - **`touch`** — Updates an hd6fs inode's mtime through `CTL_SETMTIME` without changing file contents; missing files are created empty (`t07touch`).
 
 ### Known Remaining Phase 3 Items
@@ -71,7 +71,7 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 │   ├── applets/       Native utilities & toolchain (ls, cat, cp, mv, rm, mkdir, rmdir,
 │   │                  ps, mem, fsck, date, type, wc, hd, crc32, strings, asm816, cpp,
 │   │                  ld816, ar, strip, cc816, pas816, make, touch, fd2test, ...)
-│   └── LEDGER.md      Numbered patch ledger (D1–D201): symptom, root cause, regression
+│   └── LEDGER.md      Numbered patch ledger (D1–D202): symptom, root cause, regression
 ├── tools/host/        Host bootstrap build (ca65/ld65 via build.sh), mksd, mko65, mkldobj
 ├── tests/             Emulator-driven acceptance tests & committed byte-exact goldens
 └── rebuild.sh         Rebuilds the full system, SD image (16 MiB), and runs test suite
@@ -151,6 +151,6 @@ ld816 crt0.o65 prog.o65 /lib/syscall.a65 > prog.x65
 
 - `docs/MENSCH-OS-Board-PCB.md` — Rev A hardware spec and normative OS design canvas (§1–§28)
 - `docs/MENSCH-OS-Phase3-Step-Plan.md` — Phase 3 breakdown, save protocol, and bootstrap exit criteria
-- `src/LEDGER.md` — Complete fix & milestone history (`D1`–`D201`)
+- `src/LEDGER.md` — Complete fix & milestone history (`D1`–`D202`)
 - `doc/cc816.MD` — Native C compiler reference manual
 - `doc/asm816.MD`, `doc/cpp.MD`, `doc/ld816.MD`, `doc/sh.MD` — Tool and shell manuals
