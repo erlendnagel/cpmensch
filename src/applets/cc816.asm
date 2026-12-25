@@ -131,6 +131,9 @@ start:
         rep #$30
         tdc
         sta dpbase & $ffff
+        stz far_mode & $ffff
+        stz far_seq & $ffff
+        jsr detect_far
 
         sep #$20
         lda $01
@@ -163,6 +166,36 @@ pp_ok:
 eh_ok:
         lda #0
         cop #PROC_EXIT
+
+detect_far:
+        rep #$30
+        lda $10
+        cmp #2
+        bne df_no
+        lda $12
+        clc
+        adc #2
+        tax
+        lda $00,x
+        tax
+        sep #$20
+        lda $00,x
+        cmp #'-'
+        bne df_no_8
+        inx
+        lda $00,x
+        cmp #'f'
+        bne df_no_8
+        inx
+        lda $00,x
+        bne df_no_8
+        rep #$30
+        lda #1
+        sta far_mode & $ffff
+df_no_8:
+        rep #$30
+df_no:
+        rts
 
 ; -------------------------------------------------------------------
 ; program := (funcdef)*   (stage 1c: multiple functions, params, calls)
@@ -5719,49 +5752,100 @@ emit_plx:
         ldy #as_plx_len
         jmp write_out
 
-emit_beq_id:                    ; A = label id
-        pha
+emit_near_branch:
+        stx x_invptr & $ffff
+        sty x_invlen & $ffff
+        sta x_target & $ffff
+        ldx x_invptr & $ffff
+        ldy x_invlen & $ffff
+        jsr write_out
+        lda x_target & $ffff
+        jsr emit_dec16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jmp write_out
+
+emit_far_branch:
+        stx x_invptr & $ffff
+        sty x_invlen & $ffff
+        sta x_target & $ffff
+        lda far_seq & $ffff
+        inc far_seq & $ffff
+        sta x_skip & $ffff
+        ldx x_invptr & $ffff
+        ldy x_invlen & $ffff
+        jsr write_out
+        lda x_skip & $ffff
+        jsr emit_dec16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        lda x_target & $ffff
+        jsr emit_jmp
+        ldx #(as_far_lbl_pre & $ffff)
+        ldy #as_far_lbl_pre_len
+        jsr write_out
+        lda x_skip & $ffff
+        jsr emit_dec16
+        ldx #(as_colon & $ffff)
+        ldy #as_colon_len
+        jmp write_out
+
+emit_beq_id:
+        sta x_target & $ffff
+        lda far_mode & $ffff
+        bne eb_far
+        lda x_target & $ffff
         ldx #(as_beq_pre & $ffff)
         ldy #as_beq_pre_len
-        jsr write_out
-        pla
-        jsr emit_dec16
-        ldx #(as_crlf & $ffff)
-        ldy #as_crlf_len
-        jmp write_out
+        jmp emit_near_branch
+eb_far:
+        lda x_target & $ffff
+        ldx #(as_far_bne_pre & $ffff)
+        ldy #as_far_bne_pre_len
+        jmp emit_far_branch
 
-emit_bne_id:                    ; A = label id
-        pha
+emit_bne_id:
+        sta x_target & $ffff
+        lda far_mode & $ffff
+        bne en_far
+        lda x_target & $ffff
         ldx #(as_bne_pre & $ffff)
         ldy #as_bne_pre_len
-        jsr write_out
-        pla
-        jsr emit_dec16
-        ldx #(as_crlf & $ffff)
-        ldy #as_crlf_len
-        jmp write_out
+        jmp emit_near_branch
+en_far:
+        lda x_target & $ffff
+        ldx #(as_far_beq_pre & $ffff)
+        ldy #as_far_beq_pre_len
+        jmp emit_far_branch
 
-emit_bmi_id:                    ; A = label id
-        pha
+emit_bmi_id:
+        sta x_target & $ffff
+        lda far_mode & $ffff
+        bne em_far
+        lda x_target & $ffff
         ldx #(as_bmi_pre & $ffff)
         ldy #as_bmi_pre_len
-        jsr write_out
-        pla
-        jsr emit_dec16
-        ldx #(as_crlf & $ffff)
-        ldy #as_crlf_len
-        jmp write_out
+        jmp emit_near_branch
+em_far:
+        lda x_target & $ffff
+        ldx #(as_far_bpl_pre & $ffff)
+        ldy #as_far_bpl_pre_len
+        jmp emit_far_branch
 
-emit_bpl_id:                    ; A = label id
-        pha
+emit_bpl_id:
+        sta x_target & $ffff
+        lda far_mode & $ffff
+        bne ep_far
+        lda x_target & $ffff
         ldx #(as_bpl_pre & $ffff)
         ldy #as_bpl_pre_len
-        jsr write_out
-        pla
-        jsr emit_dec16
-        ldx #(as_crlf & $ffff)
-        ldy #as_crlf_len
-        jmp write_out
+        jmp emit_near_branch
+ep_far:
+        lda x_target & $ffff
+        ldx #(as_far_bmi_pre & $ffff)
+        ldy #as_far_bmi_pre_len
+        jmp emit_far_branch
 
 ; is32ty: A = type -> A = 1 if 32-bit (TY_LONG/TY_ULONG) else 0
 is32ty:
@@ -5832,27 +5916,33 @@ emit_cond_pre:
         jsr write_out
 ecp_d:  rts
 
-emit_bcc_id:                    ; A = label id
-        pha
+emit_bcc_id:
+        sta x_target & $ffff
+        lda far_mode & $ffff
+        bne ec_far
+        lda x_target & $ffff
         ldx #(as_bcc_pre & $ffff)
         ldy #as_bcc_pre_len
-        jsr write_out
-        pla
-        jsr emit_dec16
-        ldx #(as_crlf & $ffff)
-        ldy #as_crlf_len
-        jmp write_out
+        jmp emit_near_branch
+ec_far:
+        lda x_target & $ffff
+        ldx #(as_far_bcs_pre & $ffff)
+        ldy #as_far_bcs_pre_len
+        jmp emit_far_branch
 
-emit_bcs_id:                    ; A = label id
-        pha
+emit_bcs_id:
+        sta x_target & $ffff
+        lda far_mode & $ffff
+        bne es_far
+        lda x_target & $ffff
         ldx #(as_bcs_pre & $ffff)
         ldy #as_bcs_pre_len
-        jsr write_out
-        pla
-        jsr emit_dec16
-        ldx #(as_crlf & $ffff)
-        ldy #as_crlf_len
-        jmp write_out
+        jmp emit_near_branch
+es_far:
+        lda x_target & $ffff
+        ldx #(as_far_bcc_pre & $ffff)
+        ldy #as_far_bcc_pre_len
+        jmp emit_far_branch
 
 ; emit_cmp_imm16: A = u16 -> "        cmp #$XXXX"
 emit_cmp_imm16:
@@ -8184,6 +8274,11 @@ x_end:       .word 0
 x_else:      .word 0
 x_no:        .word 0
 x_skip:      .word 0
+far_mode:    .word 0
+far_seq:     .word 0
+x_target:    .word 0
+x_invptr:    .word 0
+x_invlen:    .word 0
 frame_bytes:  .word 0
 pb_valid:     .word 0
 pb_tok:       .word 0
@@ -8503,6 +8598,20 @@ as_bcc_pre: .byte " bcc Lc"
 as_bcc_pre_len = *-as_bcc_pre
 as_bcs_pre: .byte " bcs Lc"
 as_bcs_pre_len = *-as_bcs_pre
+as_far_lbl_pre: .byte "Lx"
+as_far_lbl_pre_len = *-as_far_lbl_pre
+as_far_beq_pre: .byte " beq Lx"
+as_far_beq_pre_len = *-as_far_beq_pre
+as_far_bne_pre: .byte " bne Lx"
+as_far_bne_pre_len = *-as_far_bne_pre
+as_far_bmi_pre: .byte " bmi Lx"
+as_far_bmi_pre_len = *-as_far_bmi_pre
+as_far_bpl_pre: .byte " bpl Lx"
+as_far_bpl_pre_len = *-as_far_bpl_pre
+as_far_bcc_pre: .byte " bcc Lx"
+as_far_bcc_pre_len = *-as_far_bcc_pre
+as_far_bcs_pre: .byte " bcs Lx"
+as_far_bcs_pre_len = *-as_far_bcs_pre
 as_dword0: .byte " .dword 0", 10
 as_dword0_len = *-as_dword0
 as_ldx_sym: .byte " ldx _"

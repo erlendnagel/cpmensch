@@ -8,9 +8,13 @@ const root = path.join(__dirname, "../..");
 const { Machine, loadIncludes } = require(path.join(root, "emu/mensch.js"));
 const { readFile } = require("./hd6fs-read.js");
 
-if (process.argv.length !== 4) throw new Error("usage: build-c-applet.js <source.c> <output.x65>");
+if (process.argv.length < 4 || process.argv.length > 5 ||
+    (process.argv.length === 5 && process.argv[4] !== "--far")) {
+  throw new Error("usage: build-c-applet.js <source.c> <output.x65> [--far]");
+}
 const source = path.resolve(process.argv[2]);
 const output = path.resolve(process.argv[3]);
+const far = process.argv.length === 5;
 const work = fs.mkdtempSync(path.join(root, "build/c-applet-"));
 try {
   const cmd = path.join(work, "build.cmd");
@@ -18,7 +22,7 @@ try {
   fs.writeFileSync(cmd, [
     "cpp -x c -I /include -o /tmp/input.i /src/input.c",
     "echo P$?",
-    "cc816 < /tmp/input.i > /tmp/input.s",
+    far ? "cc816 -f < /tmp/input.i > /tmp/input.s" : "cc816 < /tmp/input.i > /tmp/input.s",
     "echo C$?",
     "asm816 < /tmp/input.s > /tmp/input.o65",
     "echo A$?",
@@ -36,7 +40,7 @@ try {
     "bin/cpp.x65=build/cpp.x65", "bin/ld816.x65=build/ld816.x65", `src/input.c=${source}`,
     "src/crt0.asm=src/libc/crt0.asm", "lib/syscall.a65=build/syscall.a65",
     "include/errno.h=src/include/errno.h", "include/fcntl.h=src/include/fcntl.h",
-    "include/syscalls.inc=src/include/syscalls.inc",
+    "include/syscalls.h=src/include/syscalls.h", "include/syscalls.inc=src/include/syscalls.inc",
     `tmp/build.cmd=${cmd}`], { cwd: root, stdio: "pipe" });
 
   const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(image)));
@@ -44,7 +48,7 @@ try {
   m.uart.inject(Buffer.from("/tmp/build.cmd\n"));
   m.reset();
   let steps = 0;
-  while (steps < 1000000000 && !m.halted &&
+  while (steps < 3000000000 && !m.halted &&
          !Buffer.from(m.uart.console).includes(Buffer.from("CBUILDEND\r\n"))) {
     steps += m.run(5000000, 5000000);
   }

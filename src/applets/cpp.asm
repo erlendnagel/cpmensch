@@ -31,7 +31,7 @@ DIAL_GEN   = 2
 
 MAX_INC      = 4
 MAX_COND     = 16
-MAX_MAC      = 64
+MAX_MAC      = 96
 MAX_INC_DIRS = 8
 MAX_DEPTH    = 16
 NAME_CAP     = 32
@@ -2327,7 +2327,7 @@ store_macro_tok_name:
         lda mac_count
         cmp #MAX_MAC
         bcc smtn_new
-        sec
+        clc
         rts
 smtn_new:
         sta mac_idx

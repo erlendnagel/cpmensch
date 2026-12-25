@@ -1,56 +1,69 @@
 MAKE(1)
 NAME
-make — CP/Mensch dependency-driven build driver
+make — minimal dependency-driven build driver for CP/Mensch
+
 SYNOPSIS
-make [-f makefile] [-n] [-k] [-B] [-C dir] [VAR=value ...] [target ...]
+make [-f makefile] [target ...]
+
 DESCRIPTION
-make automatically determines which pieces of a large program need to be recompiled, and issues commands to rebuild them. It reads dependency specifications and build recipes from a makefile, builds a graph of targets and prerequisites, evaluates modification timestamps (mtime), and executes recipe steps serially using CP/Mensch process primitives (PROC_NEW / PROC_WAIT).
+make reads explicit dependency rules, compares hd6fs inode modification
+timestamps, and runs stale recipes serially. Each recipe is executed by one
+`sh -c` process, so shell pipelines and redirection work without temporary
+script files. The default goal is the first target in the makefile.
+
 OPTIONS
  * -f makefile
-   Use makefile as the build specification file. If not specified, make defaults to reading MAKEFILE in the current working directory.
- * -n
-   Dry-run mode. Print the expanded commands that would be executed to rebuild targets, without spawning child processes.
- * -k
-   Keep going. Continue building independent targets even if a recipe command fails.
- * -B
-   Unconditionally rebuild all targets regardless of modification timestamps.
- * -C dir
-   Change working directory to dir (IO_CHDIR) before opening the makefile or evaluating target paths.
- * VAR=value
-   Set variable override VAR to value. Command-line variable assignments take precedence over internal or makefile variable definitions.
-MAKEFILE SYNTAX & RULES
- * Lines and comments: One directive per line. Lines starting with # are treated as comments. Blank lines are ignored.
- * Variable assignments: Written NAME = VAL or NAME=VAL. Variables are referenced in recipes using $(NAME) or $NAME.
- * Rules: Target rules are structured as:
-   target ... : prerequisite ...
-	recipe command line
+   Read makefile instead of MAKEFILE in the current directory.
+ * target ...
+   Build the named targets in order instead of only the default goal.
 
-   Recipe lines must begin with a horizontal tab character (\t).
- * Implicit pattern rules: Supports % pattern matching in targets and prerequisites (e.g. %.o65 : %.s). Built-in implicit rules are provided for standard toolchain pipelines:
-   * %.i : %.c (cpp $< $@)
-   * %.s : %.i (cc1 $< $@)
-   * %.o65 : %.s (asm816 $< $@)
-   * %.x65 : %.o65 (ld816 $< $@)
- * Automatic variables: Expand dynamically inside recipe commands:
-   * $@ — Full path of the current target being built.
-   * $<' — Name of the first prerequisite for the target.
-   * $* — Stem extracted from a pattern rule match.
+MAKEFILE SYNTAX
+ * Rules: `target: prerequisite ...` on one line. Exactly one target is
+   allowed per rule; prerequisites are separated by spaces or tabs.
+ * Recipes: following lines must begin with a horizontal tab. The tab is
+   removed and the remaining text is expanded and passed to `sh -c`.
+ * Variables: `NAME = value` defines or replaces a variable. `$(NAME)`
+   substitutes its value in rules and recipes. Variables must be defined
+   before use; command-line assignments are not supported.
+ * Blank lines and full-line `#` comments are rejected, not ignored.
+
+No pattern or implicit rules, multiple-target rules, automatic variables,
+functions, conditionals, includes, phony declarations, or other directives
+are supported. Unsupported syntax is an error rather than being ignored.
+
 TARGET EVALUATION
-If no explicit target operands are given on the command line, make builds the first non-pattern target defined in the makefile.
-A target is rebuilt if:
- * The target file does not exist on disk (mtime returns $FFFFFFFF).
- * Any prerequisite has a modification timestamp greater than or equal to the target's timestamp.
- * Rebuilding is forced via the -B option.
+A target is stale when its file does not exist or any prerequisite has a
+strictly newer inode mtime. Equal or older prerequisites leave it clean.
+Prerequisites with their own rules are brought up to date first. Cycles and
+missing prerequisites are errors. There is no content-hash state file and
+no hybrid timestamp/hash mode.
+
+LIMITS
+The fixed tables hold 16 rules, 32 prerequisites, 24 recipes, and 8
+variables. Dependency depth is 16, input lines are at most 255 bytes, and
+expanded shell recipes are at most 60 bytes. Target and prerequisite names
+are at most 63 bytes; variable names are at most 15 bytes and values at most
+127 bytes. Exceeding a fixed bound is a capacity error, never truncation.
+The implementation uses one 64-KiB image bank and fixed static storage; it
+does not allocate a far heap.
+
 EXIT STATUS
- * 0 — Target(s) successfully updated or already up-to-date.
- * 1 — A recipe command returned a non-zero exit code (and -k was not specified), or a recursive dependency build failed.
- * 2 — Fatal CLI usage error, failure to change directory (-C), makefile open error, syntax parse error, or no valid targets found.
+ * 0 — requested targets are up to date or were rebuilt successfully.
+ * 1 — command-line, makefile syntax/graph, missing-prerequisite, or recipe
+   failure.
+ * 2 — fixed-table, line, recipe, or dependency-depth capacity exceeded.
+ * 3 — makefile, file-metadata, process-spawn, or process-wait I/O failure.
+
 DIAGNOSTICS
-Fatal error messages are printed to standard error (fd 2):
- * make: usage: make [-f makefile] [-n] [-k] [-B] [-C dir] [VAR=val] [targets...]
- * make: cannot chdir
- * make: cannot open makefile
- * make: syntax error in makefile
- * make: no targets
+All diagnostics are written to standard error (fd 2), never standard output.
+
+EXAMPLE
+CC = cc816 -f
+all: prog.x65
+prog.s: prog.c
+	$(CC) < prog.c > prog.s
+prog.x65: prog.s
+	asm816 < prog.s > prog.x65
+
 SEE ALSO
-asm816(1), ld816(1), ar(1), pas816(1)
+sh(1), touch(1), cc816(1), asm816(1), ld816(1)

@@ -70,7 +70,7 @@ At startup, **cpp** queries `/dev/rtc` (32-bit Unix epoch timestamp) to populate
 ## SYSTEM LIMITS & CONSTRAINTS
 Due to static buffer allocation in the 65816 memory model, the following architectural limits apply:
 
-* **Maximum Defined Macros:** 64 simultaneous macros
+* **Maximum Defined Macros:** 96 simultaneous macros
 * **Maximum Macro Name Length:** 31 characters
 * **Maximum Macro Body Length:** 255 characters
 * **Maximum Recursive Macro Expansion Depth:** 16 levels

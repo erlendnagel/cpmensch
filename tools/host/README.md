@@ -28,3 +28,23 @@ emergencies" — §13, which presupposes a host toolchain during bring-up).
 are packed into `/bin` and their sources into `/src`. Names listed in
 `SKIP_C_WIP` are shipped as source only; remove a name when the applet is
 ready. A failed compile, assembly, or link stops the build.
+
+## Minimal make bootstrap
+
+`make` and `grep` are built specially by `tools/host/build-make.js`, called
+once from `tools/host/build.sh`. The driver first uses `build-c-applet.js
+--far` to bootstrap make through the JS/cc816 harness. It then runs that
+native make against `src/MAKEFILE` in clean, incremental, touched, and
+post-touch stages. The driver checks artifact bytes and inode mtimes, proving
+both that a clean incremental pass is silent and that touching the shared
+`/include/errno.h` prerequisite rebuilds both outputs before becoming clean
+again. Run it directly with:
+
+```sh
+node tools/host/build-make.js
+```
+
+This is a focused self-host acceptance driver, not a replacement for the full
+`rebuild.sh` suite. `tests/t07make.js` and `tests/t07touch.js` provide smaller
+regression runs, including owner-aware 512-byte task-stack sampling through
+`tools/host/stack-audit.js`.

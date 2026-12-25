@@ -3485,3 +3485,139 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Fix/regression: changed only `B2` -> `B1` and `P2` -> `P3`. `node
   tests/t05bigarchive.js` PASS (147072 archive bytes, 140000000 steps), including
   every extraction/relink byte comparison and the 64-KiB index assertion.
+
+## D194 — Minimal make design and staleness decision (2026-12-24)
+
+- Symptom: the shipped assembly make implemented a larger, unfinished grammar
+  and could not provide a small self-hosting build step with bounded resources.
+- Design evidence: hd6fs directory entries are 32 bytes (`length`, `type`,
+  `inode`, `name[28]`) and contain no mtime (`kc_readdir` in
+  `src/kernel/kmain.asm`). The 64-byte inode stores wall seconds at offset
+  `+32` (`fs_stamp_mtime`), and `IO_CTL` command 10 / `CTL_GETSTAT`
+  copies those bytes into the 12-byte `_sstat` result at offsets `8..11`
+  (`kc_getstat`, `src/libc/sysdir.asm`). Mtimes therefore exist
+  and are reachable from C; the content-hash state-file fallback is not used.
+- Decision: timestamp-based staleness only. A missing target is stale; a
+  prerequisite strictly newer than the target is stale; equal or older is
+  clean. There is no hash/timestamp hybrid and no state file. Recipes run
+  serially through one `sh -c` spawn each, preserving shell pipes/redirection.
+- Frozen grammar: `target: prereq ...`, following TAB recipe lines, and plain
+  `NAME = value` with `$(NAME)` substitution. Blank lines and full-line `#`
+  comments are rejected. No pattern/implicit rules, automatic variables,
+  functions, conditionals, includes, phony declarations, or other directives.
+  Variables must be defined before use. The default goal is the first target.
+- Exit contract: 1 for syntax/graph/recipe failure, 2 for fixed-table/line/
+  recipe capacity, 3 for file/process I/O failure; every diagnostic uses fd 2.
+- Memory budget: one 64-KiB image bank, about 8 KiB of fixed static data, no
+  malloc/far heap, 16 rules, 32 prerequisites, 24 recipes, 8 variables, and
+  dependency depth 16. Exceeding any bound is exit 2, never truncation.
+- Self-hosting chain: the JS/cc816 harness bootstraps make once; on-target
+  make then builds make and grep from `src/MAKEFILE` (harness -> make -> make).
+- Regression: `tests/t07make.js` covers clean/incremental/touched/post-touch
+  builds, both output artifacts, shell pipelines, diagnostics, and exit codes.
+  `tools/host/build-make.js` proves the harness -> make -> make chain; see D201
+  for the accepted result and the explicitly limited verification scope.
+
+## D195 — Opt-in far branches for the self-hosted C build (2026-12-25)
+
+- Symptom: the minimal make source exceeded cc816's short conditional-branch
+  ranges when compiled with the normal emission mode.
+- Root cause: cc816 emitted only near conditional branches. Making every branch
+  far would change all existing compiler output, including unrelated applets.
+- Fix: add opt-in `cc816 -f` emission, using an opposite short branch over a
+  `jmp` to a unique local label. Default emission remains the near-branch path.
+  `tools/host/build-c-applet.js --far` and `src/MAKEFILE`'s `CC = cc816 -f`
+  select the mode only for the large self-hosted build.
+- Regression: `node tools/host/build-make.js` compiled, assembled, linked, and
+  then natively rebuilt make (31,600 bytes) and grep (6,155 bytes).
+
+## D196 — cpp macro-capacity error and bootstrap headroom (2026-12-25)
+
+- Symptom: preprocessing the make translation unit needed more macro slots
+  than the old 64-entry table, and the table-full return had the wrong carry
+  sense for `do_define`, allowing a definition to be dropped silently.
+- Fix: raise `MAX_MAC` to 96 and return the error carry when the table is full
+  so preprocessing fails explicitly instead of emitting incomplete input.
+- Regression: `node tests/t05cpp.js` PASS (703 console bytes byte-exact, `/o`
+  38 bytes byte-identical to the host artifact, 60,000,000 steps), including
+  `t05cpp-stream`; the make/grep self-host build also preprocessed both C units.
+
+## D197 — Bounded make walker and C syscall ABI fixes (2026-12-25)
+
+- Symptom: recursive dependency walking consumed unsafe C call-stack depth;
+  a stack-local wait-status pointer did not match `__swait`'s image-pointer
+  contract; and unpacking a 32-bit mtime through `char` stores truncated its
+  high bytes. The header's unsupported `extern` block also prevented the new
+  first real consumer from compiling.
+- Fix: replace recursion with fixed-array iterative DFS (depth 16), keep wait
+  status in global word storage, read `_sstat`'s 12 bytes as six unsigned
+  words with mtime in words 4/5, and remove the invalid `extern` block after
+  checking the calls against the actual libc wrappers. `__swait` itself remains
+  image-pointer-only; no bank-aware status-pointer contract is claimed.
+- Regression: `tests/t07make.js` exercises shared prerequisites, both staleness
+  directions, recipes, and exits 1/2/3; `node tests/t06syscall.js` PASS (1,785
+  archive bytes, 310,000,000 steps).
+
+## D198 — Non-interactive shell command entry (2026-12-25)
+
+- Symptom: make needed to execute a recipe with shell pipes/redirection, but
+  the shell had no non-interactive command mode. Entry argc/argv also had to be
+  preserved before `IO_DUP` reused the syscall argument area.
+- Fix: save entry argc/argv at shell entry and add `sh -c line`, which copies
+  at most 254 bytes plus NUL, executes one line, and exits with its status
+  without running `/etc/rc.cmd` or entering the prompt loop. Overlong input is
+  a syntax error on fd 2. Make spawns one such shell per recipe.
+- Regression: make's clean/touched builds execute redirection and a `cat | wc`
+  pipeline; `node tests/t02shell.js` remains byte-exact (725 bytes, 3,000,000
+  steps).
+
+## D199 — Restore non-overlapping 512-byte task stacks (2026-12-25)
+
+- Symptom: focused owner-aware stack sampling found task storage corruption
+  during the first recursive make attempt. Enlarging stacks would have hidden
+  rather than fixed the layout error.
+- Root cause: `frame_build` shifted the task slot eight times, computing
+  `slot * $100` despite the intended `0x4000 + slot * $200` layout. Adjacent
+  task frames therefore overlapped. RFORK already used nine shifts.
+- Fix: add the missing ninth `asl a` in `frame_build`; each task now receives
+  its own 512-byte region and the initial frame SP remains 12 bytes below the
+  region top. No stack sizes or RFORK calculations were changed.
+- Regression: `tools/host/stack-audit.js` attributes samples only after the
+  user DP/PBR identifies the active owner. Post-fix `tests/t07make.js` PASS
+  with worst margin 126 bytes in slot 4 (30,000,000 steps), and
+  `tests/t07touch.js` PASS with worst margin 459 bytes in slot 3 (10,000,000
+  steps); neither reported an overflow.
+
+## D200 — Add metadata-only touch (2026-12-25)
+
+- Symptom: staleness acceptance needs to advance a file's mtime without
+  changing its bytes. Appending a marker or rewriting data was not a valid
+  substitute, and a zero-length write does not stamp an unchanged file.
+- Fix: add `IO_CTL` command 14 (`CTL_SETMTIME`). The kernel reads the open
+  file's inode, calls `fs_stamp_mtime`, and writes that inode back. The new
+  `touch` applet opens with `O_RDWR|O_CREAT`, issues command 14, and closes;
+  existing content/size are preserved and a missing file is created empty.
+  Exit status is 0 for success, 1 for usage, and 3 for I/O; diagnostics use
+  fd 2. `doc/touch.MD` and `doc/syscall.MD` document the interface.
+- Regression: `tests/t07touch.js` PASS for content preservation, empty/new
+  files, RTC advance, exits 1/3, fd 2, and stack margins. Its new 698-byte
+  console golden is `tests/golden/t07touch.console.txt`; `touch.x65` is 166
+  bytes. The intended regenerated `src/kernel/boot.bin` includes D199/D200.
+
+## D201 — Minimal make self-host acceptance (2026-12-25)
+
+- Accepted result: `node tools/host/build-make.js` bootstrapped once through
+  the JS/cc816 harness, then native make rebuilt make and grep from clean,
+  incremental, touched, and post-touch states. Make/grep mtimes were
+  `851505822,851505870` when clean, unchanged at `851505822,851505870` on the
+  incremental pass, advanced to `851506544,851506606` after
+  `touch /include/errno.h`, and remained `851506544,851506606` on the final
+  incremental pass. Self-hosted make was byte-identical to its bootstrap and
+  touched grep was byte-identical to clean grep.
+- Focused regressions: `tests/t07make.js`, `tests/t07touch.js`,
+  `tests/t02mtime.js`, `tests/t02shell.js`, `tests/t05cpp.js`, and
+  `tests/t06syscall.js` passed. The make golden remains 1,050 bytes; the touch
+  golden is new and no pre-existing golden was edited for this work.
+- Verification limit: `./rebuild.sh` and repeated `tests/t05asm-self.js` runs
+  were deliberately not run under the user's AI-credit limit. This entry is
+  focused acceptance evidence, not a claim that the full suite is green.
