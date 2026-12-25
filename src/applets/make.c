@@ -36,6 +36,7 @@ int walk_rule[16];
 int walk_prereq[16];
 int walk_stale[16];
 int walk_top;
+int dry_run;
 unsigned int rule_stamp_lo[16];
 unsigned int rule_stamp_hi[16];
 
@@ -194,6 +195,11 @@ int get_mtime(char *name) {
 
 int run_recipe(char *text, char *target) {
     int pid;
+    if (dry_run) {
+        put_fd(1, text);
+        put_fd(1, "\n");
+        return 0;
+    }
     recipe_argv[0] = "sh";
     recipe_argv[1] = "-c";
     recipe_argv[2] = text;
@@ -364,6 +370,10 @@ int parse_line() {
     char *p;
     int i;
     int rc;
+    p = linebuf;
+    while (*p == ' ' || *p == 9) p = p + 1;
+    if (*p == 0) return 0;
+    if (linebuf[0] != 9 && *p == '#') return 0;
     if (linebuf[0] == 9) {
         rc = expand_line(linebuf + 1, parsebuf, LINE_CAP);
         if (rc == -2) return fail(2, "make: expanded line too long");
@@ -372,8 +382,6 @@ int parse_line() {
         if (rc > SHELL_LINE_CAP) return fail(2, "make: shell recipe too long");
         return add_recipe(parsebuf);
     }
-    p = linebuf;
-    while (*p == ' ' || *p == 9) p = p + 1;
     i = 0;
     while (p[i] != 0 && p[i] != '=' && p[i] != ':') i = i + 1;
     if (p[i] == '=') {
@@ -474,12 +482,21 @@ int check_prereq(char *name, int idx, int built) {
 int finish_walk() {
     int idx;
     int rc;
+    int stale;
     idx = walk_rule[walk_top];
-    if (walk_stale[walk_top]) {
+    stale = walk_stale[walk_top];
+    if (stale) {
         rc = run_rules(idx, rule_names + idx * NAME_CAP);
         if (rc != 0) return rc;
     }
     rule_state[idx] = 2;
+    if (dry_run && stale) {
+        rule_state[idx] = 3;
+        walk_top = walk_top - 1;
+        if (walk_top < 0) return 0;
+        walk_stale[walk_top] = 1;
+        return -1;
+    }
     rc = stat_rule(idx);
     if (rc == -2) return fail(3, "make: target stat I/O error");
     walk_top = walk_top - 1;
@@ -512,7 +529,11 @@ int visit_prereq() {
         return -1;
     }
     if (rule_state[child] == 1) return fail(1, "make: dependency cycle");
-    if (rule_state[child] == 2) {
+    if (rule_state[child] >= 2) {
+        if (rule_state[child] == 3) {
+            walk_stale[walk_top] = 1;
+            return -1;
+        }
         rc = check_prereq(p, idx, 1);
         if (rc < 0) return 0 - rc;
         if (rc > 0) walk_stale[walk_top] = 1;
@@ -539,7 +560,7 @@ int build_name(char *name) {
         if (rc < 0) return fail(3, "make: prereq stat I/O error");
         return 0;
     }
-    if (rule_state[idx] == 2) return 0;
+    if (rule_state[idx] >= 2) return 0;
     if (rule_state[idx] == 1) return fail(1, "make: dependency cycle");
     walk_top = 0;
     walk_rule[0] = idx;
@@ -566,14 +587,22 @@ int main(int ac, char **av) {
     int i;
     int rc;
     mkfile = "MAKEFILE";
-    arg = av[1];
+    dry_run = 0;
     i = 1;
-    if (ac > 1 && str_eq(arg, "-f")) {
-        if (ac < 3) return fail(1, "usage: make [-f file] [target]");
-        mkfile = av[2];
-        i = 3;
-    } else if (ac > 1 && arg[0] == '-') {
-        return fail(1, "usage: make [-f file] [target]");
+    while (i < ac) {
+        arg = av[i];
+        if (str_eq(arg, "-n")) {
+            dry_run = 1;
+            i = i + 1;
+        } else if (str_eq(arg, "-f")) {
+            if (i + 1 >= ac) return fail(1, "usage: make [-n] [-f file]");
+            mkfile = av[i + 1];
+            i = i + 2;
+        } else if (arg[0] == '-') {
+            return fail(1, "usage: make [-n] [-f file]");
+        } else {
+            break;
+        }
     }
     rc = parse_makefile(mkfile);
     if (rc != 0) return rc;

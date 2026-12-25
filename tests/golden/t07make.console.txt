@@ -18,13 +18,17 @@ TOUCHEND
 /> /tmp/post.cmd
 P0
 POSTEND
-/> /tmp/grammar.cmd
+/> /tmp/dry.cmd
+DC0
+DS0
+DT0
+DM0
+DF0
+usage: make [-n] [-f file]
+U1
+DRYEND
 make: patterns unsupported
 PAT1
-make: syntax error
-COM1
-make: syntax error
-BL1
 make: variable syntax error
 FUN1
 make: syntax error

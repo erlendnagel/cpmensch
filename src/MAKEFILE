@@ -1,20 +1,30 @@
+# Native tool selections.
 CPP = cpp
 CC = cc816 -f
 AS = asm816
 LD = ld816
+
+# Default goal: both self-hosted C applets.
 all: make.x65 grep.x65
+
+# Make compilation.
 make.i: /src/make.c /include/errno.h /include/fcntl.h /include/syscalls.h
 	$(CPP) -x c -I /include -o make.i /src/make.c
 make.s: make.i
 	$(CC) < make.i > make.s
 make.o65: make.s
 	$(AS) < make.s > make.o65
+
+# Shared C runtime.
 crt0.s: /src/crt0.asm /include/syscalls.inc
 	$(CPP) -x asm -I /include -o crt0.s /src/crt0.asm
 crt0.o65: crt0.s
 	$(AS) < crt0.s > crt0.o65
+
 make.x65: crt0.o65 make.o65 /lib/syscall.a65
 	$(LD) crt0.o65 make.o65 /lib/syscall.a65 > make.x65
+
+# Grep uses the same runtime and header dependencies.
 grep.i: /src/grep.c /include/errno.h /include/fcntl.h /include/syscalls.h
 	$(CPP) -x c -I /include -o grep.i /src/grep.c
 grep.s: grep.i
