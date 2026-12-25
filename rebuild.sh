@@ -11,6 +11,22 @@ command -v node >/dev/null 2>&1 || { echo "rebuild: node is required"; exit 1; }
 for f in \
   emu/mensch.js \
   src/LEDGER.md \
+  src/MAKEFILE \
+  src/applets/make.c \
+  src/applets/touch.asm \
+  src/applets/cpp.asm \
+  src/include/syscalls.h \
+  src/include/syscalls.inc \
+  src/shell/sh.asm \
+  doc/make.MD \
+  doc/sh.MD \
+  doc/touch.MD \
+  tools/host/build-make.js \
+  tools/host/stack-audit.js \
+  tests/t07make.js \
+  tests/t07touch.js \
+  tests/golden/t07make.console.txt \
+  tests/golden/t07touch.console.txt \
   src/include/w65c265s.inc \
   src/include/ch376.inc \
   src/kernel/boot.asm \

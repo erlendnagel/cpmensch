@@ -416,6 +416,7 @@ frame_build:
         asl a
         asl a
         asl a
+        asl a
         asl a                   ; slot * $200
         clc
         adc #STK_POOL+$200-11
@@ -2932,8 +2933,22 @@ kc_ctl_extended:
         beq kc_dstrace1
         cmp #13
         beq kc_dstrace2
+        cmp #CTL_SETMTIME
+        beq kc_setmtime
         lda #ENOSYS
         sec
+        rts
+kc_setmtime:
+        ldx K_L3
+        lda a:OFT_POOL+O_INO,x
+        pha
+        sta K_P3
+        jsr fs_inode_read
+        jsr fs_stamp_mtime
+        pla
+        sta K_P3
+        jsr fs_inode_write
+        clc
         rts
 kc_ctl_extended_end:
 

@@ -1,6 +1,6 @@
 "use strict";
 
-function readFile(img, path) {
+function openFilesystem(img) {
   const bs = 512;
   const u32 = offset => {
     if (offset < 0 || offset + 4 > img.length) throw new Error("invalid filesystem offset");
@@ -28,19 +28,34 @@ function readFile(img, path) {
     }
     return result;
   }
-  let ino = 1;
-  for (const name of path.split("/").filter(Boolean)) {
-    const dir = readInode(ino);
-    ino = 0;
-    for (let i = 0; i + 32 <= dir.length; i += 32) {
-      if (dir.subarray(i + 4, i + 4 + dir[i]).toString("ascii") === name) {
-        ino = dir[i + 2] | dir[i + 3] << 8;
-        break;
+  function resolve(path) {
+    let ino = 1;
+    for (const name of path.split("/").filter(Boolean)) {
+      const dir = readInode(ino);
+      ino = 0;
+      for (let i = 0; i + 32 <= dir.length; i += 32) {
+        if (dir.subarray(i + 4, i + 4 + dir[i]).toString("ascii") === name) {
+          ino = dir[i + 2] | dir[i + 3] << 8;
+          break;
+        }
       }
+      if (!ino) throw new Error(`missing ${name} in bootstrap image`);
     }
-    if (!ino) throw new Error(`missing ${name} in bootstrap image`);
+    return ino;
   }
-  return readInode(ino);
+  return { u32, inodeStart, readInode, resolve };
 }
 
-module.exports = { readFile };
+function readFile(img, path) {
+  const fs = openFilesystem(img);
+  return fs.readInode(fs.resolve(path));
+}
+
+function statFile(img, path) {
+  const fs = openFilesystem(img);
+  const inode = fs.resolve(path);
+  const base = fs.inodeStart + inode * 64;
+  return { inode, size: fs.u32(base + 4), mtime: fs.u32(base + 32) };
+}
+
+module.exports = { readFile, statFile };

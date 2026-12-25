@@ -46,5 +46,7 @@ IO_PIPE      = 74
 IO_CHDIR     = 76
 IO_GETWD     = 78
 
+CTL_SETMTIME = 14
+
 .endif
 .endif

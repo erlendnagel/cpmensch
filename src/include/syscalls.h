@@ -52,36 +52,10 @@
 #define CTL_DSTRACE_OFF 11
 #define CTL_DSTRACE1    12
 #define CTL_DSTRACE2    13
+#define CTL_SETMTIME    14
 
 /* Nonblocking flags (_snonblock) */
 #define NB_STDIN     1
 #define NB_STDOUT    2
-
-/* libc (/lib/syscall.a65) C wrappers (no prototypes for cc816) */
-extern int _sopen();
-extern int _sopenf();
-extern int _sclose();
-extern int _sread();
-extern int _swrite();
-extern int _sseek();
-extern int _sdup();
-extern int _spipe();
-extern int _snonblock();
-extern int _sctl();
-extern int _sreaddir();
-extern int _sstat();
-extern int _sgetwd();
-extern int _schdir();
-extern int _sunlink();
-extern int _smkdir();
-extern int _srmdir();
-extern int _sspawn();
-extern int _sspawnv();
-extern int _swait();
-extern int _sgetpid();
-extern int _syield();
-extern int _ssleep();
-extern int _sexit();
-extern int _serrno();
 
 #endif

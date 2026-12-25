@@ -84,6 +84,7 @@ for a in src/applets/*.c; do
   n="$(basename "$a" .c)"
   SRCS="$SRCS src/$n.c=$a"
   case "$SKIP_C_WIP" in *" $n "*) echo "build: skipping WIP C applet $n"; continue;; esac
+  case "$n" in make|grep) continue;; esac
   if [ -f "src/applets/$n.asm" ] || [ -f "src/shell/$n.asm" ]; then
     echo "build: C applet $n conflicts with an assembly applet" >&2
     exit 1
@@ -92,6 +93,9 @@ for a in src/applets/*.c; do
   node tools/host/build-c-applet.js "$a" "build/$n.x65"
   APPLETS="$APPLETS $n=build/$n.x65"
 done
+node tools/host/build-make.js
+APPLETS="$APPLETS make=build/make.x65 grep=build/grep.x65"
+SRCS="$SRCS src/MAKEFILE=src/MAKEFILE"
 
 # acceptance-test applets (canvas 26c .t65 scripts): built to build/<n>.x65
 # for the tests/ drivers; never packed into the golden sd.img.
@@ -593,7 +597,7 @@ for a in src/libc/*.asm; do
   [ -f "$a" ] || continue
   LIBC="$LIBC src/libc_$(basename "$a")=$a"
 done
-python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=build/syscall.a65" "include/errno.h=src/include/errno.h" "include/fcntl.h=src/include/fcntl.h" "include/syscalls.inc=src/include/syscalls.inc" "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=build/syscall.a65" "include/errno.h=src/include/errno.h" "include/fcntl.h=src/include/fcntl.h" "include/syscalls.h=src/include/syscalls.h" "include/syscalls.inc=src/include/syscalls.inc" "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
   "tmp/t05rng.asm=tests/input/t05rng.asm" \

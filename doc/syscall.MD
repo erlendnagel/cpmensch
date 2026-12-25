@@ -80,6 +80,7 @@ Odd signatures and unimplemented even slots dispatch to `kop_enosys` and return 
 | `11` | `DSTRACE_OFF` | Disable kernel heap trace (`K_TRACE = 0`, reset `K_TCOUNT`) |
 | `12` | `DSTRACE1` | Set kernel heap trace level to `1` |
 | `13` | `DSTRACE2` | Set kernel heap trace level to `2` |
+| `14` | `SETMTIME` | Set the open file's inode mtime to the current RTC value |
 
 ---
 
@@ -240,7 +241,7 @@ The kernel executes `COP` handlers with `DBR = 0` and `D = KDP ($0200)`, saving 
   * **Errors:** `EBADF`, `ESPIPE` (device or pipe).
 
 * **`IO_CTL` (70)**
-  * **In:** `A` = `fd`, `Y` = command (`1..6`, `10..13`). Path commands (`4`..`6`) read DBR-relative path pointer from caller DP `$02`.
+  * **In:** `A` = `fd`, `Y` = command (`1..6`, `10..14`). Path commands (`4`..`6`) read DBR-relative path pointer from caller DP `$02`.
   * **Out:** `C = 0`, command-specific result in `A` (`GETDEV`: dev ID; `READDIR`: entry inode or `0` at EOF; `GETSTAT`: inode).
   * **Errors:** `EBADF`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY`, `ENOENT`, `EEXIST`, `ENAMETOOLONG`, `ENOSYS`.
 

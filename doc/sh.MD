@@ -8,11 +8,18 @@
 
 ```sh
 sh
+sh -c 'command line'
 ```
 
 ## DESCRIPTION
 
-**sh** (`sh.x65`) is the native command shell for CP/Mensch. At startup, it duplicates standard output (`fd 1`) onto standard error (`fd 2`), executes `/etc/rc.cmd` once if present, and enters an interactive read-eval-print loop displaying the current working directory followed by `> ` (e.g., `/> `).
+**sh** (`sh.x65`) is the native command shell for CP/Mensch. With `-c`, it
+executes one command line without reading `/etc/rc.cmd`, displaying a prompt,
+or entering the interactive editor, then exits with that line's status. This
+is the non-interactive path used by `make` recipes. With no arguments, it
+duplicates standard output (`fd 1`) onto standard error (`fd 2`), executes
+`/etc/rc.cmd` once if present, and enters an interactive read-eval-print loop
+displaying the current working directory followed by `> ` (e.g., `/> `).
 
 Standard error (`fd 2`) is a console channel unless a command explicitly
 redirects it. Diagnostics never enter standard output (`fd 1`) or pipeline

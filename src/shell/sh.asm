@@ -53,6 +53,10 @@ WBUF_MAX   = 255                ; wbuf is 256 B (wlen follows)
         .segment "CODE"
 start:
         rep #$30
+        lda $10
+        sta entry_argc & $ffff
+        lda $12
+        sta entry_argv & $ffff
         tdc
         sta dpbase & $ffff      ; absolute bank-0 address of our DP page
         sep #$20
@@ -63,6 +67,7 @@ start:
         lda #1
         ldx #2
         cop #IO_DUP             ; stderr = stdout = /dev/con (fd 2 arrives closed)
+        jsr try_command
         jsr run_rc              ; /etc/rc.cmd once at boot
 main_loop:
         stz retflag & $ffff     ; a top-level `return` ends only its own line
@@ -70,6 +75,62 @@ main_loop:
         jsr read_line           ; -> linebuf (image bank), NUL-terminated
         jsr exec_line
         bra main_loop
+
+try_command:
+        rep #$30
+        lda entry_argc & $ffff
+        cmp #3
+        bne tc_no
+        lda entry_argv & $ffff
+        clc
+        adc #2
+        tax
+        lda $00,x
+        tax
+        sep #$20
+        lda $00,x
+        cmp #'-'
+        bne tc_no_8
+        inx
+        lda $00,x
+        cmp #'c'
+        bne tc_no_8
+        inx
+        lda $00,x
+        bne tc_no_8
+        rep #$30
+        lda entry_argv & $ffff
+        clc
+        adc #4
+        tax
+        lda $00,x
+        tax
+        ldy #0
+        sep #$20
+tc_copy:
+        lda $00,x
+        sta linebuf & $ffff,y
+        beq tc_run
+        inx
+        iny
+        cpy #255
+        bcc tc_copy
+        rep #$30
+        lda #1
+        ldx #(errsyn & $ffff)
+        ldy #errsynlen
+        cop #IO_WRITE
+        lda #1
+        cop #PROC_EXIT
+tc_run:
+        rep #$30
+        jsr exec_line
+        lda lastst & $ffff
+        cop #PROC_EXIT
+tc_no_8:
+        rep #$30
+tc_no:
+        rts
 
 ; init_tables: zero vars/params/pcount (DATA .res cells are uninitialized).
 init_tables:
@@ -4058,6 +4119,8 @@ pix2:    .word 0
 pmore:   .word 0
 pcur:    .word 0
 lastst:  .word 0
+entry_argc: .res 2
+entry_argv: .res 2
 w0:      .word 0
 xidx:    .word 0
 rop:     .res 4
