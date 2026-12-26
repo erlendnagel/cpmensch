@@ -22,8 +22,9 @@ emergencies" — §13, which presupposes a host toolchain during bring-up).
 
 ## C applets
 
-`tools/host/build.sh` compiles each `src/applets/*.c` applet with `cc816`,
-`asm816`, and `ld816` inside the target emulator. The target linker uses
+`tools/host/build.sh` preprocesses each `src/applets/*.c` applet with `cpp`
+and compiles it with `cc816`, `asm816`, and `ld816` inside the target emulator.
+It uses `cc816 -f` for applets requiring range-safe branches. The target linker uses
 `crt0` and `/lib/syscall.a65`; no host C compiler is used. Successful applets
 are packed into `/bin` and their sources into `/src`. Names listed in
 `SKIP_C_WIP` are shipped as source only; remove a name when the applet is

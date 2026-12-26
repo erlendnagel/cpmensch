@@ -4,16 +4,25 @@ NAME
     wc - wordcount
 
 SYNOPSIS
-    wc <src>
+    wc [-lwcL] [file ...]
 
 DESCRIPTION
-    It writes lines/words/bytes from stdin, through
-    chunked 512 B reads, u32 counters, decimal print to stdout
+    Counts lines, words, and bytes from files or, if none are given,
+    standard input. The -l, -w, and -c options select lines, words, and
+    bytes respectively; -L selects the maximum line length. Options can
+    be combined. If none are given, all three counts are printed.
 
-    wc does not produce errors and the exit status is 0.
+    Spaces, tabs, CR and LF separate words. CR is excluded from line
+    lengths. Counts use 32-bit unsigned arithmetic. Multiple files
+    produce a total line, whose maximum line length is the largest of
+    the individual files.
+
+    Output and diagnostics go to fd 1. The exit status is 1 on an
+    invalid option or an input/output error, otherwise 0.
 
 EXAMPLES
-    wc dog      - 2/30/260
+    wc file
+    wc -l file1 file2
 
 SEE ALSO
     strings(1)
