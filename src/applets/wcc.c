@@ -1,22 +1,10 @@
-/* wc.c - minimal line, word, byte, and max-line-length counter for cp/mensch
- *
- * Uses /lib/syscall.a65 C wrappers (matching nm.c):
- *   _sopen(path)          - open read-only, returns fd or -1
- *   _sread(fd, buf, len)  - returns bytes read, 0 at EOF, or -1
- *   _swrite(fd, buf, len) - returns bytes written (may be short), or -1
- *   _sclose(fd)           - returns 0 or -1
- *   _serrno()             - returns kernel errno (11 = EAGAIN)
- *
- * Options: -l (lines), -w (words), -c (bytes), -L (max line length).
- * Combined short flags like -lw are supported.
- */
+/* wc.c - cc816-compatible 1D-array version */
 
-#include <errno.h>
-
-#define WANT_LINES 1
-#define WANT_WORDS 2
-#define WANT_BYTES 4
-#define WANT_MAXLN 8
+int WANT_LINES;
+int WANT_WORDS;
+int WANT_BYTES;
+int WANT_MAXLN;
+int EAGAIN_VAL;
 
 char g_buf[256];
 char g_num[16];
@@ -31,12 +19,13 @@ unsigned int g_tot_b;
 unsigned int g_tot_m;
 
 void write_all(char *s, int n) {
-    int off = 0;
+    int off;
     int r;
+    off = 0;
     while (off < n) {
         r = _swrite(1, s + off, n - off);
         if (r < 0) {
-            if (_serrno() == EAGAIN) {
+            if (_serrno() == EAGAIN_VAL) {
                 continue;
             }
             return;
@@ -49,7 +38,8 @@ void write_all(char *s, int n) {
 }
 
 void put_s(char *s) {
-    int n = 0;
+    int n;
+    n = 0;
     while (s[n] != 0) {
         n++;
     }
@@ -59,24 +49,28 @@ void put_s(char *s) {
 }
 
 int read_retry(int fd, char *buf, int n) {
-    int r = _sread(fd, buf, n);
-    while (r < 0 && _serrno() == EAGAIN) {
+    int r;
+    r = _sread(fd, buf, n);
+    while (r < 0 && _serrno() == EAGAIN_VAL) {
         r = _sread(fd, buf, n);
     }
     return r;
 }
 
 void put_uint_pad(unsigned int v, int width) {
-    int i = 0;
+    int i;
     int j;
     unsigned int q;
 
+    i = 0;
     if (v == 0) {
-        g_num[i++] = '0';
+        g_num[i] = '0';
+        i++;
     } else {
         while (v > 0 && i < 14) {
             q = v / 10;
-            g_num[i++] = '0' + (v - q * 10);
+            g_num[i] = '0' + (v - q * 10);
+            i++;
             v = q;
         }
     }
@@ -95,7 +89,8 @@ void put_uint_pad(unsigned int v, int width) {
 
 void print_counts(unsigned int lines, unsigned int words, unsigned int bytes,
                   unsigned int maxln, char *label) {
-    int need_sp = 0;
+    int need_sp;
+    need_sp = 0;
 
     if (g_want & WANT_LINES) {
         put_uint_pad(lines, 7);
@@ -132,13 +127,20 @@ void print_counts(unsigned int lines, unsigned int words, unsigned int bytes,
 void count_fd(int fd, char *label) {
     int n;
     int i;
-    int in_word = 0;
-    unsigned int lines = 0;
-    unsigned int words = 0;
-    unsigned int bytes = 0;
-    unsigned int cur_len = 0;
-    unsigned int maxln = 0;
+    int in_word;
+    unsigned int lines;
+    unsigned int words;
+    unsigned int bytes;
+    unsigned int cur_len;
+    unsigned int maxln;
     char c;
+
+    in_word = 0;
+    lines = 0;
+    words = 0;
+    bytes = 0;
+    cur_len = 0;
+    maxln = 0;
 
     while (1) {
         n = read_retry(fd, g_buf, 256);
@@ -183,8 +185,9 @@ void count_fd(int fd, char *label) {
 }
 
 int parse_flags(char *s) {
-    int j = 1;
+    int j;
     char c;
+    j = 1;
     if (s[0] != '-' || s[1] == 0) {
         return 0;
     }
@@ -207,23 +210,36 @@ int parse_flags(char *s) {
 }
 
 int main(int argc, char **argv) {
-    int i = 1;
-    int files = 0;
+    int i;
+    int files;
     int fd;
     int f;
+    char *arg;
 
+    WANT_LINES = 1;
+    WANT_WORDS = 2;
+    WANT_BYTES = 4;
+    WANT_MAXLN = 8;
+    EAGAIN_VAL = 11;
+
+    i = 1;
+    files = 0;
     g_want = 0;
     g_tot_l = 0;
     g_tot_w = 0;
     g_tot_b = 0;
     g_tot_m = 0;
 
-    while (i < argc && argv[i][0] == '-' && argv[i][1] != 0) {
-        if (argv[i][1] == '-' && argv[i][2] == 0) {
+    while (i < argc) {
+        arg = argv[i];
+        if (arg[0] != '-' || arg[1] == 0) {
+            break;
+        }
+        if (arg[1] == '-' && arg[2] == 0) {
             i++;
             break;
         }
-        f = parse_flags(argv[i]);
+        f = parse_flags(arg);
         if (f < 0) {
             put_s("usage: wc [-lwcL] [file ...]\n");
             return 1;
@@ -241,13 +257,14 @@ int main(int argc, char **argv) {
     }
 
     while (i < argc) {
-        fd = _sopen(argv[i]);
+        arg = argv[i];
+        fd = _sopen(arg);
         if (fd < 0) {
             put_s("wc: cannot open ");
-            put_s(argv[i]);
+            put_s(arg);
             put_s("\n");
         } else {
-            count_fd(fd, argv[i]);
+            count_fd(fd, arg);
             _sclose(fd);
             files++;
         }
