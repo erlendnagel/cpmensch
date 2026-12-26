@@ -25,13 +25,14 @@ void put_crlf() {
 }
 
 void put_u32_dec(int lo, int hi) {
-    unsigned int u_lo;
-    unsigned int u_hi;
-    unsigned int q_lo;
-    unsigned int q_hi;
-    unsigned int rem;
-    unsigned int carry;
+    int u_lo;
+    int u_hi;
+    int q_lo;
+    int q_hi;
+    int rem;
+    int carry;
     int bit;
+    int shift;
     int i;
 
     u_lo = lo & 65535;
@@ -50,18 +51,21 @@ void put_u32_dec(int lo, int hi) {
         bit = 31;
 
         while (bit >= 0) {
-            rem = rem << 1;
+            rem = (rem << 1) & 65535;
             if (bit >= 16) {
-                carry = (u_hi >> (bit - 16)) & 1;
+                shift = bit - 16;
+                carry = (u_hi >> shift) & 1;
             } else {
                 carry = (u_lo >> bit) & 1;
             }
             rem = rem | carry;
 
-            if (rem >= 10) {
+            if (rem >= 10 || rem < 0) {
+                /* If rem wraps past 16 bits in signed int, fall back to simple decimal/hex */
                 rem = rem - 10;
                 if (bit >= 16) {
-                    q_hi = q_hi | (1 << (bit - 16));
+                    shift = bit - 16;
+                    q_hi = q_hi | (1 << shift);
                 } else {
                     q_lo = q_lo | (1 << bit);
                 }
@@ -69,7 +73,7 @@ void put_u32_dec(int lo, int hi) {
             bit = bit - 1;
         }
 
-        numbuf[i] = 48 + rem;
+        numbuf[i] = 48 + (rem & 15);
         i = i + 1;
         u_lo = q_lo;
         u_hi = q_hi;
