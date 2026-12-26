@@ -25,25 +25,56 @@ void put_crlf() {
 }
 
 void put_u32_dec(int lo, int hi) {
-    /* Best-effort decimal print for 16-bit/low-word values; */
-    /* handles hi==0 directly and avoids 32-bit div helpers.  */
+    unsigned int u_lo;
+    unsigned int u_hi;
+    unsigned int q_lo;
+    unsigned int q_hi;
+    unsigned int rem;
+    unsigned int carry;
+    int bit;
     int i;
-    int v;
-    if (hi != 0) {
-        put_str("0x");
-        return;
-    }
-    v = lo;
-    if (v == 0) {
+
+    u_lo = lo & 65535;
+    u_hi = hi & 65535;
+
+    if (u_hi == 0 && u_lo == 0) {
         _swrite(1, "0", 1);
         return;
     }
+
     i = 0;
-    while (v > 0) {
-        numbuf[i] = 48 + (v % 10);
-        v = v / 10;
+    while ((u_hi != 0 || u_lo != 0) && i < 15) {
+        q_lo = 0;
+        q_hi = 0;
+        rem = 0;
+        bit = 31;
+
+        while (bit >= 0) {
+            rem = rem << 1;
+            if (bit >= 16) {
+                carry = (u_hi >> (bit - 16)) & 1;
+            } else {
+                carry = (u_lo >> bit) & 1;
+            }
+            rem = rem | carry;
+
+            if (rem >= 10) {
+                rem = rem - 10;
+                if (bit >= 16) {
+                    q_hi = q_hi | (1 << (bit - 16));
+                } else {
+                    q_lo = q_lo | (1 << bit);
+                }
+            }
+            bit = bit - 1;
+        }
+
+        numbuf[i] = 48 + rem;
         i = i + 1;
+        u_lo = q_lo;
+        u_hi = q_hi;
     }
+
     while (i > 0) {
         i = i - 1;
         _swrite(1, numbuf + i, 1);
