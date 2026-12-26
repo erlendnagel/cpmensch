@@ -4,20 +4,19 @@ NAME
     ls - list directory contents
 
 SYNOPSIS
-    ls [path]
+    ls [-l] [path ...]
 
 DESCRIPTION
-    Lists the entries of directory `path`, one name per line, in
-    directory order. With no `path`, lists the current working
-    directory (IO_GETWD).
+    Lists directory entries in directory order, or prints a file path.
+    With no path, lists the current working directory. Multiple paths
+    are preceded by headings.
 
-    Entries are read with IO_CTL REWINDDIR/READDIR (32-byte hd6fs
-    dirents). Output goes to fd 1; errors are reported on fd 1 in the
-    canvas 13a format:
+    With -l, each entry has its read-only/read-write flag, decimal
+    32-bit size and raw decimal 32-bit mtime. Directories have a trailing
+    slash. Unavailable metadata is shown as "?? ? ?".
 
-        ls: open failed (2)
-
-    and the exit status is 1 (0 on success).
+    Output and diagnostics go to fd 1. The exit status is 1 if a path
+    cannot be opened, stated or read, or if output fails; otherwise 0.
 
 SEE ALSO
     cat(1), cp(1), rm(1), mv(1), mkdir(1), hd(1)

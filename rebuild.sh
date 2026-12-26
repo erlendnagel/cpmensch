@@ -147,11 +147,7 @@ for f in \
   tests/golden/t02pipe.console.txt \
   tests/golden/t03pipe.console.txt \
   tests/golden/t04applets.console.txt \
-  tests/t06lsc.js \
-  tests/input/t06lsc.txt \
-  tests/input/lsc.c \
-  tests/input/sys816.asm \
-  tests/golden/t06lsc.console.txt \
+  tests/t06lswc.js \
   tests/t06arg.js \
   tests/t06memps.js \
   tests/t06syscall.js \
