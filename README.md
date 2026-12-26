@@ -99,9 +99,20 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 
 ## Things to fix
 
+- finish make -n (meaning don't actually execute, just simulate)
 - sh command length from 64 to 256 bytes
+- fix ed.c so it doesn't crash on the very first character types
+- cc816 to C, using below two options first:
+- cpp (first) then cc816 Near-heap + growable token buffer: Chunk/doubling allocator with a hard cap and clean OOM exit (2), plus a test for long identifiers/strings past old limits.
+- cc816 Arena + checkpoint/restore: Bump storage with mark/rewind for function scopes, inner blocks, and parse-error recovery, plus a nested-shadowing test
 - 8bit char in cc816
 - sizeof / enum / ternary in cc816
+- add __FILE__ and __LINE__ to cpp, and convert cpp to C
+- fix wc
+- make lsc the new ls , and ensure it properly reads the mtime (instead of 0 if untouched or 0x after touch)
+- get lint816.c to compile and use the rules for cpp, c816 and pas816
+- Add a tiny in_asm_block toggle in lint816's line loop (tracking asm { and }) so C-only rules can be suppressed cleanly while MAX_LINE_LEN and asm-specific rules stay active when adding asm("   wai") or asm { ... } into cc816
+- pas816.c : I/O + Lexer (pas816.c v0.1): Buffered StreamReader (reusing the lint816.c pattern), case-insensitive keyword table, comments ({...}, (*...*), //), and line tracking.
 
 ---
 
