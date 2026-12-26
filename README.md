@@ -99,7 +99,7 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 
 ## Things to fix
 
-- finish make -n (meaning don't actually execute, just simulate)
+- finish modest static increases after measuring image/BSS impact along with making \__swait, \__sstat, \__spipe bank aware
 - sh command length from 64 to 256 bytes
 - fix ed.c so it doesn't crash on the very first character types
 - cc816 to C, using below two options first:
