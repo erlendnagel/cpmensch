@@ -38,9 +38,10 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 - **`cc816`** — Native single-pass recursive-descent C compiler written in 65816 assembly. Supports:
   - Types: `int`, `short`, `signed`, `unsigned`, `char`, `long`, `unsigned long`, pointers (`*`, `**`), 1D arrays, `struct` (incl. by-value parameters & `->`), and file-scope `typedef` (up to 8).
   - Control flow: `if`/`else`, `while`, `do`/`while`, `for`, `switch`/`case`/`default`, `break`/`continue`, `goto`/labels.
-  - Runtime: `crt0` with `argc`/`argv` relocation, tagged bank-0 stack pointers (`$C000`–`$FFFF`) decoded on generic derefs and in `_sread`/`_swrite`, on-demand 16-bit/32-bit/pointer helper emission (`t05cc`, `t06lsc`, `t06arg`, `t06stackptr`).
+  - Runtime: `crt0` with `argc`/`argv` relocation, tagged bank-0 stack pointers (`$C000`–`$FFFF`) decoded on generic derefs and in `_sread`/`_swrite`, on-demand 16-bit/32-bit/pointer helper emission (`t05cc`, `t06arg`, `t06stackptr`).
 - **`/lib/syscall.a65`** — C-callable system call archive built on-target with `asm816` and `ar`, covering file, pathname, directory, and process calls (`t06syscall`).
 - **`ed`** — Native C text editor built via `cc816` -> `asm816` -> `ld816` (`t06ed`).
+- **`ls` and `wc`** — Native C utilities; `ls -l` displays 32-bit sizes and mtimes, and `wc` supports `-l`, `-w`, `-c`, and `-L` (`t06lswc`).
 - **`pas816`** — Native Pascal compiler (ships as `/bin/pas816.x65`; still under development for full language/runtime completion).
 - **`make`** — Minimal timestamp-based build driver with explicit rules, TAB recipes, `$(NAME)` variables, blank lines, and full-line comments. `-n` prints stale recipes without executing them and `-f` selects a makefile. Recipes run through `sh -c`; the JS/cc816 harness bootstraps make once, then native make rebuilds both itself and grep from `src/MAKEFILE` (`t07make`, `tools/host/build-make.js`).
 - **`touch`** — Updates an hd6fs inode's mtime through `CTL_SETMTIME` without changing file contents; missing files are created empty (`t07touch`).
@@ -101,15 +102,12 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 
 - finish modest static increases after measuring image/BSS impact along with making \__swait, \__sstat, \__spipe bank aware
 - sh command length from 64 to 256 bytes
-- fix ed.c so it doesn't crash on the very first character types
 - cc816 to C, using below two options first:
 - cpp (first) then cc816 Near-heap + growable token buffer: Chunk/doubling allocator with a hard cap and clean OOM exit (2), plus a test for long identifiers/strings past old limits.
 - cc816 Arena + checkpoint/restore: Bump storage with mark/rewind for function scopes, inner blocks, and parse-error recovery, plus a nested-shadowing test
 - 8bit char in cc816
 - sizeof / enum / ternary in cc816
 - add __FILE__ and __LINE__ to cpp, and convert cpp to C
-- fix wc
-- make lsc the new ls , and ensure it properly reads the mtime (instead of 0 if untouched or 0x after touch)
 - get lint816.c to compile and use the rules for cpp, c816 and pas816
 - Add a tiny in_asm_block toggle in lint816's line loop (tracking asm { and }) so C-only rules can be suppressed cleanly while MAX_LINE_LEN and asm-specific rules stay active when adding asm("   wai") or asm { ... } into cc816
 - pas816.c : I/O + Lexer (pas816.c v0.1): Buffered StreamReader (reusing the lint816.c pattern), case-insensitive keyword table, comments ({...}, (*...*), //), and line tracking.

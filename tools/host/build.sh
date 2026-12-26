@@ -90,7 +90,10 @@ for a in src/applets/*.c; do
     exit 1
   fi
   echo "build: compiling C applet $n on target"
-  node tools/host/build-c-applet.js "$a" "build/$n.x65"
+  case "$n" in
+    wc) node tools/host/build-c-applet.js "$a" "build/$n.x65" --far ;;
+    *)  node tools/host/build-c-applet.js "$a" "build/$n.x65" ;;
+  esac
   APPLETS="$APPLETS $n=build/$n.x65"
 done
 node tools/host/build-make.js
@@ -477,26 +480,6 @@ cc816 < /tmp/t05cw.c > /tmp/invalid.s
 echo X$?
 echo DONE
 CMDEOF
-# Phase 3 step 6g script (tests/t06lsc.js): compile a small C tool (ls) with
-# the on-target cc816 and the shipped syscall library.
-cat > build/t06lsc.cmd <<'CMDEOF'
-cc816 < /tmp/lsc.c > /tmp/ls.s
-echo C$?
-asm816 < /tmp/ls.s > /tmp/ls.o65
-echo A$?
-ar t /lib/syscall.a65 > /tmp/syslist
-echo S$?
-cpp -x asm -I /include -o /tmp/crt0.s /src/libc_crt0.asm
-asm816 < /tmp/crt0.s > /tmp/crt0.o65
-echo R$?
-ld816 /tmp/crt0.o65 /tmp/ls.o65 /lib/syscall.a65 > /o
-echo L$?
-cp /o /bin/lsc.x65
-echo K$?
-lsc
-echo E$?
-echo DONE
-CMDEOF
 # Phase 3 step 6h script (tests/t06arg.js): compile a C tool that reads
 # argc/argv (crt0 relocates the argv strings into the image bank, string.asm
 # provides _strlen), run `argt alpha beta`: must print argc=3/alpha/beta, exit 0.
@@ -612,7 +595,7 @@ python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=bu
   "tmp/tl.cmd=build/t05lib.cmd" \
   "tmp/tcc.cmd=build/t05cc.cmd" \
   "tmp/t05lib.i=build/t05lib.i" \
-  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/t05cj.c=tests/input/t05cj.c" "tmp/t05ck.c=tests/input/t05ck.c" "tmp/t05cl.c=tests/input/t05cl.c" "tmp/t05cm.c=tests/input/t05cm.c" "tmp/t05cn.c=tests/input/t05cn.c" "tmp/t05co.c=tests/input/t05co.c" "tmp/t05cp.c=tests/input/t05cp.c" "tmp/t05cq.c=tests/input/t05cq.c" "tmp/t05cr.c=tests/input/t05cr.c" "tmp/t05cs.c=tests/input/t05cs.c" "tmp/t05ct.c=tests/input/t05ct.c" "tmp/t05cu.c=tests/input/t05cu.c" "tmp/t05cv.c=tests/input/t05cv.c" "tmp/t05cw.c=tests/input/t05cw.c" "tmp/t05stream.c=build/t05stream.c" "tmp/t05oversize.c=build/t05oversize.c" "tmp/lsc.c=tests/input/lsc.c" "tmp/sys816.asm=tests/input/sys816.asm" "tmp/lsc.cmd=build/t06lsc.cmd" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" \
+  "tmp/t05cc.c=tests/input/t05cc.c" "tmp/t05cb.c=tests/input/t05cb.c" "tmp/t05cd.c=tests/input/t05cd.c" "tmp/t05ce.c=tests/input/t05ce.c" "tmp/t05cf.c=tests/input/t05cf.c" "tmp/t05cg.c=tests/input/t05cg.c" "tmp/t05ch.c=tests/input/t05ch.c" "tmp/t05ci.c=tests/input/t05ci.c" "tmp/t05cj.c=tests/input/t05cj.c" "tmp/t05ck.c=tests/input/t05ck.c" "tmp/t05cl.c=tests/input/t05cl.c" "tmp/t05cm.c=tests/input/t05cm.c" "tmp/t05cn.c=tests/input/t05cn.c" "tmp/t05co.c=tests/input/t05co.c" "tmp/t05cp.c=tests/input/t05cp.c" "tmp/t05cq.c=tests/input/t05cq.c" "tmp/t05cr.c=tests/input/t05cr.c" "tmp/t05cs.c=tests/input/t05cs.c" "tmp/t05ct.c=tests/input/t05ct.c" "tmp/t05cu.c=tests/input/t05cu.c" "tmp/t05cv.c=tests/input/t05cv.c" "tmp/t05cw.c=tests/input/t05cw.c" "tmp/t05stream.c=build/t05stream.c" "tmp/t05oversize.c=build/t05oversize.c" "tmp/argt.c=tests/input/argt.c" "tmp/argt.cmd=build/t06arg.cmd" \
   "tmp/t06syscall.c=tests/input/t06syscall.c" "tmp/t06sysproc.c=tests/input/t06sysproc.c" "tmp/t06sysipc.c=tests/input/t06sysipc.c" "tmp/t06syschild.c=tests/input/t06syschild.c" "tmp/t06sysargv.c=tests/input/t06sysargv.c" "tmp/t06sysbound.c=tests/input/t06sysbound.c" "tmp/sc.cmd=build/t06syscall.cmd" $LIBC $DOCS
 python3 tools/host/mksd.py --fsck build/sd.img
 python3 tools/host/mksd.py build/t05bigar.img 8192 \

@@ -84,6 +84,22 @@ try {
   assert.strictEqual(readFile(m.ch.sd, "/tmp/in-big").toString(), "x\n".repeat(513));
   assert.strictEqual(readFile(m.ch.sd, "/new.txt").toString(), "new line\n");
   assert.throws(() => readFile(m.ch.sd, "/empty.txt"), /missing empty\.txt/);
+
+  const interactive = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(image)));
+  interactive.loadFlashPage0(fs.readFileSync(path.join(root, "build/kernel.bin")));
+  interactive.reset();
+  interactive.uart.inject(Buffer.from("ed\n"));
+  interactive.run(2000000, 2000000);
+  interactive.uart.inject(Buffer.from("a"));
+  interactive.run(2000000, 2000000);
+  interactive.uart.inject(Buffer.from("\nhello\n"));
+  interactive.run(2000000, 2000000);
+  interactive.uart.inject(Buffer.from(".\np\nQ\necho INTERACTIVEEND\n"));
+  interactive.run(5000000, 5000000);
+  const session = Buffer.from(interactive.uart.console).toString("latin1");
+  assert(!interactive.halted && !session.includes("?read") &&
+    session.includes("hello\r\n") && session.includes("INTERACTIVEEND\r\n"),
+  `interactive editor output: ${JSON.stringify(session)}`);
   console.log(`t06ed: PASS (native editor, stack I/O, persistence and limits, ${steps} steps)`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
