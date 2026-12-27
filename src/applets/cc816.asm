@@ -14,8 +14,8 @@
         .include "syscalls.inc"
 
 MAX_SRC    = 4096
-MAX_VARS   = 32
-MAX_FUNCS  = 40
+MAX_VARS   = 64
+MAX_FUNCS  = 64
 MAX_STRUCTS= 8
 MAX_MEMBERS= 16
 MAX_TYPEDEFS= 8
@@ -7156,7 +7156,7 @@ lnt_strc:
 lnt_strput:
         pha                     ; save char (A = char at entry), 16-bit
         lda cur_tok_len & $ffff
-        cmp #30
+        cmp #127
         bcs lnt_strerr
         tax                     ; X = len
         pla                     ; A = char, still 16-bit
@@ -8292,7 +8292,7 @@ save_tok:     .word 0
 save_str:     .res 32
 expr_val:     .word 0
 fn_name:      .res 32
-cur_tok_str:  .res 32
+cur_tok_str:  .res 128
 pb_str:       .res 32
 hex_buf:      .res 4
 chbuf:        .res 1

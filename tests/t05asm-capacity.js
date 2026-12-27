@@ -20,8 +20,9 @@ try {
     symbols: Array.from({ length: 1100 }, (_, i) => `L${String(i).padStart(4, "0")}:\n`).join(""),
     symat: " .byte 0\n" +
       Array.from({ length: 2048 }, (_, i) => `L${String(i).padStart(4, "0")}:\n`).join("") +
-      Array.from({ length: 2048 }, (_, i) => ` .word L${String(i).padStart(4, "0")}\n`).join(""),
-    symover: Array.from({ length: 2049 }, (_, i) => `L${String(i).padStart(4, "0")}:\n`).join(""),
+      " .byte 1\nL2048:\n .byte 2\nL2049:\n" +
+      " .word L0000\n .word L2047\n .word L2048\n .word L2049\n",
+    symover: Array.from({ length: 4097 }, (_, i) => `L${String(i).padStart(4, "0")}:\n`).join(""),
     data: " .global _t\n_t:\n .byte 0\n .segment \"DATA\"\n" + " .word _t\n".repeat(257),
   };
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(work, name), text);
@@ -61,11 +62,11 @@ try {
     for (let i = 0; i < count; i++, p += 4) {
       assert.deepStrictEqual([...obj.subarray(p, p + 4)], [i ? 2 : 1, 0x82, 1, 0]);
     }
-    const payload = Buffer.alloc(4097);
-    for (let i = 0; i < 2048; i++) payload.writeUInt16LE(1, 1 + 2 * i);
-    assert(readFile(m.ch.sd, "/symat").subarray(33).equals(payload), "high symbol indices assembled incorrectly");
     assert.strictEqual(obj[p], 0);
   }
+  const payload = Buffer.from([0, 1, 2, 1, 0, 1, 0, 2, 0, 3, 0]);
+  assert(readFile(m.ch.sd, "/symat").subarray(33).equals(payload),
+    "symbol indices across the name-bank boundary assembled incorrectly");
   console.log(`t05asm-capacity: PASS (${steps} steps)`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
