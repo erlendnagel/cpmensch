@@ -100,8 +100,8 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 
 ## Things to fix
 
-- finish modest static increases after measuring image/BSS impact along with making \__swait, \__sstat, \__spipe bank aware
-- sh command length from 64 to 256 bytes
+- finish making \__swait, \__sstat, \__spipe bank aware
+- sh command length from 64 to 256 bytes. And clear to end of line when browsing command history.
 - cc816 to C, using below two options first:
 - cpp (first) then cc816 Near-heap + growable token buffer: Chunk/doubling allocator with a hard cap and clean OOM exit (2), plus a test for long identifiers/strings past old limits.
 - cc816 Arena + checkpoint/restore: Bump storage with mark/rewind for function scopes, inner blocks, and parse-error recovery, plus a nested-shadowing test
