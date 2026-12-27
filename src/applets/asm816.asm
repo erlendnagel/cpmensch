@@ -1342,36 +1342,15 @@ LBR71:
 
 ds_lda:
         lda #$00A9              ; LDA #imm
-        sta imm_op & $ffff
-        lda #$00AD              ; LDA abs
-        sta abs_op & $ffff
-        lda #$00A3              ; LDA dp,S
-        sta sr_op & $ffff
-        lda m16_flag & $ffff
-        sta width16_cur & $ffff
-        jmp emit_m_or_x_arg
+        jmp ds_alu
 
 ds_and:
         lda #$0029              ; AND #imm
-        sta imm_op & $ffff
-        lda #$002D              ; AND abs
-        sta abs_op & $ffff
-        lda #$0023              ; AND dp,S
-        sta sr_op & $ffff
-        lda m16_flag & $ffff
-        sta width16_cur & $ffff
-        jmp emit_m_or_x_arg
+        jmp ds_alu
 
 ds_ora:
         lda #$0009              ; ORA #imm
-        sta imm_op & $ffff
-        lda #$000D              ; ORA abs
-        sta abs_op & $ffff
-        lda #$0003              ; ORA dp,S
-        sta sr_op & $ffff
-        lda m16_flag & $ffff
-        sta width16_cur & $ffff
-        jmp emit_m_or_x_arg
+        jmp ds_alu
 
 ds_ldx:
         lda #1                  ; XY group
@@ -1397,14 +1376,7 @@ ds_ldy:
 
 ds_sta:
         lda #$0089              ; STA #imm (unused, no imm form)
-        sta imm_op & $ffff
-        lda #$008D              ; STA abs
-        sta abs_op & $ffff
-        lda #$0083              ; STA dp,S
-        sta sr_op & $ffff
-        lda m16_flag & $ffff
-        sta width16_cur & $ffff
-        jmp emit_m_or_x_arg
+        jmp ds_alu
 
 ds_stz:
         lda #4                  ; STZ group (64 dp / 9C abs / 74 dpX / 9E absX)
@@ -1455,40 +1427,21 @@ ds_bvs:
 
 ds_adc:
         lda #$0069              ; ADC #imm
-        sta imm_op & $ffff
-        lda #$006D              ; ADC abs
-        sta abs_op & $ffff
-        lda #$0063              ; ADC dp,S
-        sta sr_op & $ffff
-        lda m16_flag & $ffff
-        sta width16_cur & $ffff
-        jmp emit_m_or_x_arg
+        jmp ds_alu
 ds_sbc:
         lda #$00E9
-        sta imm_op & $ffff
-        lda #$00ED
-        sta abs_op & $ffff
-        lda #$00E3              ; SBC dp,S
-        sta sr_op & $ffff
-        lda m16_flag & $ffff
-        sta width16_cur & $ffff
-        jmp emit_m_or_x_arg
+        jmp ds_alu
 ds_cmp:
         lda #$00C9
-        sta imm_op & $ffff
-        lda #$00CD
-        sta abs_op & $ffff
-        lda #$00C3              ; CMP dp,S
-        sta sr_op & $ffff
-        lda m16_flag & $ffff
-        sta width16_cur & $ffff
-        jmp emit_m_or_x_arg
+        jmp ds_alu
 ds_eor:
         lda #$0049
+        ; The immediate, absolute and stack-relative opcodes differ in bits 2/1.
+ds_alu:
         sta imm_op & $ffff
-        lda #$004D
+        eor #$0004
         sta abs_op & $ffff
-        lda #$0043              ; EOR dp,S
+        eor #$000E
         sta sr_op & $ffff
         lda m16_flag & $ffff
         sta width16_cur & $ffff
@@ -2781,20 +2734,16 @@ sym_off:
         pha
         sep #$20
         lda sym_names_bank_hi & $ffff
-        sta sym_lda_names+3 & $ffff
-        sta sym_sta_names+3 & $ffff
-        rep #$30
-        pla
-        bra sym_off_shift
+        bra sym_off_patch
 sym_off_low:
         pha
         sep #$20
         lda sym_names_bank & $ffff
+sym_off_patch:
         sta sym_lda_names+3 & $ffff
         sta sym_sta_names+3 & $ffff
         rep #$30
         pla
-sym_off_shift:
         jsr sym_x32
         tax
         rts
@@ -2930,7 +2879,9 @@ as_dup_err:
         sec                       ; C=1 signals symbol error
         rts
 LBR108:
-
+        jsr sym_copy_name
+        bra as_name_done
+sym_copy_name:
         jsr sym_off               ; X = sym index * SYM_LEN
         stx tmp_off & $ffff
 
@@ -2975,7 +2926,9 @@ as_next:
         bcs LBR111
         jmp as_copy
 LBR111:
+        rts
 
+as_name_done:
         ldx sym_cnt & $ffff
         txa
         asl a
@@ -3017,46 +2970,7 @@ asv_dup:
         sec
         rts
 LBR630:
-        jsr sym_off               ; X = sym index * SYM_LEN
-        stx tmp_off & $ffff
-        ldx #0
-asv_copy:
-        cpx tok_len & $ffff
-        bcc LBR631
-        jmp asv_pad
-LBR631:
-        sep #$20
-        lda tok_buf & $ffff,x
-        phx
-        pha
-        rep #$30
-        txa
-        clc
-        adc tmp_off & $ffff     ; 16-bit: tmp_off can exceed $FF
-        tax
-        sep #$20
-        pla
-        jsr sym_sta_names
-        plx
-        rep #$30
-        jmp asv_next
-asv_pad:
-        phx                     ; 16-bit push (caller is 16-bit): plx below must match
-        txa
-        clc
-        adc tmp_off & $ffff     ; 16-bit: tmp_off can exceed $FF
-        tax
-        sep #$20
-        lda #0
-        jsr sym_sta_names
-        rep #$30
-        plx
-asv_next:
-        inx
-        cpx #SYM_LEN
-        bcs LBR632
-        jmp asv_copy
-LBR632:
+        jsr sym_copy_name
         ldx sym_cnt & $ffff
         txa
         asl a
