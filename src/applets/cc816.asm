@@ -15,7 +15,7 @@
 
 MAX_SRC    = 4096
 MAX_VARS   = 32
-MAX_FUNCS  = 32
+MAX_FUNCS  = 40
 MAX_STRUCTS= 8
 MAX_MEMBERS= 16
 MAX_TYPEDEFS= 8
@@ -1461,7 +1461,9 @@ pg_ok1: lda var_cnt & $ffff
         jmp pg_nx
 pg_ns:  lda cur_tok & $ffff
         cmp #TOK_LBRACKET
-        bne pg_sc
+        beq pg_arr
+        jmp pg_sc
+pg_arr:
         lda decl_ty & $ffff
         cmp #TY_LONG
         bne pgt3
@@ -2954,6 +2956,7 @@ ljc_l:  sec
         sbc #1
         tax
         lda loop_kind & $ffff,x
+        and #$00FF
         cmp #1
         beq ljc_f
         cpx #0
@@ -7306,7 +7309,7 @@ hex_digit:
         cmp #$0041
         bcc hx_no
         cmp #$0047
-        bcc hx_A
+        bcc hx_upper
         cmp #$0061
         bcc hx_no
         cmp #$0067
@@ -7316,7 +7319,8 @@ hx_no:  clc
 hx_9:   sec
         sbc #$0030
         rts
-hx_A:   sec
+hx_upper:
+        sec
         sbc #$0037
         rts
 hx_a:   sec
@@ -8711,7 +8715,14 @@ as_sym_post_len = *-as_sym_post
 as_sym_post_abs: .byte " & $ffff", 10
 as_sym_post_abs_len = *-as_sym_post_abs
 
-hlp_text: .byte " .segment ",34,"DATA",34,"", 10, "_fp:    .word 0", 10, "_tmp_rhs: .word 0", 10, "_tmp_rem: .word 0", 10, "_sw_val: .word 0", 10, " .segment ",34,"CODE",34,"", 10, "_fpa:", 10, " clc", 10, " adc _fp & $ffff", 10, " rts", 10, "_mul16:", 10, " stx $20", 10, " sta $22", 10, " stz $24", 10, " ldy #16", 10, "m16_l:  lsr $22", 10, " bcc m16_s", 10, " lda $24", 10, " clc", 10, " adc $20", 10, " sta $24", 10, "m16_s:  asl $20", 10, " dey", 10, " bne m16_l", 10, " lda $24", 10, " rts", 10, "_udivmod:", 10, " sta $32", 10, " stx $30", 10, " stz $34", 10, " stz $36", 10, " stz $38", 10, " ldy #16", 10, "ud_l:   asl $30", 10, " rol $34", 10, " rol $36", 10, " bcc ud_chk", 10, " bra ud_sub", 10, "ud_chk: lda $36", 10, " bne ud_sub", 10, " lda $34", 10, " cmp $32", 10, " bcc ud_no", 10, "ud_sub: lda $34", 10, " sec", 10, " sbc $32", 10, " sta $34", 10, " lda $36", 10, " sbc #$00", 10, " sta $36", 10, " sec", 10, " bra ud_q", 10, "ud_no:  clc", 10, "ud_q:   rol $38", 10, " dey", 10, " bne ud_l", 10, " lda $34", 10, " sta _tmp_rem & $ffff", 10, " lda $38", 10, " rts", 10, "_divmod16s:", 10, " stx $20", 10, " sta $22", 10, " stz $24", 10, " lda $20", 10, " bpl ds1", 10, " inc $24", 10, " eor #$FFFF", 10, " inc a", 10, " sta $20", 10, "ds1:    lda $22", 10, " bpl ds2", 10, " lda $24", 10, " ora #2", 10, " sta $24", 10, " lda $22", 10, " eor #$FFFF", 10, " inc a", 10, " sta $22", 10, "ds2:    ldx $20", 10, " lda $22", 10, " jsr _udivmod", 10, " sta $26", 10, " lda $24", 10, " and #3", 10, " cmp #1", 10, " beq ds_qn", 10, " cmp #2", 10, " beq ds_qn", 10, " bra ds_qok", 10, "ds_qn:  lda $26", 10, " eor #$FFFF", 10, " inc a", 10, " sta $26", 10, "ds_qok: lda $24", 10, " and #1", 10, " beq ds_rok", 10, " lda _tmp_rem & $ffff", 10, " eor #$FFFF", 10, " inc a", 10, " sta _tmp_rem & $ffff", 10, "ds_rok: lda $26", 10, " rts", 10, "_shl16:", 10, " stx $20", 10, " and #$000F", 10, " beq shl_d", 10, " tay", 10, "shl_l:  asl $20", 10, " dey", 10, " bne shl_l", 10, " lda $20", 10, "shl_d:  rts", 10, "_shr16:", 10, " stx $20", 10, " and #$000F", 10, " beq shr_d", 10, " tay", 10, "shr_l:  lsr $20", 10, " dey", 10, " bne shr_l", 10, " lda $20", 10, "shr_d:  rts", 10
+hlp_text: .byte " .segment ",34,"DATA",34,"", 10, "_fp:    .word 0", 10, "_tmp_rhs: .word 0", 10, "_tmp_rem: .word 0", 10, "_sw_val: .word 0", 10, " .segment ",34,"CODE",34,"", 10, "_fpa:", 10, " clc", 10, " adc _fp & $ffff", 10, " rts", 10, "_mul16:", 10, " stx $20", 10, " sta $22", 10, " stz $24", 10, " ldy #16"
+        .byte  10, "m16_l:  lsr $22", 10, " bcc m16_s", 10, " lda $24", 10, " clc", 10, " adc $20", 10, " sta $24", 10, "m16_s:  asl $20", 10, " dey", 10, " bne m16_l", 10, " lda $24", 10, " rts", 10, "_udivmod:", 10, " sta $32", 10, " stx $30", 10, " stz $34", 10, " stz $36", 10, " stz $38", 10, " ldy #16", 10
+        .byte  "ud_l:   asl $30", 10, " rol $34", 10, " rol $36", 10, " bcc ud_chk", 10, " bra ud_sub", 10, "ud_chk: lda $36", 10, " bne ud_sub", 10, " lda $34", 10, " cmp $32", 10, " bcc ud_no", 10, "ud_sub: lda $34", 10, " sec", 10, " sbc $32", 10, " sta $34", 10, " lda $36", 10, " sbc #$00", 10, " sta $36", 10
+        .byte  " sec", 10, " bra ud_q", 10, "ud_no:  clc", 10, "ud_q:   rol $38", 10, " dey", 10, " bne ud_l", 10, " lda $34", 10, " sta _tmp_rem & $ffff", 10, " lda $38", 10, " rts", 10, "_divmod16s:", 10, " stx $20", 10, " sta $22", 10, " stz $24", 10, " lda $20", 10, " bpl ds1", 10, " inc $24", 10
+        .byte  " eor #$FFFF", 10, " inc a", 10, " sta $20", 10, "ds1:    lda $22", 10, " bpl ds2", 10, " lda $24", 10, " ora #2", 10, " sta $24", 10, " lda $22", 10, " eor #$FFFF", 10, " inc a", 10, " sta $22", 10, "ds2:    ldx $20", 10, " lda $22", 10, " jsr _udivmod", 10, " sta $26", 10, " lda $24", 10
+        .byte  " and #3", 10, " cmp #1", 10, " beq ds_qn", 10, " cmp #2", 10, " beq ds_qn", 10, " bra ds_qok", 10, "ds_qn:  lda $26", 10, " eor #$FFFF", 10, " inc a", 10, " sta $26", 10, "ds_qok: lda $24", 10, " and #1", 10, " beq ds_rok", 10, " lda _tmp_rem & $ffff", 10, " eor #$FFFF", 10, " inc a", 10
+        .byte  " sta _tmp_rem & $ffff", 10, "ds_rok: lda $26", 10, " rts", 10, "_shl16:", 10, " stx $20", 10, " and #$000F", 10, " beq shl_d", 10, " tay", 10, "shl_l:  asl $20", 10, " dey", 10, " bne shl_l", 10, " lda $20", 10, "shl_d:  rts", 10, "_shr16:", 10, " stx $20", 10, " and #$000F", 10, " beq shr_d", 10
+        .byte  " tay", 10, "shr_l:  lsr $20", 10, " dey", 10, " bne shr_l", 10, " lda $20", 10, "shr_d:  rts", 10
 hlp_text_len = *-hlp_text
 
 hlp_text_ptr:
@@ -8786,7 +8797,22 @@ hlp_text_ptr_len = *-hlp_text_ptr
 ; lhs on stack [lo][hi] (top=lo), rhs in $40(lo)/$42(hi) -> A=lo, X=hi.
 ; _mul32/_udivmod32/_divmod32s: lhs on stack [lo][hi], rhs in A(lo)/X(hi).
 ; _cmp32s/_cmp32u: lhs in $44(lo)/$46(hi), rhs in $40(lo)/$42(hi) -> A=0/1/2.
-hlp_text32: .byte "_add32:", 10, " lda $44", 10, " clc", 10, " adc $40", 10, " pha", 10, " lda $46", 10, " adc $42", 10, " tax", 10, " pla", 10, " rts", 10, "_sub32:", 10, " lda $44", 10, " sec", 10, " sbc $40", 10, " pha", 10, " lda $46", 10, " sbc $42", 10, " tax", 10, " pla", 10, " rts", 10, "_and32:", 10, " lda $44", 10, " and $40", 10, " pha", 10, " lda $46", 10, " and $42", 10, " tax", 10, " pla", 10, " rts", 10, "_or32:", 10, " lda $44", 10, " ora $40", 10, " pha", 10, " lda $46", 10, " ora $42", 10, " tax", 10, " pla", 10, " rts", 10, "_xor32:", 10, " lda $44", 10, " eor $40", 10, " pha", 10, " lda $46", 10, " eor $42", 10, " tax", 10, " pla", 10, " rts", 10, "_neg32:", 10, " stx $42", 10, " sta $40", 10, " lda #$0000", 10, " sec", 10, " sbc $40", 10, " pha", 10, " lda #$0000", 10, " sbc $42", 10, " tax", 10, " pla", 10, " rts", 10, "_not32:", 10, " eor #$FFFF", 10, " pha", 10, " txa", 10, " eor #$FFFF", 10, " tax", 10, " pla", 10, " rts", 10, "_inc32:", 10, " stx $42", 10, " sta $40", 10, " lda $40", 10, " clc", 10, " adc #$0001", 10, " sta $40", 10, " bcc i32d", 10, " inc $42", 10, " i32d:   lda $40", 10, " ldx $42", 10, " rts", 10, "_dec32:", 10, " stx $42", 10, " sta $40", 10, " lda $40", 10, " sec", 10, " sbc #$0001", 10, " sta $40", 10, " bcs d32d", 10, " dec $42", 10, " d32d:   lda $40", 10, " ldx $42", 10, " rts", 10, "_mul32:", 10, " stz $48", 10, " stz $4A", 10, " ldy #32", 10, " m32_l:  lda $40", 10, " and #$0001", 10, " beq m32_s", 10, " clc", 10, " lda $48", 10, " adc $44", 10, " sta $48", 10, " lda $4A", 10, " adc $46", 10, " sta $4A", 10, " m32_s:  asl $44", 10, " rol $46", 10, " lsr $42", 10, " ror $40", 10, " dey", 10, " bne m32_l", 10, " lda $48", 10, " ldx $4A", 10, " rts", 10, "_udivmod32:", 10, " stz $50", 10, " stz $52", 10, " stz $54", 10, " stz $56", 10, " stz $48", 10, " stz $4A", 10, " ldy #32", 10, " u32_l:  asl $44", 10, " rol $46", 10, " rol $50", 10, " rol $52", 10, " rol $54", 10, " rol $56", 10, " lda $54", 10, " ora $56", 10, " bne u32_sub", 10, " lda $50", 10, " cmp $40", 10, " lda $52", 10, " sbc $42", 10, " bcc u32_no", 10, " u32_sub:", 10, " lda $50", 10, " sec", 10, " sbc $40", 10, " sta $50", 10, " lda $52", 10, " sbc $42", 10, " sta $52", 10, " lda $54", 10, " sbc #$0000", 10, " sta $54", 10, " lda $56", 10, " sbc #$0000", 10, " sta $56", 10, " sec", 10, " bra u32_q", 10, " u32_no: clc", 10, " u32_q:  rol $48", 10, " rol $4A", 10, " dey", 10, " bne u32_l", 10, " lda $48", 10, " ldx $4A", 10, " rts", 10, "_divmod32s:", 10, " stz $5C", 10, " lda $46", 10, " bpl d32s1", 10, " inc $5C", 10, " lda $44", 10, " eor #$FFFF", 10, " clc", 10, " adc #$0001", 10, " sta $44", 10, " lda $46", 10, " eor #$FFFF", 10, " adc #$0000", 10, " sta $46", 10, " d32s1:  lda $40", 10, " bpl d32s2", 10, " lda $5C", 10, " ora #$0002", 10, " sta $5C", 10, " lda $40", 10, " eor #$FFFF", 10, " clc", 10, " adc #$0001", 10, " sta $40", 10, " lda $42", 10, " eor #$FFFF", 10, " adc #$0000", 10, " sta $42", 10, " d32s2:  jsr _udivmod32", 10, " sta $48", 10, " stx $4A", 10, " lda $5C", 10, " and #$0003", 10, " cmp #$0001", 10, " beq d32qn", 10, " cmp #$0002", 10, " beq d32qn", 10, " bra d32qok", 10, " d32qn:  lda $48", 10, " ldx $4A", 10, " jsr _neg32", 10, " sta $48", 10, " stx $4A", 10, " d32qok: lda $5C", 10, " and #$0001", 10, " beq d32rok", 10, " lda $50", 10, " ldx $52", 10, " jsr _neg32", 10, " sta $50", 10, " stx $52", 10, " d32rok: lda $48", 10, " ldx $4A", 10, " rts", 10, "_cmp32s:", 10, " lda $44", 10, " sec", 10, " sbc $40", 10, " sta $48", 10, " lda $46", 10, " sbc $42", 10, " sta $4A", 10, " lda $4A", 10, " ora $48", 10, " beq c32s_eq", 10, " lda $4A", 10, " bmi c32s_lt", 10, " lda #$0002", 10, " rts", 10, " c32s_eq: lda #$0000", 10, " rts", 10, " c32s_lt: lda #$0001", 10, " rts", 10, "_cmp32u:", 10, " lda $44", 10, " sec", 10, " sbc $40", 10, " sta $48", 10, " lda $46", 10, " sbc $42", 10, " sta $4A", 10, " bcc c32u_lt", 10, " lda $4A", 10, " ora $48", 10, " beq c32u_eq", 10, " lda #$0002", 10, " rts", 10, " c32u_eq: lda #$0000", 10, " rts", 10, " c32u_lt: lda #$0001", 10, " rts", 10, "_shl32:", 10, " lda $40", 10, " and #$001F", 10, " tay", 10, " beq sh32_d", 10, " sh32_l: asl $44", 10, " rol $46", 10, " dey", 10, " bne sh32_l", 10, " sh32_d: lda $44", 10, " ldx $46", 10, " rts", 10, "_shr32:", 10, " lda $40", 10, " and #$001F", 10, " tay", 10, " beq sr32_d", 10, " sr32_l: lsr $46", 10, " ror $44", 10, " dey", 10, " bne sr32_l", 10, " sr32_d: lda $44", 10, " ldx $46", 10, " rts", 10
+hlp_text32: .byte "_add32:", 10, " lda $44", 10, " clc", 10, " adc $40", 10, " pha", 10, " lda $46", 10, " adc $42", 10, " tax", 10, " pla", 10, " rts", 10, "_sub32:", 10, " lda $44", 10, " sec", 10, " sbc $40", 10, " pha", 10, " lda $46", 10, " sbc $42", 10, " tax", 10, " pla", 10, " rts", 10, "_and32:", 10
+        .byte  " lda $44", 10, " and $40", 10, " pha", 10, " lda $46", 10, " and $42", 10, " tax", 10, " pla", 10, " rts", 10, "_or32:", 10, " lda $44", 10, " ora $40", 10, " pha", 10, " lda $46", 10, " ora $42", 10, " tax", 10, " pla", 10, " rts", 10, "_xor32:", 10, " lda $44", 10, " eor $40", 10, " pha", 10
+        .byte  " lda $46", 10, " eor $42", 10, " tax", 10, " pla", 10, " rts", 10, "_neg32:", 10, " stx $42", 10, " sta $40", 10, " lda #$0000", 10, " sec", 10, " sbc $40", 10, " pha", 10, " lda #$0000", 10, " sbc $42", 10, " tax", 10, " pla", 10, " rts", 10, "_not32:", 10, " eor #$FFFF", 10, " pha", 10, " txa"
+        .byte  10, " eor #$FFFF", 10, " tax", 10, " pla", 10, " rts", 10, "_inc32:", 10, " stx $42", 10, " sta $40", 10, " lda $40", 10, " clc", 10, " adc #$0001", 10, " sta $40", 10, " bcc i32d", 10, " inc $42", 10, " i32d:   lda $40", 10, " ldx $42", 10, " rts", 10, "_dec32:", 10, " stx $42", 10, " sta $40", 10
+        .byte  " lda $40", 10, " sec", 10, " sbc #$0001", 10, " sta $40", 10, " bcs d32d", 10, " dec $42", 10, " d32d:   lda $40", 10, " ldx $42", 10, " rts", 10, "_mul32:", 10, " stz $48", 10, " stz $4A", 10, " ldy #32", 10, " m32_l:  lda $40", 10, " and #$0001", 10, " beq m32_s", 10, " clc", 10, " lda $48", 10
+        .byte  " adc $44", 10, " sta $48", 10, " lda $4A", 10, " adc $46", 10, " sta $4A", 10, " m32_s:  asl $44", 10, " rol $46", 10, " lsr $42", 10, " ror $40", 10, " dey", 10, " bne m32_l", 10, " lda $48", 10, " ldx $4A", 10, " rts", 10, "_udivmod32:", 10, " stz $50", 10, " stz $52", 10, " stz $54", 10
+        .byte  " stz $56", 10, " stz $48", 10, " stz $4A", 10, " ldy #32", 10, " u32_l:  asl $44", 10, " rol $46", 10, " rol $50", 10, " rol $52", 10, " rol $54", 10, " rol $56", 10, " lda $54", 10, " ora $56", 10, " bne u32_sub", 10, " lda $50", 10, " cmp $40", 10, " lda $52", 10, " sbc $42", 10, " bcc u32_no"
+        .byte  10, " u32_sub:", 10, " lda $50", 10, " sec", 10, " sbc $40", 10, " sta $50", 10, " lda $52", 10, " sbc $42", 10, " sta $52", 10, " lda $54", 10, " sbc #$0000", 10, " sta $54", 10, " lda $56", 10, " sbc #$0000", 10, " sta $56", 10, " sec", 10, " bra u32_q", 10, " u32_no: clc", 10, " u32_q:  rol $48"
+        .byte  10, " rol $4A", 10, " dey", 10, " bne u32_l", 10, " lda $48", 10, " ldx $4A", 10, " rts", 10, "_divmod32s:", 10, " stz $5C", 10, " lda $46", 10, " bpl d32s1", 10, " inc $5C", 10, " lda $44", 10, " eor #$FFFF", 10, " clc", 10, " adc #$0001", 10, " sta $44", 10, " lda $46", 10, " eor #$FFFF", 10
+        .byte  " adc #$0000", 10, " sta $46", 10, " d32s1:  lda $40", 10, " bpl d32s2", 10, " lda $5C", 10, " ora #$0002", 10, " sta $5C", 10, " lda $40", 10, " eor #$FFFF", 10, " clc", 10, " adc #$0001", 10, " sta $40", 10, " lda $42", 10, " eor #$FFFF", 10, " adc #$0000", 10, " sta $42", 10
+        .byte  " d32s2:  jsr _udivmod32", 10, " sta $48", 10, " stx $4A", 10, " lda $5C", 10, " and #$0003", 10, " cmp #$0001", 10, " beq d32qn", 10, " cmp #$0002", 10, " beq d32qn", 10, " bra d32qok", 10, " d32qn:  lda $48", 10, " ldx $4A", 10, " jsr _neg32", 10, " sta $48", 10, " stx $4A", 10
+        .byte  " d32qok: lda $5C", 10, " and #$0001", 10, " beq d32rok", 10, " lda $50", 10, " ldx $52", 10, " jsr _neg32", 10, " sta $50", 10, " stx $52", 10, " d32rok: lda $48", 10, " ldx $4A", 10, " rts", 10, "_cmp32s:", 10, " lda $44", 10, " sec", 10, " sbc $40", 10, " sta $48", 10, " lda $46", 10, " sbc $42"
+        .byte  10, " sta $4A", 10, " lda $4A", 10, " ora $48", 10, " beq c32s_eq", 10, " lda $4A", 10, " bmi c32s_lt", 10, " lda #$0002", 10, " rts", 10, " c32s_eq: lda #$0000", 10, " rts", 10, " c32s_lt: lda #$0001", 10, " rts", 10, "_cmp32u:", 10, " lda $44", 10, " sec", 10, " sbc $40", 10, " sta $48", 10
+        .byte  " lda $46", 10, " sbc $42", 10, " sta $4A", 10, " bcc c32u_lt", 10, " lda $4A", 10, " ora $48", 10, " beq c32u_eq", 10, " lda #$0002", 10, " rts", 10, " c32u_eq: lda #$0000", 10, " rts", 10, " c32u_lt: lda #$0001", 10, " rts", 10, "_shl32:", 10, " lda $40", 10, " and #$001F", 10, " tay", 10
+        .byte  " beq sh32_d", 10, " sh32_l: asl $44", 10, " rol $46", 10, " dey", 10, " bne sh32_l", 10, " sh32_d: lda $44", 10, " ldx $46", 10, " rts", 10, "_shr32:", 10, " lda $40", 10, " and #$001F", 10, " tay", 10, " beq sr32_d", 10, " sr32_l: lsr $46", 10, " ror $44", 10, " dey", 10, " bne sr32_l", 10
+        .byte  " sr32_d: lda $44", 10, " ldx $46", 10, " rts", 10
 hlp_text32_len = *-hlp_text32
 
 ed_divs: .word 10000, 1000, 100, 10, 1
