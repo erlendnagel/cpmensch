@@ -214,25 +214,7 @@ ppf_ne: jsr source_compact
         lda cur_tok & $ffff
         cmp #TOK_KW_TYPEDEF
         beq ppf_typedef
-        cmp #TOK_KW_INT
-        beq ppf_ty
-        cmp #TOK_KW_VOID
-        beq ppf_ty
-        cmp #TOK_KW_CHAR
-        beq ppf_ty
-        cmp #TOK_KW_LONG
-        beq ppf_ty
-        cmp #TOK_KW_UNSIGNED
-        beq ppf_ty
-        cmp #TOK_KW_SIGNED
-        beq ppf_ty
-        cmp #TOK_KW_SHORT
-        beq ppf_ty
-        cmp #TOK_KW_STRUCT
-        beq ppf_ty
-        cmp #TOK_IDENT
-        bne ppf_ne_err
-        jsr find_typedef
+        jsr is_type_token
         bcs ppf_ne_err
         bra ppf_ty
 ppf_typedef:
@@ -388,27 +370,8 @@ ppf_6:  ; phase 1: count top-block declarations to size the frame
         jsr lexer_next_token
         stz nlocals & $ffff
 ppf_cnt: lda cur_tok & $ffff
-        cmp #TOK_KW_VOID
-        beq ppf_cd
-        cmp #TOK_KW_INT
-        beq ppf_cd
-        cmp #TOK_KW_CHAR
-        beq ppf_cd
-        cmp #TOK_KW_LONG
-        beq ppf_cd
-        cmp #TOK_KW_UNSIGNED
-        beq ppf_cd
-        cmp #TOK_KW_SIGNED
-        beq ppf_cd
-        cmp #TOK_KW_SHORT
-        beq ppf_cd
-        cmp #TOK_KW_STRUCT
-        beq ppf_cd
-        cmp #TOK_IDENT
-        bne ppf_cnt_done
-        jsr find_typedef
+        jsr is_type_token
         bcs ppf_cnt_done
-        bra ppf_cd
 ppf_cd: jsr skip_decl
         bcc ppf_cnt
         sec
@@ -441,6 +404,34 @@ ppf_end:
         jsr write_out
         jmp ppf_l
 ppf_done:
+        clc
+        rts
+
+; A = current token; carry clear for a type keyword or typedef name.
+is_type_token:
+        cmp #TOK_KW_INT
+        beq itt_yes
+        cmp #TOK_KW_VOID
+        beq itt_yes
+        cmp #TOK_KW_CHAR
+        beq itt_yes
+        cmp #TOK_KW_LONG
+        beq itt_yes
+        cmp #TOK_KW_UNSIGNED
+        beq itt_yes
+        cmp #TOK_KW_SIGNED
+        beq itt_yes
+        cmp #TOK_KW_SHORT
+        beq itt_yes
+        cmp #TOK_KW_STRUCT
+        beq itt_yes
+        cmp #TOK_IDENT
+        beq itt_typedef
+        sec
+        rts
+itt_typedef:
+        jmp find_typedef
+itt_yes:
         clc
         rts
 ppf_err:
@@ -896,37 +887,56 @@ pts_done:
         rts
 
 find_typedef:
+        lda typedef_cnt & $ffff
+        pha
+        lda #(typedef_names & $ffff)
+        bra find_named
+
+; find_struct: cur_tok_str = name -> A = struct index, C=1 if not found
+find_struct:
+        lda struct_cnt & $ffff
+        pha
+        lda #(struct_names & $ffff)
+find_named:
+        pha
         stz tmp_r & $ffff
-ft_l:   lda tmp_r & $ffff
-        cmp typedef_cnt & $ffff
-        bcs ft_no
+fnm_l:  lda tmp_r & $ffff
+        cmp 3,s
+        bcs fnm_no
         lda tmp_r & $ffff
         asl a
         asl a
         asl a
         asl a
+        sta tmp_a & $ffff
+        lda 1,s
         clc
-        adc #(typedef_names & $ffff)
+        adc tmp_a & $ffff
         sta tmp_a & $ffff
         ldy #0
         sep #$20
-ft_cmp: lda (tmp_a & $ffff),y
+fnm_cmp: lda (tmp_a & $ffff),y
         cmp cur_tok_str & $ffff,y
-        bne ft_next
+        bne fnm_next
         cmp #0
-        beq ft_found
+        beq fnm_found
         iny
         cpy #VAR_LEN
-        bcc ft_cmp
-ft_found:
+        bcc fnm_cmp
+fnm_found:
         rep #$30
+        pla
+        pla
         lda tmp_r & $ffff
         clc
         rts
-ft_next: rep #$30
+fnm_next: rep #$30
         inc tmp_r & $ffff
-        bra ft_l
-ft_no:  rep #$30
+        bra fnm_l
+fnm_no: rep #$30
+        pla
+        pla
+        lda tmp_r & $ffff
         sec
         rts
 
@@ -961,43 +971,6 @@ td_err: sec
 ; -------------------------------------------------------------------
 ; Struct support (D153 Step A): parse struct definitions and references
 ; -------------------------------------------------------------------
-
-; find_struct: cur_tok_str = name -> A = struct index, C=1 if not found
-find_struct:
-        stz tmp_r & $ffff
-fs_l:   lda tmp_r & $ffff
-        cmp struct_cnt & $ffff
-        bcs fs_no
-        ; compare name: struct_names[idx*VAR_LEN] vs cur_tok_str
-        lda tmp_r & $ffff
-        asl a
-        asl a
-        asl a
-        asl a                   ; idx * 16 = idx * VAR_LEN
-        clc
-        adc #(struct_names & $ffff)
-        sta tmp_a & $ffff
-        ldy #0
-        sep #$20
-fs_cmp: lda (tmp_a & $ffff),y
-        cmp cur_tok_str & $ffff,y
-        bne fs_next
-        cmp #0
-        beq fs_found
-        iny
-        cpy #VAR_LEN
-        bcc fs_cmp
-fs_found:
-        rep #$30
-        lda tmp_r & $ffff
-        clc
-        rts
-fs_next: rep #$30
-        inc tmp_r & $ffff
-        bra fs_l
-fs_no:  rep #$30
-        sec
-        rts
 
 ; find_member: A = struct index, cur_tok_str = member name
 ; Returns: C=0 and fm_off=byte offset, fm_ty=member type if found; C=1 if not.
@@ -1365,7 +1338,6 @@ psm_ncpd:
         sta (tmp_a & $ffff),y
         pla
         ; store type: memb_tys[memb_cnt]
-        pha
         clc
         adc #(memb_tys & $ffff)
         sta tmp_a & $ffff
@@ -1374,17 +1346,6 @@ psm_ncpd:
         lda tmp_r & $ffff
         sta (tmp_a & $ffff),y
         rep #$30
-        pla
-        ; store size: memb_sizes[memb_cnt * 2]
-        pha
-        asl a
-        clc
-        adc #(memb_sizes & $ffff)
-        sta tmp_a & $ffff
-        ldy #0
-        lda tmp_b & $ffff
-        sta (tmp_a & $ffff),y
-        pla
         ; advance: memb_cnt++, cur_struct's mcnt++, cur_memb_off += size
         inc memb_cnt & $ffff
         lda cur_struct & $ffff
@@ -2299,25 +2260,7 @@ pb_1:   jsr lexer_next_token
 pb_l:   lda cur_tok & $ffff
         cmp #TOK_RBRACE
         beq pb_end
-        cmp #TOK_KW_VOID
-        beq pb_decl
-        cmp #TOK_KW_INT
-        beq pb_decl
-        cmp #TOK_KW_CHAR
-        beq pb_decl
-        cmp #TOK_KW_LONG
-        beq pb_decl
-        cmp #TOK_KW_UNSIGNED
-        beq pb_decl
-        cmp #TOK_KW_SIGNED
-        beq pb_decl
-        cmp #TOK_KW_SHORT
-        beq pb_decl
-        cmp #TOK_KW_STRUCT
-        beq pb_decl
-        cmp #TOK_IDENT
-        bne pb_stmt
-        jsr find_typedef
+        jsr is_type_token
         bcs pb_stmt
         bra pb_decl
 pb_stmt:
@@ -5795,59 +5738,37 @@ emit_far_branch:
         jmp write_out
 
 emit_beq_id:
-        sta x_target & $ffff
-        lda far_mode & $ffff
-        bne eb_far
-        lda x_target & $ffff
         ldx #(as_beq_pre & $ffff)
-        ldy #as_beq_pre_len
-        jmp emit_near_branch
-eb_far:
-        lda x_target & $ffff
-        ldx #(as_far_bne_pre & $ffff)
-        ldy #as_far_bne_pre_len
-        jmp emit_far_branch
+        ldy #(as_far_bne_pre & $ffff)
+        jmp emit_branch_id
 
 emit_bne_id:
-        sta x_target & $ffff
-        lda far_mode & $ffff
-        bne en_far
-        lda x_target & $ffff
         ldx #(as_bne_pre & $ffff)
-        ldy #as_bne_pre_len
-        jmp emit_near_branch
-en_far:
-        lda x_target & $ffff
-        ldx #(as_far_beq_pre & $ffff)
-        ldy #as_far_beq_pre_len
-        jmp emit_far_branch
+        ldy #(as_far_beq_pre & $ffff)
+        jmp emit_branch_id
 
 emit_bmi_id:
-        sta x_target & $ffff
-        lda far_mode & $ffff
-        bne em_far
-        lda x_target & $ffff
         ldx #(as_bmi_pre & $ffff)
-        ldy #as_bmi_pre_len
-        jmp emit_near_branch
-em_far:
-        lda x_target & $ffff
-        ldx #(as_far_bpl_pre & $ffff)
-        ldy #as_far_bpl_pre_len
-        jmp emit_far_branch
+        ldy #(as_far_bpl_pre & $ffff)
+        jmp emit_branch_id
 
 emit_bpl_id:
-        sta x_target & $ffff
-        lda far_mode & $ffff
-        bne ep_far
-        lda x_target & $ffff
         ldx #(as_bpl_pre & $ffff)
-        ldy #as_bpl_pre_len
+        ldy #(as_far_bmi_pre & $ffff)
+        jmp emit_branch_id
+
+; X/Y select equal-length near/far prefixes; preserve the target in A.
+emit_branch_id:
+        pha
+        lda far_mode & $ffff
+        bne ebi_far
+        pla
+        ldy #as_beq_pre_len
         jmp emit_near_branch
-ep_far:
-        lda x_target & $ffff
-        ldx #(as_far_bmi_pre & $ffff)
-        ldy #as_far_bmi_pre_len
+ebi_far:
+        tyx
+        pla
+        ldy #as_far_beq_pre_len
         jmp emit_far_branch
 
 ; is32ty: A = type -> A = 1 if 32-bit (TY_LONG/TY_ULONG) else 0
@@ -5920,32 +5841,14 @@ emit_cond_pre:
 ecp_d:  rts
 
 emit_bcc_id:
-        sta x_target & $ffff
-        lda far_mode & $ffff
-        bne ec_far
-        lda x_target & $ffff
         ldx #(as_bcc_pre & $ffff)
-        ldy #as_bcc_pre_len
-        jmp emit_near_branch
-ec_far:
-        lda x_target & $ffff
-        ldx #(as_far_bcs_pre & $ffff)
-        ldy #as_far_bcs_pre_len
-        jmp emit_far_branch
+        ldy #(as_far_bcs_pre & $ffff)
+        jmp emit_branch_id
 
 emit_bcs_id:
-        sta x_target & $ffff
-        lda far_mode & $ffff
-        bne es_far
-        lda x_target & $ffff
         ldx #(as_bcs_pre & $ffff)
-        ldy #as_bcs_pre_len
-        jmp emit_near_branch
-es_far:
-        lda x_target & $ffff
-        ldx #(as_far_bcc_pre & $ffff)
-        ldy #as_far_bcc_pre_len
-        jmp emit_far_branch
+        ldy #(as_far_bcc_pre & $ffff)
+        jmp emit_branch_id
 
 ; emit_cmp_imm16: A = u16 -> "        cmp #$XXXX"
 emit_cmp_imm16:
@@ -6379,21 +6282,7 @@ erou_gt: lda x_else & $ffff
         jsr emit_bcc_id
         jmp erou_tail
 erou_tail:
-        lda x_no & $ffff
-        jsr emit_label_here
-        ldx #(as_lda0 & $ffff)
-        ldy #as_lda0_len
-        jsr write_out
-        lda x_end & $ffff
-        jsr emit_jmp
-        lda x_else & $ffff
-        jsr emit_label_here
-        ldx #(as_lda1 & $ffff)
-        ldy #as_lda1_len
-        jsr write_out
-        lda x_end & $ffff
-        jsr emit_label_here
-        rts
+        jmp ero_tail
 
 ; emit_rel_op: A = op token (EQ/NE/LT/LE/GT/GE); runtime X=lhs, A=rhs
 emit_rel_op:
@@ -8318,7 +8207,6 @@ memb_cnt:     .word 0               ; total members across all structs
 memb_names:   .res MAX_STRUCTS * MAX_MEMBERS * VAR_LEN
 memb_offs:    .res MAX_STRUCTS * MAX_MEMBERS * 2 ; byte offset within struct
 memb_tys:     .res MAX_STRUCTS * MAX_MEMBERS     ; member type
-memb_sizes:   .res MAX_STRUCTS * MAX_MEMBERS * 2 ; member size in bytes
 cur_struct:   .word 0               ; struct index being defined
 cur_memb_off: .word 0               ; running member offset during definition
 struct_decl_str: .res 32            ; declarator token preserved across tag lookup
