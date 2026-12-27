@@ -14,7 +14,7 @@ INPUT_CHUNK = 512
 PTR       = $10                 ; scratch dp cell for match_name
 
 MAX_SRC   = 4096                ; maximum individual source line
-MAX_SYM   = 2048
+MAX_SYM   = 4096
 OUT_CHUNK = 512
 MAX_REL   = 256
 MAX_TREL  = 8192
@@ -113,12 +113,14 @@ trace_start_done:
         pla
         sta local_bank & $ffff
         rep #$30
-        lda #4                  ; relocation, names, values, metadata banks
+        lda #5                  ; relocation, names-low, names-high, values, metadata banks
         cop #MEM_SBRK
         bcs trel_alloc_fail
         sta trel_bank & $ffff
         inc a
         sta sym_names_bank & $ffff
+        inc a
+        sta sym_names_bank_hi & $ffff
         inc a
         sta sym_vals_bank & $ffff
         inc a
@@ -2772,6 +2774,23 @@ sym_x32:
 
 ; sym_off: A = symbol index -> X = A * SYM_LEN (byte offset into sym_names)
 sym_off:
+        cmp #2048
+        bcc sym_off_low
+        sec
+        sbc #2048
+        sep #$20
+        lda sym_names_bank_hi & $ffff
+        sta sym_lda_names+3 & $ffff
+        sta sym_sta_names+3 & $ffff
+        rep #$30
+        bra sym_off_shift
+sym_off_low:
+        sep #$20
+        lda sym_names_bank & $ffff
+        sta sym_lda_names+3 & $ffff
+        sta sym_sta_names+3 & $ffff
+        rep #$30
+sym_off_shift:
         jsr sym_x32
         tax
         rts
@@ -4628,7 +4647,7 @@ msg_sym_nomem:
 msg_sym_nomem_len = * - msg_sym_nomem
 ; Keep capacity text synchronized with MAX_SYM, MAX_TREL and MAX_REL.
 msg_sym_full:
-        .byte "asm816: symbol table full (2048) at "
+        .byte "asm816: symbol table full (4096) at "
 msg_sym_full_len = * - msg_sym_full
 msg_trel_full:
         .byte "asm816: relocation table full (8192) at $"
@@ -4903,6 +4922,7 @@ local_bank:  .word 0
 trel_bank:   .word 0
 sym_vals_bank:  .word 0
 sym_names_bank: .word 0
+sym_names_bank_hi: .word 0
 sym_meta_bank:  .word 0
 eoo_bank:    .word 0
 trel_allocated: .word 0
