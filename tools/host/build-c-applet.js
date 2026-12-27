@@ -15,6 +15,7 @@ if (process.argv.length < 4 || process.argv.length > 5 ||
 const source = path.resolve(process.argv[2]);
 const output = path.resolve(process.argv[3]);
 const far = process.argv.length === 5;
+const maxSteps = Number(process.env.APPLET_BUILD_MAX_STEPS || 3000000000);
 const work = fs.mkdtempSync(path.join(root, "build/c-applet-"));
 try {
   const cmd = path.join(work, "build.cmd");
@@ -40,6 +41,8 @@ try {
     "bin/cpp.x65=build/cpp.x65", "bin/ld816.x65=build/ld816.x65", `src/input.c=${source}`,
     "src/crt0.asm=src/libc/crt0.asm", "lib/syscall.a65=build/syscall.a65",
     "include/errno.h=src/include/errno.h", "include/fcntl.h=src/include/fcntl.h",
+    "include/heap.h=src/include/heap.h", "include/heap.c=src/include/heap.c",
+    "include/buf.h=src/include/buf.h", "include/buf.c=src/include/buf.c",
     "include/syscalls.h=src/include/syscalls.h", "include/syscalls.inc=src/include/syscalls.inc",
     `tmp/build.cmd=${cmd}`], { cwd: root, stdio: "pipe" });
 
@@ -48,7 +51,7 @@ try {
   m.uart.inject(Buffer.from("/tmp/build.cmd\n"));
   m.reset();
   let steps = 0;
-  while (steps < 3000000000 && !m.halted &&
+  while (steps < maxSteps && !m.halted &&
          !Buffer.from(m.uart.console).includes(Buffer.from("CBUILDEND\r\n"))) {
     steps += m.run(5000000, 5000000);
   }
