@@ -2778,18 +2778,22 @@ sym_off:
         bcc sym_off_low
         sec
         sbc #2048
+        pha
         sep #$20
         lda sym_names_bank_hi & $ffff
         sta sym_lda_names+3 & $ffff
         sta sym_sta_names+3 & $ffff
         rep #$30
+        pla
         bra sym_off_shift
 sym_off_low:
+        pha
         sep #$20
         lda sym_names_bank & $ffff
         sta sym_lda_names+3 & $ffff
         sta sym_sta_names+3 & $ffff
         rep #$30
+        pla
 sym_off_shift:
         jsr sym_x32
         tax
