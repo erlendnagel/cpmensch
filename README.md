@@ -107,6 +107,8 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 - cc816 Arena + checkpoint/restore: Bump storage with mark/rewind for function scopes, inner blocks, and parse-error recovery, plus a nested-shadowing test
 - 8bit char in cc816
 - sizeof / enum / ternary in cc816
+- add a tool to change write protect status of a file / directory.
+- update ls -l to show date/time instead of just the numeric timestamp
 - add __FILE__ and __LINE__ to cpp, and convert cpp to C
 - get lint816.c to compile and use the rules for cpp, c816 and pas816
 - Add a tiny in_asm_block toggle in lint816's line loop (tracking asm { and }) so C-only rules can be suppressed cleanly while MAX_LINE_LEN and asm-specific rules stay active when adding asm("   wai") or asm { ... } into cc816
