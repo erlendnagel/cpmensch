@@ -3875,3 +3875,48 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   The filename changes only after a successful write.
 - Added `$`, `+`, `-`, `=` and `f` (file, lines, current line, modified
   status, pool bytes).
+## D210 — Phase 4.3 opt-in __far pointers + -F far-call (JSL/RTL) codegen (2027-01-01, PR #117)
+
+- Symptom: none (feature work from `doc/phase4-jsl-24bit-abi.MD`); multi-bank
+  images from 4.2 had no C-level way to express cross-bank pointers or calls.
+- Fix: `cc816` accepts the `__far` qualifier -> `TY_FARPTR` (16), a 4-byte
+  `[offset u16][bank u16]` cell matching the `P_FBASE<<16|offset` descriptor;
+  packed aux byte (elem type | struct index<<4) rides `var_aux`/`param_aux`
+  so far pointers work as globals, locals and params. Codegen: `*p` deref,
+  `p->m` read/write, byte-granular normalized `p +/- n` (offset wrap carries
+  into the bank word via the 32-bit add paths). New runtime helpers
+  `_fderef_word`/`_fderef_char` (in A=off, X=bank) and `_fstore_word`/
+  `_fstore_char` (in A=val, X=off, Y=bank) use `[dp]` long-indirect
+  addressing, never mutate DBR, and are emitted only when `__far` is used.
+  `cc816 -F` emits uniform `jsl` C calls and `rtl` returns with the parameter
+  frame base at `_fp+6` (default stays `jsr`/`rts` at `_fp+5` until 4.4) and
+  tags the output with `.farcalls`; `asm816` records it as o65 mode-word
+  bit 10 and `ld816` rejects images mixing far-call and near-call objects
+  (frame bases `_fp+6` vs `_fp+5` are incompatible in one image). Intra-module
+  helper calls stay `jsr`/`rts` (register-arg helpers, no C frame).
+  `src/libc/crt0.asm` gains `%ifdef __FAR_CALLS` (`jsl _main` + `.farcalls`);
+  far images are freestanding until libc is converted in 4.4.
+- Regressions found and fixed during verification (all in the new code):
+  `ppv_plain` aux capture clobbered A before the type checks (broke local
+  array decay); `pps_second` fell through into the new `pps_far` block
+  (broke `char **` params); ld816 tag accumulation clobbered A before the
+  `ph_tlen` `pha` (corrupted every module's m_tlen); `emit_fptr_plus_imm`
+  saved its label id in `tmp_r`, which `emit_dec16` clobbers (duplicate
+  labels) — moved to the stack. Also: 11 out-of-range branches converted to
+  long forms (`.macpack longbranch`) after the insertions.
+- Verification: near differential old-vs-new cc816 byte-identical on 4
+  inputs (t05cb, t05cc, t05struct, t06stackptr); on-target far pipeline
+  (cc816 -F -> asm816 -> ld816 @2/@3) with mode-bit and mix-rejection
+  checks; 2-bank image boot exercising `__far` read (0x42), bank-crossing
+  `*(q+2)` wrap read (0x99), `p->m` write/read, cross-bank `jsl`/`rtl`
+  (0x9A), far `->` sum (0xDB), and `exit_sweep` freeing the whole run.
+  `tools/host/build.sh` once (all C applets incl. wc `-f` rebuilt on-target,
+  self-hosted make/grep, fsck clean); t05cc, t05cc-strings, t06capp, t05ld,
+  t05asm, t05lib, t05ar, t05cpp(+stream), t06ed, t06lswc, t09fmt, t08host
+  all PASS. cc816 tlen 36,054 -> 37,079 B (12,073 B free at $C000).
+- Limits: no far-to-far pointers, no `__far` arrays/long elements, no
+  `*p = v` (writes via `p->m`, as near), no postfix `++`/`--` on far
+  pointers, byte-granular arithmetic (no element scaling), struct index
+  <= 15, no `__far` in typedefs/comma declarators. Uppercase identifiers
+  remain unsupported (pre-existing lexer limitation, confirmed identical
+  on the pre-4.3 compiler).

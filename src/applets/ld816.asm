@@ -115,7 +115,14 @@ p1_loaded:
         jmp fatal_fmt
 p1_parsed:
         ; store tlen, dlen, and section offsets for mod_idx
-        pha                     ; save ph_tlen
+        pha                     ; save ph_tlen (A) BEFORE tag accumulation
+        lda ph_far & $ffff       ; D210: accumulate call-convention tags
+        beq p1_near              ; (A clobbered here; ph_tlen safe on stack)
+        inc saw_far & $ffff
+        bra p1_tagdone
+p1_near:
+        inc saw_near & $ffff
+p1_tagdone:
         jsr idx_x2
         tax
         pla
@@ -168,6 +175,13 @@ p1_next:
         jmp pass1_loop
 
 pass1_done:
+        ; D210: reject images mixing JSR-call and JSL-call modules — the C
+        ; frame base differs (_fp+5 vs _fp+6), so an image must be uniform
+        lda saw_far & $ffff
+        beq p1_mixok
+        lda saw_near & $ffff
+        jne fatal_mixed             ; D210 (long: fatal_mixed is far)
+p1_mixok:
 ; ---- Pass 2: register exports across all modules ----
         lda #0
         sta mod_idx
@@ -867,6 +881,9 @@ ldb_324:
         and #$9000
         cmp #$9000
         jne ph_bad
+        lda a:$0000,x
+        and #$0400               ; D210: bit10 = far-call (JSL/RTL) convention
+        sta ph_far
         ; tlen @ $0A, dlen @ $0E
         lda ph_buf
         clc
@@ -1736,6 +1753,12 @@ fatal_open:
         jsr write_err
         lda #2
         cop #PROC_EXIT
+fatal_mixed:
+        lda #(msg_mixed & $ffff)
+        ldx #msg_mixed_len
+        jsr write_err
+        lda #2
+        cop #PROC_EXIT
 fatal_fmt:
         lda #(msg_fmt & $ffff)
         ldx #msg_fmt_len
@@ -1874,6 +1897,9 @@ p_drel:      .res 4
 p_exp:       .res 4
 ph_buf:      .res 2
 ph_tlen:     .res 2
+ph_far:      .res 2               ; D210: mode bit10 of current module
+saw_far:     .res 2               ; D210: any far-call module seen
+saw_near:    .res 2               ; D210: any near-call module seen
 ph_n:        .res 2
 ph_l:        .res 2
 ph_lo:       .res 2
@@ -1938,6 +1964,8 @@ msg_open:   .byte "ld816: cannot open module",13,10
 msg_open_len = *-msg_open
 msg_fmt:    .byte "ld816: bad object format",13,10
 msg_fmt_len = *-msg_fmt
+msg_mixed:  .byte "ld816: mixed JSR/JSL call conventions (relink all modules with the same -F flag)",13,10
+msg_mixed_len = *-msg_mixed
 msg_dup:    .byte "ld816: duplicate symbol or table full",13,10
 msg_dup_len = *-msg_dup
 msg_c_size: .byte "ld816: C image exceeds $BFFF",13,10

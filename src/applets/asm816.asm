@@ -1131,6 +1131,14 @@ ds_noop:
         clc                     ; accepted-and-ignored directive (args skipped by caller)
         rts
 
+; D210 (Phase 4.3): .farcalls tags the object with the far-call (JSL/RTL)
+; C-call convention (o65 mode word bit 10) so ld816 can reject mixed images.
+ds_dot_farcalls:
+        lda #1
+        sta far_calls & $ffff
+        clc
+        rts
+
 ; ds_dot_segment: .segment "CODE"/"DATA" selects the emission segment;
 ; CODE bytes land at [0..code_len), DATA bytes at [code_len..code_len+data_len)
 ds_dot_segment:
@@ -4040,7 +4048,13 @@ LBR256:
         sta o65_hdr+5 & $ffff
         lda #$00
         sta o65_hdr+6 & $ffff
+        lda far_calls & $ffff           ; D210: bit10 = far-call convention
+        beq eo_mode_near
+        lda #$8E                ; $8A00 | $0400 (JSL/RTL C calls)
+        bra eo_mode_set
+eo_mode_near:
         lda #$8A                ; mode word hi: CPU65816(bit15) | simple(bit11) | bsszero(bit9)
+eo_mode_set:
         sta o65_hdr+7 & $ffff
         rep #$30
 
@@ -4114,7 +4128,13 @@ eoo_h:
         sta o65_hdr+3 & $ffff
         lda #'5'
         sta o65_hdr+4 & $ffff
+        lda far_calls & $ffff           ; D210: bit10 = far-call convention
+        beq eoo_mode_near
+        lda #$9E                  ; $9A00 | $0400 (JSL/RTL C calls)
+        bra eoo_mode_set
+eoo_mode_near:
         lda #$9A
+eoo_mode_set:
         sta o65_hdr+7 & $ffff
         rep #$30
         lda code_len & $ffff
@@ -5002,6 +5022,7 @@ nm_dot_word:      .byte ".WORD",0
 nm_dot_dword:     .byte ".DWORD",0
 nm_dot_res:      .byte ".RES",0
 nm_dot_ascii:      .byte ".ASCII",0
+nm_dot_farcalls:   .byte ".FARCALLS",0
 nm_nop:      .byte "NOP",0
 nm_rts:      .byte "RTS",0
 nm_clc:      .byte "CLC",0
@@ -5060,6 +5081,7 @@ mnem_tab:
         .word nm_dot_dword & $ffff, ds_dot_dword & $ffff
         .word nm_dot_res & $ffff, ds_dot_res & $ffff
         .word nm_dot_ascii & $ffff, ds_dot_ascii & $ffff
+        .word nm_dot_farcalls & $ffff, ds_dot_farcalls & $ffff
         .word nm_nop & $ffff, ds_nop & $ffff
         .word nm_rts & $ffff, ds_rts & $ffff
         .word nm_clc & $ffff, ds_clc & $ffff
@@ -5157,6 +5179,7 @@ tok_buf:     .res SYM_LEN
 name_sav:    .res SYM_LEN
 name_sav_len: .word 0
 obj_mode:    .word 0
+far_calls:    .word 0               ; D210: .farcalls directive seen
 last_sym:    .word 0
 undef_cnt:   .word 0
 trel_cnt:    .word 0
