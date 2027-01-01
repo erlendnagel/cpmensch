@@ -157,6 +157,13 @@ const CASES = [
   [19, "-x c -o /oa19 /tmp/nope.c",        "-x c -o /ob19 /tmp/nope.c",        "/oa19", "/ob19"],
   [20, "",                                 "",                                 null, null],
   [21, "-x asm -o /oa21 /tmp/tc",          "-x asm -o /ob21 /tmp/tc",          "/oa21", "/ob21"],
+  // D225 additive -o coverage: stdout mode, attached -o<path>, and stdout
+  // mode with a mid-stream error (proves diagnostics stay on fd 2 while
+  // partial output went to fd 1 — both land on the console, compared
+  // byte-exact between oracle and port).
+  [22, "-x c -o - /tmp/c1.c",            "-x c -o - /tmp/c1.c",            null, null],
+  [23, "-x c -o/tmp/oa23 /tmp/c1.c",     "-x c -o/tmp/ob23 /tmp/c1.c",     "/oa23", "/ob23"],
+  [24, "-x c -o - /tmp/c11.c",           "-x c -o - /tmp/c11.c",           null, null],
 ];
 
 function runDiff() {

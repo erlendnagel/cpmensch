@@ -4541,3 +4541,48 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   src/applets/cpp.asm (aua_done_8 sep #$20), tools/host/build.sh
   (SKIP_WIP lists cpp_far), tools/host/diffcpp.js (new),
   doc/selfhost-c-port.MD (section 7), src/LEDGER.md.
+
+## D225 — cpp.c stderr/-o audit (already correct) + additive -o differential coverage + ld816.c scoping (2027-01-01, PR #145)
+
+- Task: audit stderr routing and `-o <file>` support in src/applets/cpp.c
+  (D224), keep diffcpp.js oracle parity, scope ld816.c.
+- stderr audit (grep + differential evidence): every diagnostic path in
+  cpp.c writes fd 2 — all put_fd/_swrite diagnostic call sites pass
+  literal 2 (fatal_io/fatal_far/fatal_diag/fatal_num/fatal_usage and the
+  inline clobber/open-input/open-output messages in main); the only
+  fd-1/out_fd writes are flush_outbuf's program-output path. cpp_far.asm
+  performs no I/O at all (COP wrappers return errno in A). Already
+  differentially proven: D224 cases 4/5/6/13/14/18/19/20 compare stderr
+  segments byte-exact while output goes to files.
+- `-o` audit: already fully implemented in D224 — `-o <path>` separate
+  and attached (`get_opt_value` returns arg+2), `-o -` → stdout
+  (out_is_stdout, flush_outbuf writes fd 1, no file opened), omitted →
+  derived `.i` name, explicit-same-path clobber diagnostic exit 2,
+  `_sopenf(path, 2|256|512)` create/trunc, close at clean EOF in
+  run_loop, kernel exit_sweep closes on fatal `_sexit` (oracle-identical).
+  16 of the 21 D224 cases already passed `-o <file>` byte-exact. No code
+  change was needed; adding duplicate support would have broken parity.
+- Additive coverage (tools/host/diffcpp.js cases 22-24): `-o -` stdout
+  mode; attached `-o<path>`; `-o -` with a mid-stream `#error` (partial
+  output on fd 1 + diagnostic on fd 2, both on console, byte-exact
+  oracle-vs-port). Full re-run: 24/24 PASS.
+- Headroom: cpp.c unchanged this entry — cppc.x65 rebuilt by the harness:
+  tlen 33,541 B, 15,611 B free at $C000 (identical to D224).
+- ld816.c scoping recorded in doc/selfhost-c-port.MD section 8: oracle
+  tlen 9,562 B (39,590 B free at $C000), output on fd 1 (stdout);
+  MAX_MOD=8, MAX_SYM=64 (symtab 1,024 B), NAME_CAP=12, 16 banks,
+  patch list 1,024 u16 sites, IO_CHUNK=512; reloc types RT_WORD
+  $80/$82/$83 and RT_LONG $84/$86/$87 (LONG=WORD+4, word+bank byte;
+  cross-bank WORD rejected); TLV type-1 legacy / type-2 bank map
+  (absolute banks, primary=lowest non-empty, bank 0 rejected
+  multi-bank) / type-3 D214 patch list; ceilings 64 KB per bank and
+  $C000 for bank-0 C images; ~25-35 logical routines vs the ~40-function
+  C budget (64 − 21 syscallfar exports); ~4.5 KB BSS tables; syscalls
+  IO_OPEN/CLOSE/READ/SEEK/WRITE + PROC_EXIT/YIELD all already far-tagged
+  in syscallfar.a65 (same 21-export member set as cpp).
+- Regression: diffcpp 24/24; t05cpp (+stream) 703 console bytes
+  byte-exact; t07farheap, t07farlibc, t06ed, t06capp, t09fmt, t05cc
+  (990 bytes byte-exact) all PASS. No source-binary changes this entry
+  (cpp.c/cpp_far.asm/cpp.asm untouched).
+- Files: tools/host/diffcpp.js (additive cases 22-24),
+  doc/selfhost-c-port.MD (section 8), src/LEDGER.md.
