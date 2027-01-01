@@ -3865,3 +3865,13 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   t06lswc, t09fmt, t08host PASS. Debug note: the mid-development A3 failure
   was a mode-width bug in the scratch test program (`lda #0` 8-bit encoding
   after `rep #$30` desyncs into BRK), not a kernel bug (D11-class).
+
+## D211 — `ed` rejects overlong input; navigation and status commands (2027-01-01)
+
+- Symptom: long lines and filenames were silently truncated, and a failed
+  `w file` still replaced the current filename.
+- Fix: reject overlong lines, commands and filenames (`?line too long`,
+  `?filename too long`); a load that skips lines leaves the buffer dirty.
+  The filename changes only after a successful write.
+- Added `$`, `+`, `-`, `=` and `f` (file, lines, current line, modified
+  status, pool bytes).

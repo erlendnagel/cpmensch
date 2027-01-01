@@ -1,6 +1,6 @@
 /* Minimal ed-style line editor for cc816 / cp/mensch */
 /* Commands: a (append), i (insert), d (delete), p (print), */
-/*           n (numbered print), 1..N (goto line),          */
+/*           n (numbered print), 1..N, $, +, -, =, f,       */
 /*           s/a/b/ (sub first), w (write), q (quit), Q, ?  */
 
 #include <errno.h>
@@ -18,7 +18,7 @@ int  pool_used;
 int  echo;      /* stdin is the console, which does not echo by itself */
 int  after_cr;
 
-char cmdbuf[128];
+char cmdbuf[130];
 char linebuf[128];
 char io_buf[256];
 char numbuf[16];
@@ -38,6 +38,11 @@ void put_str(char *s) {
 
 void put_crlf() {
     _swrite(1, crlf, 2);
+}
+
+void report_long_line() {
+    put_str("?line too long");
+    put_crlf();
 }
 
 void put_num(int v) {
@@ -86,8 +91,10 @@ int parse_int(char *s) {
 int read_line(int fd, char *dst, int cap) {
     int n;
     int r;
+    int overflow;
     char ch;
     n = 0;
+    overflow = 0;
     while (1) {
         /* cc816 stores char locals in words; _sread writes only one byte. */
         ch = 0;
@@ -95,7 +102,7 @@ int read_line(int fd, char *dst, int cap) {
         if (r < 0 && _serrno() == EAGAIN) continue;
         if (r < 0) return -2;
         if (r == 0) {
-            if (n == 0) return -1;
+            if (n == 0 && !overflow) return -1;
             break;
         }
         /* Terminals send CR for Enter; swallow the LF of a CRLF pair. */
@@ -108,7 +115,7 @@ int read_line(int fd, char *dst, int cap) {
             if (echo) put_crlf();
             break;
         }
-        if (echo && (ch == 8 || ch == 127)) {
+        if (echo && (ch == 8 || ch == 127) && !overflow) {
             if (n > 0) {
                 n = n - 1;
                 _swrite(1, erase, 3);
@@ -117,9 +124,12 @@ int read_line(int fd, char *dst, int cap) {
             dst[n] = ch;
             n = n + 1;
             if (echo) _swrite(1, &ch, 1);
+        } else {
+            overflow = 1;
         }
     }
     dst[n] = 0;
+    if (overflow) return -3;
     return n;
 }
 
@@ -189,12 +199,36 @@ void print_line(int idx, int numbered) {
     put_crlf();
 }
 
+void print_status() {
+    put_str("file: ");
+    if (fname[0] == 0) put_str("(none)");
+    else put_str(fname);
+    put_crlf();
+    put_str("lines: ");
+    put_num(nlines);
+    put_crlf();
+    put_str("current: ");
+    if (nlines == 0) put_num(0);
+    else put_num(cur + 1);
+    put_crlf();
+    put_str("status: ");
+    if (dirty) put_str("modified");
+    else put_str("unmodified");
+    put_crlf();
+    put_str("pool: ");
+    put_num(pool_used);
+    put_str(" bytes");
+    put_crlf();
+}
+
 void load_file(char *path) {
     int fd;
     int r;
     int i;
     int lpos;
     int total;
+    int overflow;
+    int line_overflow;
     fd = _sopen(path);
     if (fd < 0) {
         if (_serrno() == 2) { /* ENOENT; named once errno.h lands with cpp P0 */
@@ -211,11 +245,14 @@ void load_file(char *path) {
     pool_used = 0;
     lpos = 0;
     total = 0;
+    overflow = 0;
+    line_overflow = 0;
     while (1) {
         r = _sread(fd, io_buf, 256);
         if (r < 0) {
             put_str("?read");
             put_crlf();
+            if (overflow) report_long_line();
             dirty = 1;
             _sclose(fd);
             return;
@@ -225,20 +262,28 @@ void load_file(char *path) {
         i = 0;
         while (i < r) {
             if (io_buf[i] == 10) {
-                if (insert_at(nlines, linebuf, lpos) < 0) {
+                if (!line_overflow && insert_at(nlines, linebuf, lpos) < 0) {
+                    if (overflow) report_long_line();
                     dirty = 1;
                     _sclose(fd);
                     return;
                 }
                 lpos = 0;
-            } else if (io_buf[i] != 13 && lpos < 127) {
-                linebuf[lpos] = io_buf[i];
-                lpos = lpos + 1;
+                line_overflow = 0;
+            } else if (io_buf[i] != 13) {
+                if (lpos < 127) {
+                    linebuf[lpos] = io_buf[i];
+                    lpos = lpos + 1;
+                } else {
+                    overflow = 1;
+                    line_overflow = 1;
+                }
             }
             i = i + 1;
         }
     }
-    if (lpos > 0 && insert_at(nlines, linebuf, lpos) < 0) {
+    if (lpos > 0 && !line_overflow && insert_at(nlines, linebuf, lpos) < 0) {
+        if (overflow) report_long_line();
         dirty = 1;
         _sclose(fd);
         return;
@@ -246,6 +291,7 @@ void load_file(char *path) {
     if (_sclose(fd) < 0) {
         put_str("?read");
         put_crlf();
+        if (overflow) report_long_line();
         dirty = 1;
         return;
     }
@@ -254,9 +300,10 @@ void load_file(char *path) {
     else
         cur = 0;
 
-    dirty = 0;
+    dirty = overflow;
     put_num(total);
     put_crlf();
+    if (overflow) report_long_line();
 }
 
 int write_all(int fd, char *buf, int len) {
@@ -270,7 +317,7 @@ int write_all(int fd, char *buf, int len) {
     return 0;
 }
 
-void write_file(char *path) {
+int write_file(char *path) {
     int fd;
     int i;
     int total;
@@ -279,13 +326,13 @@ void write_file(char *path) {
     if (path[0] == 0) {
         put_str("?file");
         put_crlf();
-        return;
+        return -1;
     }
     fd = _sopenf(path, 2 | 256 | 512);
     if (fd < 0) {
         put_str("?write");
         put_crlf();
-        return;
+        return -1;
     }
     total = 0;
     i = 0;
@@ -304,11 +351,12 @@ void write_file(char *path) {
     if (failed) {
         put_str("?write");
         put_crlf();
-        return;
+        return -1;
     }
     dirty = 0;
     put_num(total);
     put_crlf();
+    return 0;
 }
 
 void do_input(int after) {
@@ -323,6 +371,10 @@ void do_input(int after) {
             put_str("?read");
             put_crlf();
             break;
+        }
+        if (n == -3) {
+            report_long_line();
+            continue;
         }
         if (n < 0) break;
         if (n == 1 && linebuf[0] == 46) break;
@@ -419,7 +471,12 @@ int main(int ac, char **av) {
     if (ac >= 2) {
         i = 0;
         arg = av[1];
-        while (i < 127 && arg[i] != 0) {
+        if (str_len(arg) > 127) {
+            put_str("?filename too long");
+            put_crlf();
+            return 1;
+        }
+        while (arg[i] != 0) {
             fname[i] = arg[i];
             i = i + 1;
         }
@@ -428,11 +485,20 @@ int main(int ac, char **av) {
     }
 
     while (1) {
-        n = read_line(0, cmdbuf, 128);
+        n = read_line(0, cmdbuf, 130);
         if (n == -2) {
             put_str("?read");
             put_crlf();
             return 1;
+        }
+        if (n == -3) {
+            if (cmdbuf[0] == 'w' && cmdbuf[1] == ' ')
+                put_str("?filename too long");
+            else
+                put_str("?line too long");
+            put_crlf();
+            warn = 0;
+            continue;
         }
         if (n < 0) break;
         if (n != 0 && cmdbuf[0] != 'q') warn = 0;
@@ -460,19 +526,45 @@ int main(int ac, char **av) {
             print_line(cur, 0);
         } else if (cmdbuf[0] == 'n') {
             print_line(cur, 1);
+        } else if (cmdbuf[0] == '$') {
+            if (nlines == 0) {
+                put_str("?range");
+                put_crlf();
+            } else {
+                cur = nlines - 1;
+                print_line(cur, 0);
+            }
+        } else if (cmdbuf[0] == '+' || cmdbuf[0] == '-') {
+            i = cur;
+            if (cmdbuf[0] == '+') i = i + 1;
+            else i = i - 1;
+            if (nlines == 0 || i < 0 || i >= nlines) {
+                put_str("?range");
+                put_crlf();
+            } else {
+                cur = i;
+                print_line(cur, 0);
+            }
+        } else if (cmdbuf[0] == '=') {
+            if (nlines == 0) put_num(0);
+            else put_num(cur + 1);
+            put_crlf();
+        } else if (cmdbuf[0] == 'f') {
+            print_status();
         } else if (cmdbuf[0] == 's') {
             do_subst(cmdbuf);
             warn = 0;
         } else if (cmdbuf[0] == 'w') {
             if (n > 2 && cmdbuf[1] == ' ') {
-                i = 0;
-                while (cmdbuf[2 + i] != 0 && i < 127) {
-                    fname[i] = cmdbuf[2 + i];
-                    i = i + 1;
+                if (write_file(cmdbuf + 2) == 0) {
+                    i = 0;
+                    while (cmdbuf[2 + i] != 0) {
+                        fname[i] = cmdbuf[2 + i];
+                        i = i + 1;
+                    }
+                    fname[i] = 0;
                 }
-                fname[i] = 0;
-            }
-            write_file(fname);
+            } else write_file(fname);
             warn = 0;
         } else if (cmdbuf[0] == 'Q') {
             break;
@@ -485,7 +577,7 @@ int main(int ac, char **av) {
                 break;
             }
         } else if (cmdbuf[0] == '?') {
-            put_str("a i d p n s/o/n/ w q Q");
+            put_str("a i d p n $ + - = f s/o/n/ w q Q");
             put_crlf();
         } else {
             put_str("?");
