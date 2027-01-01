@@ -7,6 +7,9 @@
 #define STDOUT_FILENO  1
 #define STDERR_FILENO  2
 
+#define LINEFEED 10
+#define CARRRETN 13
+
 char inbuf[512];
 char linebuf[512];
 char g_colon[2] = ":";
@@ -107,10 +110,10 @@ int grep_fd(int fd, char *pat, int patlen, char *fname, int show_name) {
         while (i < n) {
             c = inbuf[i];
             i = i + 1;
-            if (c == '\r') {
+            if (c == CARRRETN) {
                 continue;
             }
-            if (c == '\n') {
+            if (c == LINEFEED) {
                 linebuf[pos] = 0;
                 if (overflow) {
                     write_str(STDERR_FILENO, "grep: line too long\n");
