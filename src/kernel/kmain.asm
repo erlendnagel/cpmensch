@@ -77,8 +77,12 @@ P_WDELTA= $26                   ; sleep wake tick / rendz tag
 P_WARG  = $28                   ; blocked IO buffer (DBR-off)
 P_WLEN  = $2A                   ; blocked IO length
 P_RLINK = $2C                   ; rendz list link (slot offset)
-P_FBASE = $2E                   ; far heap first bank (byte)
-P_FLEN  = $2F                   ; far heap length in banks (byte)
+; Far-heap descriptor (24-bit, D205): base = P_FBASE << 16 | offset16,
+; length = P_FLEN * 64 KiB. Bank+offset/length form (never a bit-15
+; tagged pointer), so the descriptor survives the Phase 4 JSL/far-pointer
+; migration unchanged. Allocation = MEM_SBRK, teardown = exit_sweep.
+P_FBASE = $2E                   ; far heap base bank = descriptor bits 16-23
+P_FLEN  = $2F                   ; far heap length in 64 KiB banks (byte)
 P_RESUME= $13                   ; k_block_at resume label + saved user PC/PBR
                                 ; ($15-$17) + saved caller DP ($18-$19) + saved
                                 ; caller DBR ($1A); the shared K_TMP3 cell got
@@ -970,7 +974,7 @@ KJTAB:  .word k_new, k_wait, k_exit, k_yield        ; 0,2,4,6
         .word k_rendz, k_note, kop_enosys, kop_enosys ; 20,22,24,26
         .word kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys, kop_enosys ; 28-38
         .word k_sbrk, k_shrink, k_meminfo, kop_enosys ; 40,42,44,46
-        .word k_procstat, k_sbrkb, k_shrinkb, kop_enosys, kop_enosys, kop_enosys ; 48-58
+        .word k_procstat, k_sbrkb, k_shrinkb, k_fread, k_fwrite, kop_enosys ; 48-58
         .word k_open, k_close, k_read, k_write, k_seek, k_ctl, k_dup, k_pipe ; 60-74
         .word k_chdir, k_getwd, kop_enosys, kop_enosys ; 76-82
         .word kop_enosys, kop_enosys                 ; 84,86
@@ -3020,6 +3024,91 @@ ks_top:
         lsr a
         sta K_P4
         rts
+
+; ---- Far-heap access (D205) ---------------------------------------------
+; 24-bit descriptor contract: a far address is P_FBASE << 16 | offset16
+; (bank + offset, never a bit-15 tagged pointer); heap length is
+; P_FLEN * 64 KiB. Allocation/teardown reuse MEM_SBRK/MEM_SHRINK and
+; exit_sweep unchanged; these two calls only move bytes between the
+; caller's image bank and its far heap.
+;
+; far_check: A = offset, Y = length -> C=0 ok, C=1 with A = errno.
+; Saves offset in K_L0, length in K_L1; clobbers K_L2/K_L3 and X.
+far_check:
+        sta K_L0
+        sty K_L1
+        ldx K_CUR
+        lda a:PCB_POOL+P_FLEN,x
+        and #$00FF
+        beq fc_nomem              ; no far heap allocated
+        sta K_L2                  ; banks
+        lda K_L0
+        clc
+        adc K_L1
+        sta K_L3                  ; sum low word
+        bcc fc_ok                 ; sum < 64 KiB <= any nonempty heap
+        lda K_L2
+        cmp #2
+        bcs fc_ok                 ; >= 2 banks: sum < 128 KiB always fits
+        lda K_L3
+        bne fc_inval              ; 1 bank: sum must not exceed 64 KiB
+fc_ok:  clc
+        rts
+fc_inval:
+        lda #EINVAL
+        sec
+        rts
+fc_nomem:
+        lda #ENOMEM
+        sec
+        rts
+
+; k_fread (54): A = far offset, X = image (DBR) destination, Y = length.
+; Copies far heap -> image bank. User A/X/Y preserved (no frame results).
+k_fread:
+        stx K_L4                  ; image address (far_check clobbers X)
+        jsr far_check
+        bcs kf_err
+        lda K_L1
+        sta K_P0                  ; count
+        ldx K_CUR
+        lda a:PCB_POOL+P_FBASE,x
+        and #$00FF
+        sta K_P1                  ; src bank = far base
+        lda K_L0
+        sta K_P2                  ; src off = far offset
+        lda K_CDBR
+        and #$00FF
+        sta K_P3                  ; dst bank = caller image bank
+        lda K_L4
+        sta K_P4                  ; dst off = image address
+        jsr copy24
+        clc
+        rts
+
+; k_fwrite (56): A = far offset, X = image (DBR) source, Y = length.
+; Copies image bank -> far heap. User A/X/Y preserved.
+k_fwrite:
+        stx K_L4
+        jsr far_check
+        bcs kf_err
+        lda K_L1
+        sta K_P0                  ; count
+        lda K_CDBR
+        and #$00FF
+        sta K_P1                  ; src bank = caller image bank
+        lda K_L4
+        sta K_P2                  ; src off = image address
+        ldx K_CUR
+        lda a:PCB_POOL+P_FBASE,x
+        and #$00FF
+        sta K_P3                  ; dst bank = far base
+        lda K_L0
+        sta K_P4                  ; dst off = far offset
+        jsr copy24
+        clc
+        rts
+kf_err: rts                       ; far_check set C and A = errno
 
 k_sbrk:                         ; sig 40: A = banks; return A/T1 = bank, Y/T0 = 0
         sta K_L0

@@ -3718,3 +3718,41 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Verification: grep shows no remaining "right-to-left" / "high word
   in A" / "hidden pointer" in the brief; diff reviewed against
   `doc/cc816.MD`. Docs-only; no tests run.
+
+## D205 — Far-heap 24-bit descriptor + MEM_FREAD/MEM_FWRITE; cpp mac_bodies offloaded (2027-01-01, PR #111)
+
+- Symptom: cpp's `mac_bodies` (MAX_MAC 96 * VAL_CAP 256 = 24,576 B) sat in
+  the applet DATA segment, leaving cpp only 6,300 B of headroom below the
+  $C000 C-pointer tag boundary (baseline audit, D203-era build).
+- Placement verdict: `mac_bodies` was INSIDE the counted flat image
+  (tlen), not uncounted BSS — applet.cfg has only CODE/DATA segments and
+  mko65.py wraps the whole flat binary as text (dlen/blen hardcoded 0).
+  Proven by the build delta: removing the .res and adding a 4,096 B
+  bounce dropped tlen 42,852 -> 22,456 B.
+- Existing machinery reused unchanged: MEM_SBRK (sig 40) bank allocation,
+  P_FBASE/P_FLEN PCB fields, exit_sweep teardown, MEMBIT 1 KiB-block
+  bitmap, and the copy24 bank-to-bank copy routine. No new allocator.
+- Fix: (1) descriptor contract standardized as 24-bit bank+offset/length:
+  far address = P_FBASE << 16 | offset16, length = P_FLEN * 64 KiB — no
+  bit-15 tag, so it survives the Phase 4 JSL/far-pointer migration.
+  (2) New COP helpers MEM_FREAD (54) / MEM_FWRITE (56) with shared
+  far_check bounds hook (ENOMEM no heap, EINVAL out of bounds); user
+  A/X/Y preserved; copies via copy24. KJTAB slots 54/56 were free.
+  (3) cpp allocates one bank at startup (MEM_SBRK A=1) and routes all
+  body access through mac_body_load/mac_body_store; reads bounce through
+  mac_exp_buf indexed by exp_depth (MAX_DEPTH 16) because expansion is
+  nested — a single shared bounce would corrupt outer bodies; writes
+  stage through the existing mac_body_tmp. fatal_far added (flushes
+  outbuf, exits 2). JSR/RTS ABI, mode $8A00 and bit-15 C pointer tagging
+  untouched; cc816/ld816 unchanged (cc816 symbol table + 4 KiB replay
+  buffer queued for Handoff 3).
+- Verification: targeted assemble+link only (build/farcheck/, maps
+  emitted). Kernel and cpp build cleanly; cpp map CODE 6,084 B / DATA
+  16,372 B; tlen 22,456 B vs 42,852 B baseline; free at $C000 6,300 ->
+  26,696 B, free 64K 22,684 -> 43,080 B. Syscall-number guards updated
+  in build-c-applets.js and build-syscall.js; doc/syscall.MD documents
+  both calls. No emulator run and no ./rebuild.sh under the standing
+  AI-credit limit; runtime validation left for manual execution:
+  ./rebuild.sh, tests/t05cpp.js, tests/t05cpp-stream.js, tests/t06ed.js,
+  tests/t06lswc.js, plus a nested-macro (depth > 1) expansion case for
+  the per-depth bounce.

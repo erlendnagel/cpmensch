@@ -34,6 +34,8 @@
 | Memory | `PROC_STAT` | `48` |
 | Memory | `MEM_SBRKB` | `50` |
 | Memory | `MEM_SHRINKB` | `52` |
+| Memory | `MEM_FREAD` | `54` |
+| Memory | `MEM_FWRITE` | `56` |
 | I/O | `IO_OPEN` | `60` |
 | I/O | `IO_CLOSE` | `62` |
 | I/O | `IO_READ` | `64` |
@@ -183,6 +185,19 @@ The kernel executes `COP` handlers with `DBR = 0` and `D = KDP ($0200)`, saving 
 * **`MEM_SHRINK` (42)**
   * **In:** `A` = number of far banks to release from the top of the task's far heap (`0` = no-op).
   * **Out:** `C = 0`.
+
+* **`MEM_FREAD` (54)** / **`MEM_FWRITE` (56)** (D205)
+  * **In:** `A` = byte offset within the task's far heap, `X` = image-bank
+    (DBR-relative) buffer address, `Y` = length in bytes.
+  * **Out:** `C = 0`; `A`/`X`/`Y` preserved. `MEM_FREAD` copies far heap ->
+    image bank, `MEM_FWRITE` copies image bank -> far heap.
+  * **Descriptor (24-bit):** far address = `P_FBASE << 16 | A` (bank +
+    16-bit offset, never a bit-15 tagged pointer); heap length = `P_FLEN`
+    64 KiB banks, allocated with `MEM_SBRK` and freed at process exit
+    (`exit_sweep`). This bank+offset/length form is unchanged by the
+    Phase 4 JSL/far-pointer migration.
+  * **Errors:** `ENOMEM` (no far heap allocated), `EINVAL` (offset +
+    length beyond the heap).
 
 * **`MEM_INFO` (44)**
   * **In:** `X` = bank-0 buffer pointer (14 bytes).
