@@ -3805,3 +3805,30 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Fix: preserve `cur_slot`/`decl_ty`/`decl_aux` across the initializer;
   `ed` accepts CR/LF/CRLF and echoes with Backspace on the console.
 - Note: `cc816` has no `\b` escape (emits `b`).
+
+## D208 — Phase 4.1 format extensions: LONG relocs, @N bank mapping, TLV type-2 bank map (2027-01-01, PR #115)
+
+- Symptom: none (feature work from `doc/phase4-jsl-24bit-abi.MD`); multi-bank
+  images and cross-bank references had no object/image format support.
+- Fix: `asm816` emits LONG reloc types ($84/$86/$87 = WORD+4) for 24-bit
+  operands (`a:`, `JSL`, `JMPL`) in object mode; `ld816` gains an `@N`
+  argument (decimal 0-15) assigning following modules/libraries to bank N,
+  per-bank text-then-data layout and ceilings (bank 0 C images <= $C000,
+  every bank <= 64 KB), LONG patching of word+bank byte, cross-bank WORD
+  reloc rejection, and TLV type-2 bank-map emission before the type-1
+  record; `mko65.py` gains optional `bank=file` args for the host path.
+  Symbol banks ride in the symtab entry's spare byte (+13, stride unchanged).
+- Compatibility: single-bank output is byte-identical to pre-4.1 (verified
+  old-vs-new on-target differential); pointer ABI, cc816 `_fp+5` frame base,
+  MEM_FREAD/MEM_FWRITE and the kernel loader are untouched.
+- New finding for 4.2: the kernel loader reads the TLV type-1 payload at
+  hardcoded `STAGE+27..+31` offsets and derives the text offset from the
+  type-1 record end (`kmain.asm:2438-2443, 2513, 2768-2771`), so type-2-first
+  multi-bank images cannot boot until the 4.2 loader rework; count=1 images
+  are unaffected.
+- Verification: host `tests/t09fmt.js` (new; auto-run by rebuild.sh's
+  tests/t*.js loop) + `tests/t08host.js` pass; targeted on-target emulator
+  driver byte-verifies a 2-bank link (TLV layout, jsl/a: operands patched
+  word+bank), cross-bank WORD rejection (exit 2 + diagnostic), exec-mode
+  jsl unchanged, and single-bank old==new output. rebuild.sh not run
+  locally (standing AI-credit limit); CI runs the full suite.

@@ -2131,8 +2131,11 @@ emx_calc:
 LBR811:
         lda use_dp & $ffff
         bne emx_dpbyte
+        lda long_mode & $ffff   ; Phase 4.1: 24-bit a: operand -> LONG reloc
+        sta rr_long & $ffff
         jsr record_rel
         bcs emx_err
+        stz rr_long & $ffff
         lda long_mode & $ffff
         bne emx_long24
         lda op_val & $ffff
@@ -3721,8 +3724,10 @@ me_err: sec
 
 ; -------------------------------------------------------------------
 ; record_rel: pass 2 only; if the last operand was a symbol reference
-; (last_sym != 0), append a WORD reloc (type $80 external / $82 text /
-; $83 data) at the current emission offset to the text/data reloc table.
+; (last_sym != 0), append a reloc at the current emission offset to the
+; text/data reloc table: WORD types $80 external / $82 text / $83 data,
+; or LONG types $84/$86/$87 (= WORD+4) when rr_long marks a 24-bit operand
+; (a: long addresses, JSL/JMPL) so ld816 patches word+bank byte (Phase 4.1).
 ; -------------------------------------------------------------------
 record_rel:
         lda pass_num & $ffff
@@ -3807,6 +3812,13 @@ rr_dat: lda #$83                ; WORD data-local
 rr_ext: rep #$30
         lda #$80                ; WORD external
 rr_type: sta rr_typ & $ffff
+        lda rr_long & $ffff     ; Phase 4.1: 24-bit operand -> LONG type
+        beq rr_typ_set          ; (WORD+4: $80->$84, $82->$86, $83->$87)
+        lda rr_typ & $ffff
+        clc
+        adc #$04
+        sta rr_typ & $ffff
+rr_typ_set:
         lda rr_idx & $ffff
         tax
         sep #$20
@@ -4633,6 +4645,13 @@ dsfx1:
         bcc dsfx2
         jmp ds_fail
 dsfx2:
+        lda #1                  ; Phase 4.1: JSL operand is 24-bit -> LONG reloc
+        sta rr_long & $ffff
+        jsr record_rel
+        bcc dsfx2b
+        jmp ds_fail
+dsfx2b:
+        stz rr_long & $ffff
         lda op_val & $ffff
         jsr emit_byte_val
         bcc dsfx3
@@ -4654,6 +4673,13 @@ dsfx5:
         bcc dsfx6
         jmp ds_fail
 dsfx6:
+        lda #1                  ; Phase 4.1: JMPL operand is 24-bit -> LONG reloc
+        sta rr_long & $ffff
+        jsr record_rel
+        bcc dsfx6b
+        jmp ds_fail
+dsfx6b:
+        stz rr_long & $ffff
         lda op_val & $ffff
         jsr emit_byte_val
         bcc dsfx7
@@ -4902,6 +4928,7 @@ op_grp:      .word 0
 mode_idx:    .word 0
 use_dp:      .word 0
 long_mode:   .word 0
+rr_long:     .word 0             ; Phase 4.1: current operand is 24-bit (LONG reloc)
 dbr_mode:    .word 0
 sr_op:       .word 0
 tab_ix:      .word 0
