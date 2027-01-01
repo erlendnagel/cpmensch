@@ -4542,7 +4542,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   (SKIP_WIP lists cpp_far), tools/host/diffcpp.js (new),
   doc/selfhost-c-port.MD (section 7), src/LEDGER.md.
 
-## D225 — cpp.c stderr/-o audit (already correct) + additive -o differential coverage + ld816.c scoping (2027-01-01)
+## D225 — cpp.c stderr/-o audit (already correct) + additive -o differential coverage + ld816.c scoping (2027-01-01, PR #145)
 
 - Task: audit stderr routing and `-o <file>` support in src/applets/cpp.c
   (D224), keep diffcpp.js oracle parity, scope ld816.c.
