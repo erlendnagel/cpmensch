@@ -4329,3 +4329,63 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   four widening-site diversions, as_dword_pre/as_sep10/as_and7fff
   fragments), tests/input/t07farsingle.c, doc/cc816.MD,
   doc/phase4-jsl-24bit-abi.MD, src/LEDGER.md.
+
+## D221 — opt-in `__far` ergonomics: `*p = v` far stores, string-literal far initializers, C-side far-heap producer (2027-01-01)
+
+- Symptom: the D220 defer list — no `*p = v` writes through `__far`
+  pointers, no string-literal `__far` initializers, no C-level producer
+  for the P_FBASE/P_FLEN far-heap descriptor. Probing exposed three latent
+  D210 declaration bugs: prefix-star `__far T *p` declarations dropped the
+  packed element/struct aux (global `pg_scn`, local `pd_scok3`) and sized
+  local far cells at 2 bytes in both the registration path (`pd_scok5`)
+  and the frame-sizing pass (`skip_decl` `sd_sc2`/`sd_ptr`), so the
+  prologue under-allocated while var offsets used 4 bytes (stack
+  corruption on any local `__far`).
+- Fix (stores): `parse_assign` gains a token-wise `*` IDENT `=` lookahead
+  (`pa_star_look`); non-matching forms restore the lexer and parse as
+  expressions (rvalue `*p` output unchanged). The commit path
+  (`pa_star_eq`) mirrors the `p->m` far write: load cell (A=off, X=bank),
+  push bank+off, rhs, `plx`/`ply`, then `jsr _fstore_word`/`_fstore_char`
+  picked by the packed aux element type (new `emit_fstore_char` +
+  `as_jsr_fstore_char`). Near `*p = v` stays a syntax error; `*(expr) = v`
+  unsupported.
+- Fix (string initializers): `egd_init` routes TY_FARPTR with char/void
+  packed elements to `egd_string_ptr`; `egd_str_end` emits `.dword _str<N>`
+  (new `init_far` cell preserves far-ness while the string emission
+  rewrites `init_ty`). Same DATA LONG -> type-3 patch list -> `li_patch`
+  chain as D220 `&global` initializers.
+- Fix (declaration bugs): prefix-star far declarations now keep
+  `decl_aux` (global `pg_scok` -> `pg_struct`, local `pd_scok2` ->
+  `pd_struct_aux`) and allocate 4-byte cells (`pd_scok5`, `skip_decl`
+  `sd_sc2`/`sd_ptr`); two pre-existing rel8 branches in `skip_decl`
+  needed local trampolines (`sd_ns` jmp, `sd_arrerr`) after the additions.
+- C-side producer (test-scoped `tests/input/t07farheap.asm`):
+  `far_heap(banks)` wraps MEM_SBRK and returns the descriptor directly as
+  a __far cell (A=off, X=bank — the cc816 32-bit return convention, so the
+  caller's declared `__far void *far_heap(int)` types the result 32-bit);
+  `far_read`/`far_write` wrap MEM_FREAD/MEM_FWRITE (buffer must be an
+  image/DBR address — globals, not tagged stack locals; LDX/LDY have no
+  stack-relative modes, so args load via A+tax/tay).
+- Verification: new `tests/t07farheap.js` (auto-discovered by rebuild.sh)
+  builds on-target and checks R=42 with offset-separated char/word
+  store+read checks (a word-sized char access corrupts the neighbouring
+  word and fails), the string initializer, the MEM_FREAD/WRITE bounce,
+  patch-list shape (count 5 = 4 TEXT + 1 DATA), and a direct-boot
+  exit_sweep check (MEMBIT returns to post-reset baseline). Suite:
+  t07farlibc, t06ed, t06capp, t09fmt, t05cpp (+stream), t05cc (990 console
+  bytes byte-exact) all PASS; near `*p = v` still rejected (probe C=1),
+  rvalue `*p` unaffected (N=0).
+- Headroom: cc816 10,723 B free at $C000 (D220: 11,021 B; +298 B) — above
+  the 8,192 B gate, no offload.
+- Known limitation (documented in doc/cc816.MD): `.dword` initializer bank
+  rebasing is collected only for far-call-tagged objects (ld816 `saw_far`
+  gate, D215), so `__far` initializers in `-n` near-call images keep bank
+  byte 0; runtime assignment (DBR-based) works in any image.
+- Deferred: default 24-bit pointer flip (Handoff 15 step 4), `*(expr) = v`
+  store forms, promotion of the far-heap helper into src/libc.
+- Files: src/applets/cc816.asm (pa_star_look/pa_star_eq, emit_fstore_char,
+  as_jsr_fstore_char, egd_init/egd_string_ptr/egd_str_end + init_far,
+  pg_scok/pd_scok2/pd_scok5/skip_decl sizing + aux fixes, sd_ns/sd_arrerr
+  trampolines), tests/input/t07farheap.c, tests/input/t07farheap.asm,
+  tests/t07farheap.js, doc/cc816.MD, doc/phase4-jsl-24bit-abi.MD,
+  src/LEDGER.md.

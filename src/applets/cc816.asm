@@ -1591,6 +1591,8 @@ pg_scok:
         beq pg_struct
         cmp #TY_PSTRUCT
         beq pg_struct           ; struct Name *p: aux = struct index (D156)
+        cmp #TY_FARPTR
+        beq pg_struct           ; D221: __far T *p: keep packed elem/struct aux
         cmp #TY_LONG
         beq pg_ul
         cmp #TY_ULONG
@@ -1667,6 +1669,15 @@ egd_init_scalar:
         cmp #TY_PCHAR
         beq egd_ptr_string
         cmp #TY_PVOID
+        beq egd_ptr_string
+        cmp #TY_FARPTR           ; D221: __far char *s = "..."
+        bne egd_label
+        lda init_slot & $ffff
+        jsr get_var_aux
+        and #$000F               ; packed element type
+        cmp #TY_CHAR
+        beq egd_ptr_string
+        cmp #TY_VOID
         bne egd_label
 egd_ptr_string:
         jmp egd_string_ptr
@@ -1762,6 +1773,15 @@ ean_pre:
         jsr lexer_next_token
         bra egd_done
 egd_string_ptr:
+        lda init_ty & $ffff         ; D221: remember far cell for egd_str_end
+        cmp #TY_FARPTR
+        beq esp_far
+        stz init_far & $ffff
+        bra esp_go
+esp_far:
+        lda #1
+        sta init_far & $ffff
+esp_go:
         ldx #(as_seg_data & $ffff)
         ldy #as_seg_data_len
         jsr write_out
@@ -1792,8 +1812,15 @@ egd_str_end:
         jsr emit_init_value
         lda init_slot & $ffff
         jsr emit_sym_label
+        lda init_far & $ffff         ; D221: far cell -> .dword _str<N>
+        beq esw_word
+        ldx #(as_dword_pre & $ffff)
+        ldy #as_dword_pre_len
+        bra esw_pre
+esw_word:
         ldx #(as_word_pre & $ffff)
         ldy #as_word_pre_len
+esw_pre:
         jsr write_out
         jsr emit_init_string_label
         jsr emit_init_newline
@@ -2255,21 +2282,29 @@ rng0_523:
         bcc sd_ptr
         jmp sd_err
 sd_ptr:
+        lda decl_ty & $ffff
+        cmp #TY_FARPTR           ; D221: far cell = 4 bytes
+        bne sd_ptr2
+        lda #4
+        bra sd_add
+sd_ptr2:
         lda #2
         bra sd_add
 sd_ns:  lda cur_tok & $ffff
         cmp #TOK_LBRACKET
-        bne sd_sc
+        beq sd_ns_arr
+        jmp sd_sc               ; D221: was bne sd_sc (out of rel8 range)
+sd_ns_arr:
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_INT
-        bne sd_err
+        bne sd_arrerr
         lda num_val & $ffff
         sta tmp_b & $ffff
         jsr lexer_next_token
         lda cur_tok & $ffff
         cmp #TOK_RBRACKET
-        bne sd_err
+        bne sd_arrerr
         jsr lexer_next_token
         lda decl_ty & $ffff
         cmp #TY_CHAR
@@ -2281,6 +2316,7 @@ sd_ai:  lda tmp_b & $ffff
         asl a
 sd_pad: and #$FFFE
         bra sd_add
+sd_arrerr: jmp sd_err           ; D221: local trampoline (rel8 range)
 sd_sc:  lda decl_ty & $ffff
         cmp #TY_STRUCT
         bne sd_sc2
@@ -2290,6 +2326,8 @@ sd_sc:  lda decl_ty & $ffff
 sd_sc2: cmp #TY_LONG
         beq sd_sz4
         cmp #TY_ULONG
+        beq sd_sz4
+        cmp #TY_FARPTR           ; D221: far cell = 4 bytes
         beq sd_sz4
         lda #2
         bra sd_add
@@ -2491,6 +2529,8 @@ pd_scok2:
         cmp #TY_STRUCT
         beq pd_struct_aux
         cmp #TY_PSTRUCT
+        beq pd_struct_aux
+        cmp #TY_FARPTR           ; D221: __far T *p: keep packed elem/struct aux
         bne pd_scok3
 pd_struct_aux:
         lda decl_aux & $ffff    ; struct or pointer to struct: keep index (D157)
@@ -2509,6 +2549,8 @@ pd_scok5:
         cmp #TY_LONG
         beq pd_sz4
         cmp #TY_ULONG
+        beq pd_sz4
+        cmp #TY_FARPTR           ; D221: far cell = [off u16][bank u16] = 4 B
         beq pd_sz4
         lda #2
         bra pd_sz
@@ -3401,6 +3443,10 @@ relex_at_incr:
 parse_expr:
 parse_assign:
         lda cur_tok & $ffff
+        cmp #TOK_STAR
+        bne pa_not_star
+        jmp pa_star_look         ; D221: *p = v far-store lookahead (jmp: far)
+pa_not_star:
         cmp #TOK_IDENT
         beq rng0_1117
         jmp pa_or
@@ -3764,6 +3810,90 @@ rng1_1265:
         jmp fail_io
 pac_err:
         jmp fail_syntax
+; pa_star_look: D221 token-wise lookahead for *ident = expr (far stores).
+; Only '*' IDENT '=' commits; anything else restores the lexer and parses
+; as an expression (pa_or2), so rvalue *p and unsupported forms are
+; byte-identical to before.
+pa_star_look:
+        jsr lexer_save             ; save the '*' token
+        jsr lexer_next_token       ; past '*', expect the operand IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_IDENT
+        bne psl_not
+        ldy #0
+        sep #$20
+psl_sv: lda cur_tok_str & $ffff,y
+        sta var_name_sv & $ffff,y
+        beq psl_svd
+        iny
+        bra psl_sv
+psl_svd:
+        rep #$30
+        jsr lexer_next_token       ; past IDENT
+        lda cur_tok & $ffff
+        cmp #TOK_ASSIGN
+        bne psl_not
+        jmp pa_star_eq
+psl_not:
+        jmp pa_or2
+
+; pa_star_eq: *ident = expr with ident a __far pointer (cur = '=').
+; Near *p = v stays unsupported (D210: writes go through p->m/subscript).
+; Runtime stack discipline mirrors the p->m far write (paae): push bank,
+; push off, evaluate rhs, plx/ply, then jsr _fstore_word/_fstore_char.
+pa_star_eq:
+        ldy #0
+        sep #$20
+pse_cp: lda var_name_sv & $ffff,y
+        sta cur_tok_str & $ffff,y
+        beq pse_cd
+        iny
+        bra pse_cp
+pse_cd:
+        rep #$30
+        jsr add_var_lookup
+        bcc pse_vok
+        jmp fail_syntax
+pse_vok:
+        sta mem_slot & $ffff
+        jsr get_var_ty
+        cmp #TY_FARPTR
+        beq pse_isfar
+        jmp fail_syntax            ; near *p = v remains a syntax error
+pse_isfar:
+        ; packed aux low nibble = element type; char -> byte store
+        lda mem_slot & $ffff
+        jsr get_var_aux
+        and #$000F
+        cmp #TY_CHAR
+        beq pse_char
+        lda #0
+        bra pse_kind
+pse_char:
+        lda #1
+pse_kind:
+        pha                        ; host stack: kind across the rhs parse
+        lda mem_slot & $ffff
+        jsr emit_load_var          ; runtime A=off, X=bank
+        ldx #(as_phx & $ffff)      ; push bank
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)      ; push off
+        ldy #as_pha_len
+        jsr write_out
+        jsr lexer_next_token       ; past '='
+        jsr parse_assign           ; runtime A = value
+        jsr emit_plx               ; X = off
+        jsr emit_ply               ; Y = bank
+        pla                        ; host: store kind
+        cmp #0
+        bne pse_doc
+        jsr emit_fstore_word
+        jmp pa_ok
+pse_doc:
+        jsr emit_fstore_char
+        jmp pa_ok
+
 ; pa_arr: arr[i] ... -- lookahead: '[' expr ']' '=' => assign, else rvalue
 ; (at entry cur = '[', lexer pushback holds the IDENT)
 pa_arr: stz paa_depth & $ffff      ; bracket depth (NOT tmp_a: lexer clobbers it)
@@ -5739,6 +5869,10 @@ emit_fderef_char:              ; A=off, X=bank -> A=zero-extended byte
 emit_fstore_word:              ; A=val, X=off, Y=bank -> word at far address
         ldx #(as_jsr_fstore_word & $ffff)
         ldy #as_jsr_fstore_word_len
+        jmp write_out
+emit_fstore_char:              ; A=val, X=off, Y=bank -> byte at far address
+        ldx #(as_jsr_fstore_char & $ffff)
+        ldy #as_jsr_fstore_char_len
         jmp write_out
 emit_ply:
         ldx #(as_ply & $ffff)
@@ -8953,6 +9087,7 @@ init_count:   .word 0
 init_index:   .word 0
 init_slot:    .word 0
 init_ty:      .word 0
+init_far:     .word 0               ; D221: string initializer targets a far cell
 init_global:  .word 0
 init_value:   .word 0
 init_negative:.word 0
@@ -9148,6 +9283,8 @@ as_jsr_fderef_char: .byte " jsr _fderef_char", 10
 as_jsr_fderef_char_len = *-as_jsr_fderef_char
 as_jsr_fstore_word: .byte " jsr _fstore_word", 10
 as_jsr_fstore_word_len = *-as_jsr_fstore_word
+as_jsr_fstore_char: .byte " jsr _fstore_char", 10
+as_jsr_fstore_char_len = *-as_jsr_fstore_char
 as_farcalls: .byte " .farcalls", 10
 as_farcalls_len = *-as_farcalls
 
