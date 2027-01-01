@@ -4432,7 +4432,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Files: tests/input/t07farheap.c, tests/t07farheap.js, doc/ld816.MD,
   src/LEDGER.md.
 
-## D223 — Self-hosting bridge: cpp include diagnosis + distinct diagnostic, syscall needs analysis, C-port layout/harness plan (2027-01-01)
+## D223 — Self-hosting bridge: cpp include diagnosis + distinct diagnostic, syscall needs analysis, C-port layout/harness plan (2027-01-01, PR #142)
 
 - Diagnosis (on-target probe): cpp does NOT reject unistd.h — with the
   standard `-I /include` (passed by every build script) or an absolute
