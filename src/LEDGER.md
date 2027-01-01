@@ -4009,3 +4009,18 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   multi-bank `@N` links, or (b) kernel load-time JSL bank-byte patching via
   an ld816-emitted TLV patch list. The 24-bit pointer default (4.4c) is not
   blocked (far pointers carry the bank in data, not in instructions).
+## Shell command line capacity (follow-up to D212)
+
+- The shell's actual command limit is 61 bytes before and after expansion:
+  `LINE_DP` occupies DP `$02`–`$3F`, including its terminating NUL. `expbuf`
+  is already 256 bytes; increasing it does not enlarge the direct-page line.
+  The remaining page includes kernel-owned file descriptors and cwd, shell
+  scratch, and the argument table. The image-bank shell binary is about 28 KiB;
+  its declared initial heap is 4,096 bytes.
+- Reject overlong input or expansion with status 2 rather than executing a
+  truncated command. The C applet builder's guard now matches the 61-byte
+  limit. Initializing the line index also makes empty lines no-ops instead of
+  re-executing the stale first word of the preceding command.
+- Still needed: move parsing to shell-owned image-bank storage, use bounded
+  bank-0 staging only for syscalls, and address `PROC_NEW`'s 112-byte child
+  argument area and silent truncation before raising the limit safely.

@@ -181,8 +181,8 @@ try {
   const cmd = path.join(work, "build.cmd");
   const image = path.join(work, "build.img");
   for (const l of lines) {
-    if (l.length > 62) {
-      fail(`command line exceeds the shell's 62-byte limit (sh.asm expbuf cap): '${l}'`);
+    if (l.length > 61) {
+      fail(`command line exceeds the shell's 61-byte direct-page limit: '${l}'`);
     }
   }
   fs.writeFileSync(cmd, lines.join("\n"));
