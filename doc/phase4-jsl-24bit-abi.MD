@@ -295,3 +295,45 @@ Shipped in the 4.1 change (see `src/LEDGER.md` D208):
   pre-D214 kernel skips the unknown TLV and runs UNPATCHED (crashes on far
   calls). Kernel and tools ship together via `tools/host/build.sh`; mixing
   versions by hand is unsupported.
+
+## Addendum: Phase 4.4c step 1 + flip dry-run (D215) — DATA sites collected; flip stays gated
+
+- **DATA-segment LONG collection (ld816, D215):** the D214 collector now
+  covers DATA segments too (24-bit pointer initializers). Data reloc wire
+  offsets are module-flat, so the bank-relative bank-byte offset is
+  `bT[bank] + mb_d + patch_off + 2` (text sites: `mb_t + patch_off + 2`,
+  unchanged). The kernel needed no change: `li_patch` rebases any
+  bank-relative site identically. Verified end-to-end with a synthetic
+  far-tagged mkldobj fixture (DATA far-pointer cell + LONG text-local reloc,
+  text = `bra self`): patch list entry = 4 exactly as predicted, and the
+  loaded image's data-site bank byte equals the runtime load bank
+  (committed as t07farlibc boot D). Near output cmp-identical; ld816 tlen
+  9,548 -> 9,562 B (39,590 B free at $C000).
+- **Default call-flip dry-run (scratch build, not committed):** cc816 with
+  default `call_far=1` (JSL/RTL + `_fp+6`, near branches; +3 B, tlen 37,085,
+  12,067 B free at $C000 — above the 8,192 B offload gate) compiled
+  t07farsingle.c and t07farlibc.c with NO flag; both linked single-bank and
+  ran correctly through D214 patching (R=42; FAR1/XY/FAR2, R=0). The call
+  flip is therefore technically unblocked on relocatable images.
+- **Exact remaining blockers for staging the default flip (kept gated):**
+  1. *Golden churn:* t05cc/t05cpp and friends pin byte-exact compiler output
+     (crc32/console goldens). A default flip changes every emitted call
+     (`jsl` vs `jsr`, `rtl` vs `rts`, `.farcalls`, `_fp+6` immediates), so
+     all compiler goldens must be regenerated and a legacy near flag
+     (main has only `-f`/`-F`, no `-n`) added for byte-identical near output.
+  2. *asm816 far-branch duplicate-label bug (pre-existing):* default far
+     calls grow code (~1 B per call site), pushing rel8 branches out of
+     range in large functions (wc/make/grep failed this way in D213); the
+     escape is far branches (`-f`/`-F` far_mode), which hits the duplicate
+     label bug on some inputs (nm.c, t06capp.c). A fleet-wide flip is blocked
+     on that asm816 fix for big applets.
+  3. *Image size:* far-call images grow per call site; large applets (ed)
+     approach the $C000 bank-0 cap.
+  4. *Pointer default (24-bit) is a much larger change:* 4-byte cells
+     everywhere, `[dp]` derefs, param/return conventions; cc816 emits
+     initializers as code stores today (no global address initializers), so
+     DATA pointer tables do not exist yet — the D215 linker side is ready
+     for when they do. Same golden/policy blockers apply.
+- **Decision:** flip NOT committed; `-F` remains the opt-in far-call mode and
+  near remains the default. Revisit after the asm816 far-branch fix and a
+  golden-regeneration policy decision.
