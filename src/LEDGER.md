@@ -3661,3 +3661,39 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   `f01b64de0d295054e5f8e105b16e7c6b59eb275f28822803ec3c4b03bfa2ff67`.
   `./rebuild.sh` and repeated self-assembly were not run under the standing
   AI-credit limit.
+
+## D203 — Single-boot on-target build, content-hash cache, host-only tests (2027-01-01, PR #109)
+
+- Symptom: every `tools/host/build.sh` run paid one emulator boot for
+  lib/syscall.a65 (build-syscall.js) plus one boot per C applet
+  (build-c-applet.js), and repeated runs rebuilt byte-identical
+  artifacts from scratch. CI and interactive iteration both sat behind
+  emulated-step count, which also dominates AI-credit usage.
+- Root cause: the on-target build was structured as one shell command
+  script per artifact with no memory of prior inputs; only the host
+  ca65/ld65 stage was cheap enough to leave uncached.
+- Fix: `tools/host/build-c-applets.js` builds every stale on-target
+  artifact in ONE emulator session (syscall library first, then the
+  shared crt0, then each applet; per-stage echo markers verified in
+  order) and stores each artifact in `build/cache/<sha256>` via
+  `tools/host/build-cache.js`. Keys cover sources, headers, crt0, the
+  syscall key and the toolchain .x65 bytes, so hits require
+  byte-identical inputs and the cache is transport only (ci.yml caches
+  `~/.cache/cc65` + `build/cache`; stale restores are harmless). A warm
+  cache needs no emulator boot. The syscall-number guard moved
+  host-side into the new script; build-syscall.js and
+  build-c-applet.js remain for standalone/single-artifact use
+  (t06capp/t06stat still call the latter). `build.sh` keeps applet
+  discovery and the asm-conflict check and delegates the rest.
+- Regression: `tests/t08host.js` (host-only, no emulator, no build/
+  artifacts): cache key determinism/sensitivity and store/load
+  round-trip including partial-entry misses, mko65.py o65
+  header/TLV/text layout, mksd.py + hd6fs-read.js pack/read/stat/fsck
+  round-trip. Note: mksd specs without a slash are applet names and
+  land in /bin as `<name>.x65`; root files need a leading slash.
+- Verification: cold single boot built syscall.a65 + ed + wc in one
+  session (650,000,000 steps, all markers present); warm rerun reported
+  cache warm in 0.117 s with no emulator boot; `tests/t06ed.js` passed
+  against the single-boot-produced build/ed.x65 (33,000,000 steps).
+  `./rebuild.sh` and the remaining emulator acceptance suite were not
+  run under the standing AI-credit limit.
