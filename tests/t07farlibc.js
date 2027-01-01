@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 "use strict";
-/* t07farlibc.js — Phase 4.4b (D213): opt-in far-call libc end-to-end.
+/* t07farlibc.js — Phase 4.4b/4.5 (D213/D214): opt-in far-call libc end-to-end.
  *
  * Boot A builds a 2-bank far-call C image entirely on target with
- * cc816 -F (JSL/RTL + .farcalls tag; the D213 default-flip was DEFERRED:
- * single-bank images are loaded into a runtime-allocated bank while JSL
- * encodes absolute target banks, so far calls are only valid in
- * position-fixed multi-bank @N links — ld816 now rejects far-tagged
- * single-bank links, see doc/phase4-jsl-24bit-abi.MD):
+ * cc816 -F (JSL/RTL + .farcalls tag; the D213 default-flip was DEFERRED and
+ * the D214 Phase 4.5 prototype now patches same-bank JSL bank bytes at load
+ * time for relocatable single-bank images — see boot C):
  *   cpp -D__FAR_CALLS on crt0 + the four syscall modules + string.asm,
  *   cc816 -F on t07farlibc.c, ar wrapper archive, ld816 @2/@3 link
  * (archive members inherit the @3 bank), then runs the image from the shell
@@ -164,12 +162,16 @@ try {
     check(membit(B.m).equals(B.baseline), "B MEMBIT equals post-reset baseline (zero leaked banks)");
     console.log(`  (A steps=${A.steps}, B steps=${B.steps})`);
   }
-  // ---------- Boot C: far-tagged SINGLE-bank link must be rejected ----------
-  // D213: JSL encodes absolute target banks, but a legacy single-bank image
-  // is loaded into a runtime-allocated bank, so ld816 must refuse the link
-  // instead of emitting an image whose far calls jump into kernel bank 0.
+  // ---------- Boot C: far-tagged SINGLE-bank link + load-time patching ----------
+  // D214 (Phase 4.5 prototype): JSL encodes absolute target banks, but a
+  // legacy single-bank image is loaded into a runtime-allocated bank.
+  // ld816 now emits a TLV type-3 marker + a patch list of same-bank LONG
+  // relocation bank-byte offsets (appended after the primary blob), and the
+  // kernel rebases each site byte to the allocated bank at load time.
+  // This boot proves it end-to-end: the single-bank far image links, boots
+  // and runs correctly (nested JSL/RTL calls through the patched sites).
   {
-    console.log("t07farlibc boot C: far single-bank link rejected:");
+    console.log("t07farlibc boot C: far single-bank link + load-time patching:");
     const cmdC = [
       "cd /tmp",
       "cpp -x asm -D__FAR_CALLS -I /include -o c.s /src/crt0.asm",
@@ -178,6 +180,8 @@ try {
       "asm816 < m.s > m.o",
       "ld816 c.o m.o > /bin/f.x65",
       "echo L=$?",
+      "f",
+      "echo R=$?",
       "echo DONE", "",
     ].join("\n");
     for (const l of cmdC.split("\n")) {
@@ -202,10 +206,27 @@ try {
     const C = boot(imgC, "/tmp/run.cmd\n",
       (m) => Buffer.from(m.uart.console).includes(Buffer.from("DONE")), 300000000);
     check(!C.m.halted, "C session completed without halt");
-    check(C.cons.includes("ld816: JSL-call objects need a position-fixed multi-bank (@bank) link"),
-      "C ld816 rejects the far-tagged single-bank link with a clear error");
     const lm = C.cons.match(/L=(\d+)/);
-    check(lm && lm[1] === "2", `C ld816 exit status 2 (got ${lm ? lm[1] : "?"})`);
+    check(lm && lm[1] === "0", `C ld816 single-bank far link exit 0 (got ${lm ? lm[1] : "?"})`);
+    const rm = C.cons.match(/R=(\d+)/);
+    check(rm && rm[1] === "42", `C patched single-bank far image runs (R=42, got ${rm ? rm[1] : "?"})`);
+    try {
+      const f = readFile(C.m.ch.sd, "/bin/f.x65");
+      check(f[26] === 1 && f[27] === 3, "C f.x65 carries the TLV type-3 patch marker");
+      check(f[29] === 4 && f[30] === 1, "C f.x65 type-1 record follows the type-3 marker");
+      // walk TLVs to find the terminator, then verify the appended patch list
+      let off = 26;
+      while (f[off] !== 0) off += 2 + f[off];
+      const textoff = off + 1;
+      const tlen = f[10] | (f[11] << 8);
+      const listAt = textoff + tlen;
+      const count = f[listAt] | (f[listAt + 1] << 8);
+      check(count >= 3, `C patch list has >= 3 sites (crt0->main + 2 helper JSLs; got ${count})`);
+      check(f.length === listAt + 2 + 2 * count,
+        `C patch list sits immediately after the primary blob (file ${f.length} = ${listAt}+2+2*${count})`);
+    } catch (e) {
+      check(false, `C /bin/f.x65 readable (${e.message})`);
+    }
   }
 } finally {
   if (failures === 0) {

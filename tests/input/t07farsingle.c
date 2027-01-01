@@ -1,3 +1,7 @@
+int helper(int x) {
+    return x + 1;
+}
+
 int main(void) {
-    return 42;
+    return helper(helper(40));
 }

@@ -261,3 +261,37 @@ Shipped in the 4.1 change (see `src/LEDGER.md` D208):
   this — far pointers carry the bank in data (`[dp]` long-indirect), not in
   the instruction stream — but the bit-15 tag retirement should be sequenced
   after the call-ABI strategy is decided.
+
+## Addendum: Phase 4.5 prototype implemented (D214) — load-time bank patching for relocatable images
+
+- **Mechanism:** `ld816` collects every same-bank LONG relocation site in
+  TEXT segments of a legacy single-bank far-tagged link (bank-relative offset
+  of the operand bank byte = `mb_t + roff + 2`) and emits a 3-byte TLV
+  type-3 marker (`01 03 00`) between the header and the type-1 record, plus
+  a patch list `[count u16][off u16 * count]` appended immediately after the
+  primary bank blob. The kernel (new `li_patch` in `load_image`) reads the
+  list at `LI_TEXTOFF + LI_TLEN` in 64-entry chunks through STAGE and rebases
+  each site byte read-modify-write (`+= load bank`, preserving bank addends)
+  before the heap zero-fill and entry. Near images emit no marker and stay
+  byte-identical (verified by `cmp`); multi-bank `@N` images are untouched.
+- **Replaces the D213 rejection:** far-tagged single-bank links now link and
+  run instead of failing with exit 2. Verified end-to-end: minimal far image
+  (3 JSL sites, nested JSL/RTL, R=42 — committed as t07farlibc boot C);
+  synthetic 100-site list (2 chunks, R=42); full libc single-bank `-F` image
+  (t07farlibc.c: FAR1/XY/FAR2, R=0). Kernel growth: +282 B flash
+  (code end $C622 -> $C73C; ~14.5 KB flash still free). ld816 growth:
+  tlen 7,391 -> 9,548 B (39,604 B free at $C000; 1024-site list cap).
+- **Correction to the D213 note on 4.4c:** default 24-bit data pointers are
+  blocked by the same absolute-bank encoding for pointer *constants*
+  (string-literal/`&global` initializers in DATA carry link-time bank words),
+  not just for JSL. The D214 mechanism generalizes: collecting data-segment
+  LONG sites too (currently text-only, since `roff`/`segment_bias` semantics
+  for data segments need a careful look) would cover far-pointer
+  initializers. That collection extension + the pointer codegen default
+  remain the 4.4c work; the call-ABI default flip is now unblocked
+  technically but still deferred pending fleet policy (near images stay the
+  default because they are smaller and every golden pins their output).
+- **Compatibility caveat:** an image with a type-3 marker loaded by a
+  pre-D214 kernel skips the unknown TLV and runs UNPATCHED (crashes on far
+  calls). Kernel and tools ship together via `tools/host/build.sh`; mixing
+  versions by hand is unsupported.

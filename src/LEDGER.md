@@ -4024,3 +4024,42 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Still needed: move parsing to shell-owned image-bank storage, use bounded
   bank-0 staging only for syscalls, and address `PROC_NEW`'s 112-byte child
   argument area and silent truncation before raising the limit safely.
+
+## D214 — Phase 4.5 prototype: load-time bank patch list (TLV type-3) unblocks far calls on relocatable single-bank images (2027-01-01)
+
+- Choice: executed the Phase 4.5 unblock instead of 4.4c. Correction to the
+  D213 note: default 24-bit data pointers hit the SAME absolute-bank encoding
+  for pointer constants (DATA initializers carry link-time bank words), so
+  the load-time patching mechanism is the enabling step for both; 4.4c also
+  needs data-segment LONG collection (text-only in this prototype).
+- ld816: collects same-bank LONG reloc sites in TEXT segments of legacy
+  single-bank far-tagged links (bank-relative bank-byte offset = mb_t+roff+2,
+  cap 1024 sites -> "ld816: too many same-bank LONG sites"); emits a 3-byte
+  TLV type-3 marker (01 03 00) between header and type-1 plus a patch list
+  [count u16][off u16 * count] appended immediately after the primary blob.
+  The D213 fatal_farsingle rejection is removed (deliberately replaced).
+  Near output byte-identical (cmp-verified); mode bit 10 advertisement kept.
+  tlen 7,391 -> 9,548 B (39,604 B free at $C000).
+- kernel kmain.asm: TLV walk captures type-3 (LI_HASP3); new li_patch runs at
+  brfix0_19 (after blob load, before heap zero-fill/entry): reads the list at
+  LI_TEXTOFF+LI_TLEN in 64-entry chunks through STAGE (loop state in new
+  LI_* statics $0D38-$0D44, fs_read clobber-safe) and rebases each site byte
+  RMW (+= load bank, preserving bank addends) via K_PTR long-indirect.
+  Primary bank preserved in LI_P3BANK at brfix0_18 and restored to K_P8
+  after the pass. +282 B flash (code end $C622->$C73C; ~14.5 KB free).
+  One pre-existing walk branch (bra li_tlv) pushed out of rel8 range by the
+  li_t3 insertion -> jmp.
+- Verification: t07farlibc boot C rewritten — single-bank far link now exits
+  0, image carries the type-3 marker + list after the blob (file layout
+  checked byte-exactly), and RUNS: nested JSL/RTL crt0->main->helper->helper
+  returns R=42 through patched sites. Manual drivers: synthetic 100-site
+  list (2 chunks, R=42); full libc single-bank -F image (t07farlibc.c:
+  FAR1/XY/FAR2, R=0). Near single-bank relink cmp-identical. build.sh once
+  (boot.bin regenerated, fsck clean); t05cc, t05cpp(+stream), t05ld, t06capp,
+  t06ed, t06lswc, t06syscall, t06arg, t06stackptr, t08host, t09fmt,
+  t07farlibc all PASS.
+- Caveats: pre-D214 kernels skip the unknown type-3 TLV and run such images
+  UNPATCHED (kernel+tools ship together via build.sh); data-segment LONG
+  sites not yet collected (4.4c follow-up); patch list cap 1024 sites;
+  t06capp.c -F still hits the pre-existing asm816 far-branch duplicate-label
+  bug (unrelated to patching; use near branches or affected inputs).
