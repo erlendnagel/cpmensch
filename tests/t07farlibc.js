@@ -182,6 +182,8 @@ try {
       "echo L=$?",
       "f",
       "echo R=$?",
+      "f x",
+      "echo R2=$?",
       "echo DONE", "",
     ].join("\n");
     for (const l of cmdC.split("\n")) {
@@ -210,6 +212,8 @@ try {
     check(lm && lm[1] === "0", `C ld816 single-bank far link exit 0 (got ${lm ? lm[1] : "?"})`);
     const rm = C.cons.match(/R=(\d+)/);
     check(rm && rm[1] === "42", `C patched single-bank far image runs (R=42, got ${rm ? rm[1] : "?"})`);
+    const r2 = C.cons.match(/R2=(\d+)/);
+    check(r2 && r2[1] === "42", `C far image receives argc/argv (f x -> R2=42, got ${r2 ? r2[1] : "?"})`);
     try {
       const f = readFile(C.m.ch.sd, "/bin/f.x65");
       check(f[26] === 1 && f[27] === 3, "C f.x65 carries the TLV type-3 patch marker");

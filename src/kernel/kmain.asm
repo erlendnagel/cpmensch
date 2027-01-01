@@ -241,6 +241,12 @@ LI_P3COUNT  = $0D3E             ; u16 total patch entries
 LI_P3DONE   = $0D40             ; u16 entries applied so far
 LI_P3CURB   = $0D42             ; u16 bytes in the current STAGE chunk
 LI_P3BANK   = $0D44             ; u16 primary/load bank (saved at brfix0_18)
+; D217: PROC_NEW argv/argc live in statics across load_image. K_P10/K_P11
+; are fs_read scratch (li_patch and the type-2 blob reader set K_P11 to the
+; offset high word before jsr fs_read), which zeroed argc for every
+; type-2/type-3 image (multi-bank and far-call) and broke main(argc, argv).
+LI_SARGV    = $0D46             ; u16 saved argv table offset (caller DP)
+LI_SARGC    = $0D48             ; u16 saved argc
 ; NB: $40-$9F of KDP doubles as a task DP page (the shell runs with DP=$0200),
 ; and the kernel owns task-DP $40+ (FDTBL $40, cwd $60). SD/IO working cells
 ; therefore live at $A8+ so they can never alias a task's fd table or cwd
@@ -2559,8 +2565,8 @@ oft_ref_inc:
 ; A = name (DBR-off, 8-char), X = argv, Y = argc -> A = pid
 k_new:
         sta K_P0
-        stx K_P10               ; argv (K_L8/K_L9 die inside load_image; ledger D18)
-        sty K_P11               ; argc
+        stx a:LI_SARGV          ; argv (D217: statics; K_P10/K_P11 are fs_read
+        sty a:LI_SARGC          ; scratch and die inside load_image, ledger D18)
         ; a name with a leading '/' is a direct path; else /bin/<name>.x65
         sep #$20
         ldy #0
@@ -3170,9 +3176,9 @@ li_fd_done:
         sta (K_TMP),y
         ; pid/ppid/argc/argv cells (canvas 17)
         rep #$30
-        lda K_P10
-        sta K_L8                ; argv table offset (kept in K_P10 across load_image)
-        lda K_P11
+        lda a:LI_SARGV
+        sta K_L8                ; argv table offset (statics survive fs_read)
+        lda a:LI_SARGC
         sta K_L9                ; argc
         lda K_L6
         clc
@@ -8077,8 +8083,8 @@ bs_l:   lda bootpath,x
         inx
         bra bs_l
 bs_d:   rep #$30
-        stz K_P10
-        stz K_P11
+        stz a:LI_SARGV           ; boot shell: no args (D217 statics)
+        stz a:LI_SARGC
         jsr fs_lookup_path
         bcc bs_go
         rts
