@@ -3969,7 +3969,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   still cannot address other banks (4.4b flips the default ABI); shell
   external command lines are capped at 62 bytes (pre-existing).
 
-## D213 — Phase 4.4b: default far-call flip root-caused and DEFERRED; ld816 far single-bank guard (2027-01-01)
+## D213 — Phase 4.4b: default far-call flip root-caused and DEFERRED; ld816 far single-bank guard (2027-01-01, PR #121)
 
 - Symptom: flipping `cc816`'s default to far calls (JSL/RTL, `_fp+6`) made
   every single-bank C applet hang/crash at runtime (kernel fatal halt after
