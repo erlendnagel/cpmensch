@@ -102,10 +102,8 @@ The native toolchain compiles, assembles, archives, and links programs **on the 
 
 - finish making \__swait, \__sstat, \__spipe bank aware
 - sh command length from 64 to 256 bytes. And clear to end of line when browsing command history.
-- fix the issue where ed does not respond to any input
 - nm is showing many lines with just a 0
 - head can get stuck when consuming piped input
-- ls does not list current working directory
 - cc816 to C, using below two options first:
 - cpp (first) - add __FILE__ and __LINE__ to cpp, and convert cpp to C
 - then cc816 Near-heap + growable token buffer: Chunk/doubling allocator with a hard cap and clean OOM exit (2), plus a test for long identifiers/strings past old limits.
