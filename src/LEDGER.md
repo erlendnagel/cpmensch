@@ -4063,3 +4063,48 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   sites not yet collected (4.4c follow-up); patch list cap 1024 sites;
   t06capp.c -F still hits the pre-existing asm816 far-branch duplicate-label
   bug (unrelated to patching; use near branches or affected inputs).
+
+## D215 — Phase 4.4c step 1: DATA-segment LONG patch sites; default-flip dry-run PASS, flip kept gated (2027-01-01, PR #123)
+
+- ld816 emit_segment collector (es_nopatch block) now covers DATA segments:
+  the segment_kind gate is removed and the bank-relative bank-byte offset is
+  segment base + patch_off + 2 — text: mb_t + patch_off + 2 (identical to
+  D214, since text segment_bias=0 makes patch_off==roff); data:
+  bT[cur_bank] + mb_d + patch_off + 2 (data wire offsets are module-flat,
+  segment_bias=m_tlen converts them to data-segment-relative patch_off; all
+  text streams before all data within a bank, matching resolve_reloc ar_vd).
+  saw_far/eo_rtrel gates kept (no near image carries LONG relocs today —
+  verified no symbol `a:` operands in src/libc, src/shell). tlen 9,548 ->
+  9,562 B (39,590 B free at $C000). Kernel unchanged: li_patch rebases any
+  bank-relative site identically, text or data.
+- Verification: new t07farlibc boot D builds a synthetic far-tagged mkldobj
+  fixture (DATA far-pointer cell [offset u16][bank u8] + LONG text-local
+  reloc, mode word patched $9A00->$9E00, text `bra self`), links it
+  single-bank on target, checks the patch list byte-exactly (type-3 marker,
+  mode $8E00, count=1, entry=4 = bT+mb_d+patch_off+2, file length), boots the
+  image and confirms the loaded data-site bank byte equals the runtime load
+  bank (memory scan). Near relink cmp-identical vs D214. build.sh once (fsck
+  clean; boot.bin unchanged — kernel untouched). t07farlibc (4 boots),
+  t02capacity, t05cc, t05cpp(+stream), t05ld, t06capp, t06ed, t06lswc,
+  t06syscall, t06arg, t06stackptr, t08host, t09fmt all PASS.
+- Default call-flip dry-run (scratch build in /tmp, NOT committed): cc816
+  with default call_far=1 (JSL/RTL + _fp+6, near branches; +3 B, tlen 37,085,
+  12,067 B free at $C000 — above the 8,192 B gate, no func_names/src_buf
+  offload) compiled t07farsingle.c and t07farlibc.c with NO flag; both linked
+  single-bank and ran through D214 patching (R=42; FAR1/XY/FAR2, R=0). The
+  call flip is technically unblocked on relocatable images.
+- Flip kept GATED — exact blockers (doc/phase4-jsl-24bit-abi.MD addendum
+  D215): (1) golden churn — t05cc/t05cpp pin byte-exact output, all compiler
+  goldens need regeneration plus a legacy near flag (main has no -n);
+  (2) pre-existing asm816 far-branch duplicate-label bug — far calls grow
+  code ~1 B/site, rel8 overflows in large functions (wc/make/grep in D213)
+  and the far-branch escape hits duplicate labels (nm.c, t06capp.c);
+  (3) image size vs the $C000 bank-0 cap (ed); (4) the 24-bit pointer default
+  is a much larger codegen change (4-byte cells, [dp] derefs, param/return
+  conventions; cc816 has no global address initializers today — initializers
+  emit as code stores — so DATA pointer tables do not exist yet; the D215
+  linker side is ready for them).
+- Manual commands left: scratch flip build recipe (cp src/applets/cc816.asm,
+  set default call_far=1, ca65 -t none -I src/include + ld65 -C
+  src/applets/applet.cfg + mko65.py 0x0000 4096 0) and drivers
+  /tmp/p45/flipdry.js, /tmp/p45/datatest.js (boot D is the committed form).

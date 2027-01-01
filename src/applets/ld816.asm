@@ -1360,16 +1360,17 @@ es_no_baddend:
         lda ar_type             ; Phase 4.1: LONG sites also stream the bank byte
         cmp #RT_LONG_MIN
         jcc es_reloc
-        ; D214: collect same-bank LONG sites (text segments) for the load-time
-        ; patch list. Legacy single-bank output is runtime-relocated, so the
+        ; D214/D215: collect same-bank LONG sites for the load-time patch
+        ; list. Legacy single-bank output is runtime-relocated, so the
         ; link-time bank byte 0 must be rebased to the allocated bank by the
         ; kernel (TLV type-3). Cross-bank sites already carry their bank.
+        ; D215: DATA segments are collected too (24-bit pointer initializers);
+        ; their wire offsets are module-flat, so patch_off is segment-relative
+        ; and the bank base is bT[bank]+mb_d (all text streams before data).
         lda eo_rtrel & $ffff
         beq es_nopatch
         lda saw_far & $ffff
         beq es_nopatch
-        lda segment_kind
-        bne es_nopatch
         lda ar_bank & $ffff
         bne es_nopatch
         lda patch_buf & $ffff
@@ -1379,9 +1380,20 @@ es_no_baddend:
         clc
         adc #(patch_entries & $ffff)
         tax
-        lda mb_t
+        lda segment_kind
+        beq es_pbase_txt
+        lda cur_bank & $ffff
+        asl a
+        tay
+        lda bT & $ffff,y
         clc
-        adc roff
+        adc mb_d
+        bra es_pbase_ok
+es_pbase_txt:
+        lda mb_t
+es_pbase_ok:
+        clc
+        adc patch_off
         clc
         adc #2                  ; bank byte sits at word site + 2
         sta a:$0000,x

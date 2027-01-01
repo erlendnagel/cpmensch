@@ -228,6 +228,69 @@ try {
       check(false, `C /bin/f.x65 readable (${e.message})`);
     }
   }
+  // ---------- Boot D: DATA-segment LONG site collection (D215) ----------
+  // Synthetic far-tagged object (mkldobj.py fixture, mode word patched to set
+  // bit 10) whose DATA holds a 24-bit pointer cell [offset u16][bank u8] with
+  // a LONG text-local reloc; text is `bra self` so the loaded image spins and
+  // memory can be inspected. ld816 must collect the DATA site into the patch
+  // list (bank-relative bank-byte offset 4 = bT+mb_d+patch_off+2) and the
+  // kernel must rebase that bank byte to the load bank (li_patch treats text
+  // and data sites identically -- no kernel change was needed for D215).
+  {
+    console.log("t07farlibc boot D: data-segment patch site:");
+    const objPath = path.join(work, "datasite.o65");
+    execFileSync("python3", ["tools/host/mkldobj.py", objPath, "2", "3",
+      "80fe", "000000", "", "", "0:86:0", ""], { cwd: root, stdio: "pipe" });
+    const ob = fs.readFileSync(objPath);
+    ob[7] = 0x9e;               // mode $9A00 -> $9E00 (far-call tag, bit 10)
+    fs.writeFileSync(objPath, ob);
+    const cmdD = ["ld816 /t.o65 > /bin/t.x65", "echo L=$?", "t", ""].join("\n");
+    for (const l of cmdD.split("\n")) {
+      if (l.length > 61) throw new Error(`cmd line exceeds 61-char shell cap: '${l}'`);
+    }
+    const cmdFileD = path.join(work, "runD.cmd");
+    fs.writeFileSync(cmdFileD, cmdD);
+    const imgD = path.join(work, "d.img");
+    mksd(imgD, {
+      "bin/main.x65": path.join(root, "build/sh.x65"),
+      "bin/sh.x65": path.join(root, "build/sh.x65"),
+      "bin/ld816.x65": path.join(root, "build/ld816.x65"),
+      "/t.o65": objPath,
+      "tmp/run.cmd": cmdFileD,
+    });
+    const D = boot(imgD, "/tmp/run.cmd\n",
+      (m) => Buffer.from(m.uart.console).includes(Buffer.from("L=")), 120000000);
+    for (let i = 0; i < 6; i++) D.m.run(2000000, 2000000); // let exec+load finish
+    check(!D.m.halted, "D session completed without halt");
+    const lm = D.cons.match(/L=(\d+)/);
+    check(lm && lm[1] === "0", `D ld816 data-site link exit 0 (got ${lm ? lm[1] : "?"})`);
+    try {
+      const f = readFile(D.m.ch.sd, "/bin/t.x65");
+      const tlen = f[10] | (f[11] << 8);
+      let off = 26;
+      while (f[off] !== 0) off += 2 + f[off];
+      const listAt = off + 1 + tlen;
+      const count = f[listAt] | (f[listAt + 1] << 8);
+      const entry = f[listAt + 2] | (f[listAt + 3] << 8);
+      check(f[26] === 1 && f[27] === 3 && (f[6] | (f[7] << 8)) === 0x8e00,
+        "D image carries the type-3 marker and mode bit 10");
+      check(count === 1 && entry === 4 && f.length === listAt + 2 + 2 * count,
+        `D patch list holds the DATA site at bank offset 4 (count=${count}, entry=${entry})`);
+    } catch (e) {
+      check(false, `D /bin/t.x65 readable (${e.message})`);
+    }
+    let found = -1;
+    for (let b = 1; b < 16 && found < 0; b++) {
+      const base = b << 16;
+      if (D.m.mem[base] === 0x80 && D.m.mem[base + 1] === 0xFE &&
+          D.m.mem[base + 2] === 0 && D.m.mem[base + 3] === 0) found = b;
+    }
+    check(found > 0, "D image loaded in a runtime-allocated bank");
+    if (found > 0) {
+      check(D.m.mem[(found << 16) + 4] === found,
+        `D kernel rebased the DATA-site bank byte to the load bank (${found})`);
+    }
+  }
 } finally {
   if (failures === 0) {
     console.log(`t07farlibc: PASS (opt-in -F far-call libc, 2-bank image, exit_sweep clean)`);
