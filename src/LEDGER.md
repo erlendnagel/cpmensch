@@ -4586,3 +4586,57 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   (cpp.c/cpp_far.asm/cpp.asm untouched).
 - Files: tools/host/diffcpp.js (additive cases 22-24),
   doc/selfhost-c-port.MD (section 8), src/LEDGER.md.
+
+## D226 — C self-hosting milestone 2: ld816.c port at byte-parity with the .asm oracle (2027-01-01)
+
+- Task: implement and differentially test src/applets/ld816.c against
+  the .asm ld816 oracle (doc/selfhost-c-port.MD section 8 scope), per
+  the PR #145 handoff. Oracle NOT replaced; SKIP_C_WIP keeps it as
+  /bin/ld816 until the parity gate is accepted.
+- Deliverables: src/applets/ld816.c (31 functions, function-for-function
+  port of ld816.asm with all quirks: @N bank directives with library
+  member inheritance, one-member-per-restart archive pulling,
+  MAX_MOD=8/MAX_SYM=64/NAME_CAP=12, RT_WORD $80/$82/$83 vs RT_LONG
+  $84/$86/$87 patching, TLV type-1/2/3 emission, legacy single-bank
+  byte-identical path, per-bank ceilings, bank-0 multi-bank rejection,
+  all 12 fatal diagnostics with oracle exit codes); tools/host/diffld.js
+  (19-case differential harness); tools/host/build.sh SKIP_C_WIP now
+  " cpp ld816 " (skip happens before the C/asm conflict check, so the
+  .asm oracle build is unaffected); doc/selfhost-c-port.MD section 9.
+- Build (on-target: oracle cpp -> cc816 -> asm816 -> oracle ld816 +
+  crt0 + syscallfar.a65): build/ld816c.x65 tlen 38,270 B, dlen 0,
+  blen 0, 10,882 B free at $C000 (above the 8,192 B offload gate; no
+  far-heap offload needed). The oracle ld816 links its own C
+  replacement — first linker self-hosting dogfood. Exports: 31
+  functions + crt0 + 21 syscallfar members fit MAX_SYM=64.
+- Differential (tools/host/diffld.js): 19/19 byte-exact vs the oracle
+  (output bytes + exit codes + stderr): single-bank two-module link
+  (tests/input/t05ld1.o65+t05ld2.o65), multi-bank @1/@2 cross-bank
+  LONG_EXT, ar pull / no-pull / @N bank inheritance, far legacy TLV
+  type-3 + patch list for TEXT and DATA LONG sites, medium
+  tlen=0x1234/dlen=0x0120 with WORD_TXT/WORD_DAT relocs, and all
+  fatal paths (dup, undef with partial output, xbank, mixed, bank0,
+  bad mode, bad magic, missing file, usage, $C000 ceiling, 64 KB
+  ceiling).
+- cc816 subset constraints discovered by runtime probes (recorded in
+  doc/selfhost-c-port.MD section 9 for the cc816 port): MAX_VARS=64
+  counts globals + current-function locals (scalar state packed into
+  one int st[80] with #define indices); identifiers reaching cc816
+  must be all lowercase; no ++/-- operators; array-element store
+  width follows the RHS expression type, so word assembly from byte
+  buffers must go through an int local first (int array element <-
+  char-derived expression truncates to the low byte — this bug was
+  caught by the differential's high-byte tlen cases and fixed);
+  char array elements always store single bytes (safe); long and
+  unsigned ordering operators miscompile context-dependently, so all
+  unsigned math uses ult/uadd/uadd32/ult32 on signed-int bit
+  patterns with & 255 byte masks.
+- Internal representation differences invisible on the wire: parallel
+  symbol-table arrays instead of packed 16-byte entries; contiguous
+  patch_bytes[2050] with count in its first two bytes (the asm relies
+  on patch_buf preceding patch_entries); dead T/D/total_sz stores
+  dropped. No hinit/heap (static tables only), so the hinit
+  even-alignment guard is not applicable.
+- Files: src/applets/ld816.c (new), tools/host/diffld.js (new),
+  tools/host/build.sh (SKIP_C_WIP), doc/selfhost-c-port.MD (section 9),
+  src/LEDGER.md.
