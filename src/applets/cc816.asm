@@ -10,6 +10,7 @@
         .setcpu "65816"
         .p816
         .smart  on
+        .macpack longbranch       ; D210: 4.3 insertions push some branches out of range
 
         .include "syscalls.inc"
 
@@ -106,6 +107,7 @@ TOK_KW_STRUCT=66
 TOK_DOT     = 67
 TOK_ARROW   = 68
 TOK_KW_TYPEDEF= 69
+TOK_KW_FAR = 70
 
 ; var types
 TY_INT   = 1                     ; 2 bytes
@@ -123,6 +125,10 @@ TY_PPCHAR= 12                    ; pointer to pointer to char
 TY_PPVOID= 13                    ; pointer to pointer to void
 TY_STRUCT= 14                    ; struct, var_aux = struct definition index
 TY_PSTRUCT= 15                   ; pointer to struct, var_aux = struct index
+; D210 (Phase 4.3): 24-bit far pointer. 4-byte cell [off u16][bank u16]
+; (= P_FBASE<<16 | offset descriptor layout). var_aux = packed byte
+; elem-type | (struct-index << 4) for struct elements.
+TY_FARPTR= 16
 
         .segment "CODE"
 start:
@@ -133,6 +139,7 @@ start:
         sta dpbase & $ffff
         stz far_mode & $ffff
         stz far_seq & $ffff
+        stz call_far & $ffff
         jsr detect_far
 
         sep #$20
@@ -194,7 +201,18 @@ detect_far:
         inx
         lda $00,x
         cmp #'f'
+        beq df_lowf
+        cmp #'F'
         bne df_no_8
+        inx
+        lda $00,x
+        bne df_no_8
+        rep #$30
+        lda #1
+        sta call_far & $ffff           ; -F: uniform JSL/RTL C calls (_fp+6)
+        sta far_mode & $ffff           ; (far branches too: multi-bank code)
+        bra df_no_8
+df_lowf:
         inx
         lda $00,x
         bne df_no_8
@@ -408,9 +426,7 @@ ppf_end:
         ldx #(as_lda0 & $ffff)
         ldy #as_lda0_len
         jsr write_out
-        ldx #(as_rts & $ffff)
-        ldy #as_rts_len
-        jsr write_out
+        jsr emit_ret                  ; D210: rts near / rtl far-call
         jmp ppf_l
 ppf_done:
         clc
@@ -433,6 +449,8 @@ is_type_token:
         cmp #TOK_KW_SHORT
         beq itt_yes
         cmp #TOK_KW_STRUCT
+        beq itt_yes
+        cmp #TOK_KW_FAR               ; D210: __far qualifier
         beq itt_yes
         cmp #TOK_IDENT
         beq itt_typedef
@@ -564,9 +582,9 @@ ppv_reg_void_ok:
         bne ppv_reg_typeok
         ldx decl_aux & $ffff
         jsr get_type_size
-        beq ppv_err
+        jeq ppv_err
         and #1
-        bne ppv_err
+        jne ppv_err
         lda #TY_STRUCT
 ppv_reg_typeok:
         ldx param_cnt & $ffff
@@ -580,6 +598,8 @@ ppv_reg_typeok:
         cmp #TY_STRUCT
         beq ppv_paux
         cmp #TY_PSTRUCT
+        beq ppv_paux
+        cmp #TY_FARPTR           ; D210: far pointer param: packed elem/struct aux
         bne ppv_paux_done
 ppv_paux:
         lda decl_aux & $ffff
@@ -597,6 +617,8 @@ ppv_register:
         cmp #TY_STRUCT
         beq ppv_rstruct
         cmp #TY_PSTRUCT
+        beq ppv_rstruct
+        cmp #TY_FARPTR           ; D210: far pointer param slot: packed aux
         bne ppv_rz
 ppv_rstruct:
         lda decl_aux & $ffff    ; struct or pointer: keep struct index
@@ -638,7 +660,12 @@ ppv_offsets:
 ppv_fx: lda var_idx & $ffff
         cmp param_cnt & $ffff
         bcs ppv_fxd
-        lda #5
+        lda call_far & $ffff           ; D210: JSL pushes a 3-byte return, so
+        beq ppv_fb5                    ; far-call params start at _fp+6, not +5
+        lda #6
+        bra ppv_fbset
+ppv_fb5: lda #5
+ppv_fbset:
         sta tmp_a & $ffff
         lda var_idx & $ffff
         inc a
@@ -688,6 +715,11 @@ set_var_off:
 ; Supports char**, void**, and single-level pointers to other scalar types.
 parse_ptr_stars:
         sta ptr_base & $ffff
+        lda far_qual & $ffff           ; D210: consume qualifier on any star
+        stz far_qual & $ffff
+        beq pps_near
+        jmp pps_far
+pps_near:
         jsr lexer_next_token
         lda ptr_base & $ffff
         cmp #TY_CHAR
@@ -699,17 +731,17 @@ parse_ptr_stars:
         cmp #TY_PVOID
         beq pps_ppvoid_direct
         cmp #TY_PINT
-        beq pps_err
+        jeq pps_err
         cmp #TY_PSTRUCT
-        beq pps_err
+        jeq pps_err
         cmp #TY_PPCHAR
-        beq pps_err
+        jeq pps_err
         cmp #TY_PPVOID
-        beq pps_err
+        jeq pps_err
         cmp #TY_LONG
-        beq pps_err
+        jeq pps_err
         cmp #TY_ULONG
-        beq pps_err
+        jeq pps_err
         cmp #TY_STRUCT
         beq pps_struct           ; struct Name * -> TY_PSTRUCT (D156 Step D)
         lda #TY_PINT
@@ -732,8 +764,8 @@ pps_last:
         sta ptr_base & $ffff
         lda cur_tok & $ffff
         cmp #TOK_STAR
-        beq pps_err
-        bra pps_done
+        jeq pps_err
+        jmp pps_done
 pps_first:
         sta ptr_base & $ffff
         lda cur_tok & $ffff
@@ -756,6 +788,43 @@ pps_second:
         lda cur_tok & $ffff
         cmp #TOK_STAR
         beq pps_err
+        bra pps_done             ; D210: don't fall through into the far path
+pps_far:                          ; D210: __far single star -> TY_FARPTR
+        jsr lexer_next_token     ; past '*'
+        lda cur_tok & $ffff
+        cmp #TOK_STAR
+        beq pps_err              ; no far-to-far / double stars
+        lda ptr_base & $ffff
+        cmp #TY_CHAR
+        beq pps_fscalar
+        cmp #TY_INT
+        beq pps_fscalar
+        cmp #TY_UINT
+        beq pps_fscalar
+        cmp #TY_VOID
+        beq pps_fscalar
+        cmp #TY_STRUCT
+        beq pps_fstruct
+        jmp pps_err              ; no far pointers to long/pointer/array types
+pps_fscalar:
+        sta decl_aux & $ffff     ; packed aux = elem type (low nibble)
+        bra pps_fset
+pps_fstruct:
+        lda decl_aux & $ffff     ; struct index -> packed aux = elem | idx<<4
+        and #$000F
+        asl a
+        asl a
+        asl a
+        asl a
+        ora #TY_STRUCT
+        sta decl_aux & $ffff
+pps_fset:
+        lda #1
+        sta used_far & $ffff
+        sta used_long & $ffff    ; far arithmetic rides the 32-bit helpers
+        lda #TY_FARPTR
+        sta ptr_base & $ffff
+        bra pps_done
 pps_done:
         lda ptr_base & $ffff
         clc
@@ -789,7 +858,10 @@ pts_no: sec
 ; parse_type_spec: cur = first type keyword -> A = TY_*, consumes type tokens
 parse_type_spec:
         stz decl_aux & $ffff    ; cleared; parse_struct_spec sets it for TY_STRUCT
-        lda cur_tok & $ffff
+        stz far_qual & $ffff    ; D210: __far qualifier (consumed by stars)
+pts_re: lda cur_tok & $ffff
+        cmp #TOK_KW_FAR
+        beq pts_far
         cmp #TOK_KW_VOID
         beq pts_void
         cmp #TOK_KW_CHAR
@@ -799,7 +871,7 @@ parse_type_spec:
         cmp #TOK_KW_LONG
         beq pts_long
         cmp #TOK_KW_UNSIGNED
-        beq pts_uns
+        jeq pts_uns
         cmp #TOK_KW_SHORT
         beq pts_short
         cmp #TOK_KW_SIGNED
@@ -809,6 +881,11 @@ parse_type_spec:
         cmp #TOK_IDENT
         bne pts_not_ident
         jmp pts_typedef
+pts_far:                          ; D210: __far seen; re-dispatch on next token
+        lda #1
+        sta far_qual & $ffff
+        jsr lexer_next_token
+        bra pts_re
 pts_not_ident:
         sec
         rts
@@ -1072,6 +1149,8 @@ get_type_size:
         beq gts_aux
         cmp #TY_AINT
         beq gts_aux
+        cmp #TY_FARPTR
+        beq gts_4               ; D210: far pointer cell = off u16 + bank u16
         lda #2                  ; int, char, pointers: 2 bytes
         rts
 gts_4:  lda #4
@@ -1416,7 +1495,10 @@ pg_1x:  lda #1
         jmp pg_err
 pg_pt:  sta var_ty_in & $ffff
         cmp #TY_PSTRUCT
+        beq pg_ptaux
+        cmp #TY_FARPTR           ; D210: far pointer: keep packed elem/struct aux
         bne pg_ptz
+pg_ptaux:
         lda decl_aux & $ffff    ; pointer to struct: keep struct index (D156)
         sta var_aux_in & $ffff
         bra pg_pt1
@@ -2318,7 +2400,10 @@ bcc pd_pt
 jmp pd_err
 pd_pt:  sta var_ty_in & $ffff
         cmp #TY_PSTRUCT
+        beq pd_ptaux
+        cmp #TY_FARPTR           ; D210: far pointer: keep packed elem/struct aux
         bne pd_ptz
+pd_ptaux:
         lda decl_aux & $ffff    ; pointer to struct: keep struct index (D156)
         sta var_aux_in & $ffff
         bra pd_pt1
@@ -2721,9 +2806,7 @@ ps_ret32:
         ldx #(as_restore32 & $ffff)
         ldy #as_restore32_len
         jsr write_out
-        ldx #(as_rts & $ffff)
-        ldy #as_rts_len
-        jsr write_out
+        jsr emit_ret                  ; D210: rts near / rtl far-call
         clc
         rts
 ps_ret_err:
@@ -2744,17 +2827,13 @@ ps_rtok:
         ldx #(as_txa & $ffff)
         ldy #as_txa_len
         jsr write_out
-        ldx #(as_rts & $ffff)
-        ldy #as_rts_len
-        jsr write_out
+        jsr emit_ret                  ; D210: rts near / rtl far-call
         clc
         rts
 ps_rtv:                         ; return;  (void)
         jsr lexer_next_token
         jsr emit_leave
-        ldx #(as_rts & $ffff)
-        ldy #as_rts_len
-        jsr write_out
+        jsr emit_ret                  ; D210: rts near / rtl far-call
         clc
         rts
 
@@ -3500,8 +3579,34 @@ paae_vok:
         jsr get_var_ty
         cmp #TY_PSTRUCT
         beq paae_isptr
+        cmp #TY_FARPTR           ; D210: far pointer to struct
+        beq paae_isfar
         jmp fail_syntax
+paae_isfar:
+        lda #1
+        sta mem_far & $ffff
+        lda mem_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y      ; packed aux = elem | struct_idx<<4
+        sta tmp_b & $ffff
+        and #$000F
+        cmp #TY_STRUCT
+        beq paae_farok
+        jmp fail_syntax
+paae_farok:
+        lda tmp_b & $ffff
+        and #$00F0
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; A = struct index
+        bra paae_haveidx
 paae_isptr:
+        stz mem_far & $ffff
         ; get struct index from var_aux[slot]
         lda mem_slot & $ffff
         asl a
@@ -3510,6 +3615,7 @@ paae_isptr:
         sta tmp_a & $ffff
         ldy #0
         lda (tmp_a & $ffff),y      ; A = struct index
+paae_haveidx:
         ; look up member by name (mem_name -> cur_tok_str)
         pha                         ; save struct index
         ldy #0
@@ -3537,6 +3643,22 @@ paae_16:
         ; emit address computation before the rhs parse: load ptr, add offset
         lda mem_slot & $ffff
         jsr emit_load_var           ; A = ptr value (target runtime)
+        lda mem_far & $ffff         ; D210: far member write
+        beq paae_near
+        jsr emit_fptr_plus_imm      ; A=off+mem_off, X=bank(+carry)
+        ldx #(as_phx & $ffff)       ; push bank
+        ldy #as_phx_len
+        jsr write_out
+        ldx #(as_pha & $ffff)       ; push off
+        ldy #as_pha_len
+        jsr write_out
+        jsr lexer_next_token        ; past '='
+        jsr parse_assign            ; A = value (target stack balanced)
+        jsr emit_plx                ; X = off
+        jsr emit_ply                ; Y = bank
+        jsr emit_fstore_word        ; A=val, X=off, Y=bank
+        jmp pa_ok
+paae_near:
         jsr emit_ptr_plus_imm       ; A = ptr + mem_off = &member
         ldx #(as_pha & $ffff)       ; push addr on target stack
         ldy #as_pha_len
@@ -3787,6 +3909,8 @@ pbo_l:  lda cur_tok & $ffff
         pha
         lda expr_ty & $ffff
         sta lhs_ty & $ffff
+        lda expr_aux & $ffff           ; D210: keep packed aux across levels
+        sta lhs_aux & $ffff
         jsr push_lhs
         jsr lexer_next_token
         jsr parse_bitxor
@@ -3804,6 +3928,8 @@ pbx_l:  lda cur_tok & $ffff
         pha
         lda expr_ty & $ffff
         sta lhs_ty & $ffff
+        lda expr_aux & $ffff           ; D210: keep packed aux across levels
+        sta lhs_aux & $ffff
         jsr push_lhs
         jsr lexer_next_token
         jsr parse_bitand
@@ -3821,6 +3947,8 @@ pba_l:  lda cur_tok & $ffff
         pha
         lda expr_ty & $ffff
         sta lhs_ty & $ffff
+        lda expr_aux & $ffff           ; D210: keep packed aux across levels
+        sta lhs_aux & $ffff
         jsr push_lhs
         jsr lexer_next_token
         jsr parse_eq
@@ -3839,6 +3967,8 @@ peq_l:  lda cur_tok & $ffff
 peq_op: pha
         lda expr_ty & $ffff
         sta lhs_ty & $ffff
+        lda expr_aux & $ffff           ; D210: keep packed aux across levels
+        sta lhs_aux & $ffff
         jsr push_lhs
         jsr lexer_next_token
         jsr parse_rel
@@ -3861,6 +3991,8 @@ prl_l:  lda cur_tok & $ffff
 prl_op: pha
         lda expr_ty & $ffff
         sta lhs_ty & $ffff
+        lda expr_aux & $ffff           ; D210: keep packed aux across levels
+        sta lhs_aux & $ffff
         jsr push_lhs
         jsr lexer_next_token
         jsr parse_shift
@@ -3880,6 +4012,8 @@ psh_l:  lda cur_tok & $ffff
 psh_op: pha
         lda expr_ty & $ffff
         sta lhs_ty & $ffff
+        lda expr_aux & $ffff           ; D210: keep packed aux across levels
+        sta lhs_aux & $ffff
         jsr push_lhs
         jsr lexer_next_token
         jsr parse_add
@@ -3899,6 +4033,8 @@ pad_l:  lda cur_tok & $ffff
 pad_op: pha
         lda expr_ty & $ffff
         sta lhs_ty & $ffff
+        lda expr_aux & $ffff           ; D210: keep packed aux across levels
+        sta lhs_aux & $ffff
         jsr push_lhs
         jsr lexer_next_token
         jsr parse_mul
@@ -3919,6 +4055,8 @@ pmu_l:  lda cur_tok & $ffff
 pmu_op: pha
         lda expr_ty & $ffff
         sta lhs_ty & $ffff
+        lda expr_aux & $ffff           ; D210: keep packed aux across levels
+        sta lhs_aux & $ffff
         jsr push_lhs
         jsr lexer_next_token
         jsr parse_unary
@@ -3957,6 +4095,8 @@ rng0_1576:
 pu_star: jsr lexer_next_token
         jsr parse_unary           ; A = address
         lda expr_ty & $ffff
+        cmp #TY_FARPTR
+        beq pu_starf             ; D210: far deref
         cmp #TY_PCHAR
         beq pu_starc
         cmp #TY_PVOID
@@ -3986,6 +4126,20 @@ pu_starerr:
 pu_starint:
         jsr emit_deref_word
         lda #TY_INT
+        sta expr_ty & $ffff
+        rts
+pu_starf:                         ; D210: *farptr — runtime A=off, X=bank
+        lda expr_aux & $ffff
+        and #$000F                ; packed elem type
+        cmp #TY_CHAR
+        beq pu_starfc
+        jsr emit_fderef_word
+        lda #TY_INT
+        sta expr_ty & $ffff
+        rts
+pu_starfc:
+        jsr emit_fderef_char
+        lda #TY_CHAR
         sta expr_ty & $ffff
         rts
 pu_addr: jsr lexer_next_token
@@ -4272,6 +4426,16 @@ ppv_plain:
         lda cur_slot & $ffff
         jsr get_var_ty
         sta expr_ty & $ffff
+        ; D210: capture packed aux (far pointer elem/struct) for deref/arrow
+        lda cur_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y
+        sta expr_aux & $ffff
+        lda expr_ty & $ffff     ; restore A = type (aux capture clobbered it)
         cmp #TY_STRUCT
         bne ppv_scalar
         jmp fail_syntax          ; aggregate rvalues need a specialised path
@@ -4371,8 +4535,35 @@ pp_arrow:
         jsr get_var_ty
         cmp #TY_PSTRUCT
         beq ppa_isptr
+        cmp #TY_FARPTR           ; D210: far pointer to struct
+        beq ppa_isfar
         jmp fail_syntax
+ppa_isfar:
+        lda #1
+        sta mem_far & $ffff
+        lda cur_slot & $ffff
+        sta mem_slot & $ffff
+        asl a
+        clc
+        adc #(var_aux & $ffff)
+        sta tmp_a & $ffff
+        ldy #0
+        lda (tmp_a & $ffff),y   ; packed aux = elem | struct_idx<<4
+        sta tmp_b & $ffff
+        and #$000F
+        cmp #TY_STRUCT
+        beq ppa_farok
+        jmp fail_syntax
+ppa_farok:
+        lda tmp_b & $ffff
+        and #$00F0
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; A = struct index
+        bra ppa_haveidx
 ppa_isptr:
+        stz mem_far & $ffff
         lda cur_slot & $ffff
         sta mem_slot & $ffff
         asl a
@@ -4381,6 +4572,7 @@ ppa_isptr:
         sta tmp_a & $ffff
         ldy #0
         lda (tmp_a & $ffff),y   ; A = struct index
+ppa_haveidx:
         ; consume '->' and expect member name
         pha                     ; save struct index
         jsr lexer_next_token    ; past '->'
@@ -4407,8 +4599,15 @@ ppa_16:
         ; emit: load ptr value, add member offset, deref word
         lda mem_slot & $ffff
         jsr emit_load_var       ; A = ptr value (target runtime)
+        lda mem_far & $ffff     ; D210: far member read
+        beq ppa_near_emit
+        jsr emit_fptr_plus_imm  ; A=off+mem_off, X=bank(+carry)
+        jsr emit_fderef_word    ; A = member value (far)
+        bra ppa_consume
+ppa_near_emit:
         jsr emit_ptr_plus_imm   ; A = ptr + mem_off
         jsr emit_deref_word     ; A = member value (DBR)
+ppa_consume:
         ; consume member name
         jsr lexer_next_token    ; past member IDENT
         rts                     ; no postfix on '->' members (limitation)
@@ -4629,9 +4828,17 @@ ppc_havefn:
         jmp ppc_err
 ppc_argsok:
         dec call_depth & $ffff
+        lda call_far & $ffff           ; D210: -F emits uniform JSL C calls
+        beq ppc_nearpre
+        ldx #(as_jsl_pre & $ffff)
+        ldy #as_jsl_pre_len
+        jsr write_out
+        bra ppc_predone
+ppc_nearpre:
         ldx #(as_jsr_pre & $ffff)
         ldy #as_jsr_pre_len
         jsr write_out
+ppc_predone:
         lda call_depth & $ffff
         asl a
         asl a
@@ -5461,6 +5668,60 @@ emit_sta_at_char_b0:
         ldy #as_rep30_len
         jmp write_out
 
+; D210 (Phase 4.3): far pointer emitters. Runtime far pointer = A(offset u16),
+; X(bank u16); cell layout [off lo][off hi][bank lo][bank hi] (matches the
+; P_FBASE<<16 | offset descriptor). Helpers use [dp] long-indirect addressing
+; and never mutate DBR.
+emit_fderef_word:              ; A=off, X=bank -> A=word at far address
+        ldx #(as_jsr_fderef_word & $ffff)
+        ldy #as_jsr_fderef_word_len
+        jmp write_out
+emit_fderef_char:              ; A=off, X=bank -> A=zero-extended byte
+        ldx #(as_jsr_fderef_char & $ffff)
+        ldy #as_jsr_fderef_char_len
+        jmp write_out
+emit_fstore_word:              ; A=val, X=off, Y=bank -> word at far address
+        ldx #(as_jsr_fstore_word & $ffff)
+        ldy #as_jsr_fstore_word_len
+        jmp write_out
+emit_ply:
+        ldx #(as_ply & $ffff)
+        ldy #as_ply_len
+        jmp write_out
+; emit_ret: function return instruction (rts near / rtl under -F)
+emit_ret:
+        lda call_far & $ffff
+        beq er_near
+        ldx #(as_rtl & $ffff)
+        ldy #as_rtl_len
+        jmp write_out
+er_near:
+        ldx #(as_rts & $ffff)
+        ldy #as_rts_len
+        jmp write_out
+; emit_fptr_plus_imm: runtime A=off, X=bank; adds mem_off to the offset word,
+; carrying into the bank word on wrap (normalized far-pointer arithmetic).
+emit_fptr_plus_imm:
+        ldx #(as_clc & $ffff)
+        ldy #as_clc_len
+        jsr write_out
+        ldx #(as_adc & $ffff)
+        ldy #as_adc_len
+        jsr write_out
+        lda mem_off & $ffff
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        jsr emit_new_label
+        pha                      ; save label id on stack (emit_dec16 inside
+        jsr emit_bcc_id         ; the branch machinery clobbers tmp_r)
+        ldx #(as_inx & $ffff)   ; inx: bank++ on offset wrap
+        ldy #as_inx_len
+        jsr write_out
+        pla
+        jmp emit_label_here     ; L<skip>:
+
 ; emit_binop: A = base op (TOK_PLUS..TOK_SHR), X = lhs, A = rhs -> A = result
 emit_binop:
         cmp #TOK_PLUS
@@ -5851,6 +6112,8 @@ is32ty:
         beq i32_y
         cmp #TY_ULONG
         beq i32_y
+        cmp #TY_FARPTR           ; D210: far pointer cell is 32-bit (off+bank)
+        beq i32_y
         lda #0
         rts
 i32_y:  lda #1
@@ -6053,6 +6316,7 @@ ebl_l32: plx                     ; drop our own return addr (D137)
         pla                     ; op
         phx                     ; restore return addr
         sta tmp_a & $ffff       ; write_out clobbers A; keep the op (D140)
+        sta bin_op & $ffff      ; D210: keep op for far-pointer type rules
         ; move runtime lhs from the stack into $44/$46 (helpers are jsr'd,
         ; so they cannot pop args themselves — D140)
         ldx #(as_pla & $ffff)
@@ -6069,6 +6333,30 @@ ebl_l32: plx                     ; drop our own return addr (D137)
         jsr write_out
         lda tmp_a & $ffff
         jsr emit_binop32
+        ; D210: far pointer +/- scalar int keeps TY_FARPTR (byte-granular
+        ; 32-bit add: offset wrap carries into the bank word)
+        lda lhs_ty & $ffff
+        cmp #TY_FARPTR
+        bne ebl_wty
+        lda bin_op & $ffff
+        cmp #TOK_PLUS
+        beq ebl_fchk
+        cmp #TOK_MINUS
+        bne ebl_wty
+ebl_fchk:
+        lda expr_ty & $ffff     ; rhs type
+        cmp #TY_INT
+        beq ebl_fkeep
+        cmp #TY_UINT
+        beq ebl_fkeep
+        cmp #TY_CHAR
+        bne ebl_wty
+ebl_fkeep:
+        lda lhs_aux & $ffff
+        sta expr_aux & $ffff
+        lda #TY_FARPTR
+        bra ebl_tyd2
+ebl_wty:
         lda lhs_ty & $ffff
         cmp #TY_ULONG
         beq ebl_tul
@@ -7401,8 +7689,12 @@ kwmJ:   ldx #(kw_struct & $ffff)
         jmp kwt_struct
 kwmK:   ldx #(kw_typedef & $ffff)
         jsr str_eq
-        bcc kwmZ
+        bcc kwmL
         jmp kwt_typedef
+kwmL:   ldx #(kw_far & $ffff)           ; D210: __far
+        jsr str_eq
+        bcc kwmZ
+        jmp kwt_far
 kwmZ:   lda #TOK_IDENT
         rts
 
@@ -7447,6 +7739,8 @@ kwt_sht: lda #TOK_KW_SHORT
 kwt_struct: lda #TOK_KW_STRUCT
         rts
 kwt_typedef: lda #TOK_KW_TYPEDEF
+        rts
+kwt_far: lda #TOK_KW_FAR
         rts
 
 str_eq:
@@ -7784,6 +8078,12 @@ emit_file_header:               ; once per file: hdr1..hdr4
         ldx #(hdr4 & $ffff)
         ldy #hdr4_len
         jsr write_out
+        lda call_far & $ffff             ; D210: tag far-call objects so ld816
+        beq efh_done                     ; can reject mixed JSR/JSL images
+        ldx #(as_farcalls & $ffff)
+        ldy #as_farcalls_len
+        jsr write_out
+efh_done:
         clc
         rts
 
@@ -8027,7 +8327,14 @@ ehptr_ok:
         ldy #hlp_text32_len
         jsr write_out
         bcs eh_fail
-eh32_ok: clc
+eh32_ok:
+        lda used_far & $ffff             ; D210: far pointer helpers
+        beq ehfar_ok
+        ldx #(hlp_text_far & $ffff)
+        ldy #hlp_text_far_len
+        jsr write_out
+        bcs eh_fail
+ehfar_ok: clc
         rts
 eh_fail:
         sec
@@ -8257,6 +8564,12 @@ x_no:        .word 0
 x_skip:      .word 0
 far_mode:    .word 0
 far_seq:     .word 0
+call_far:    .word 0               ; D210: -F flag: uniform JSL/RTL C calls
+far_qual:    .word 0               ; D210: __far qualifier pending
+used_far:    .word 0               ; D210: program uses __far pointers
+expr_aux:    .word 0               ; D210: packed aux of current expression
+lhs_aux:     .word 0               ; D210: packed aux of binop lhs
+mem_far:     .word 0               ; D210: current -> member access is far
 x_target:    .word 0
 x_invptr:    .word 0
 x_invlen:    .word 0
@@ -8391,6 +8704,7 @@ kw_signed:    .byte "signed", 0
 kw_short:     .byte "short", 0
 kw_struct:    .byte "struct", 0
 kw_typedef:   .byte "typedef", 0
+kw_far:       .byte "__far", 0
 
 hdr1:   .byte " .setcpu ", 34, "65816", 34, 10
 hdr1_len = *-hdr1
@@ -8518,6 +8832,20 @@ as_txa: .byte " txa", 10
 as_txa_len = *-as_txa
 as_rts: .byte " rts", 10
 as_rts_len = *-as_rts
+as_rtl: .byte " rtl", 10
+as_rtl_len = *-as_rtl
+as_jsl_pre: .byte " jsl _"
+as_jsl_pre_len = *-as_jsl_pre
+as_ply: .byte " ply", 10
+as_ply_len = *-as_ply
+as_jsr_fderef_word: .byte " jsr _fderef_word", 10
+as_jsr_fderef_word_len = *-as_jsr_fderef_word
+as_jsr_fderef_char: .byte " jsr _fderef_char", 10
+as_jsr_fderef_char_len = *-as_jsr_fderef_char
+as_jsr_fstore_word: .byte " jsr _fstore_word", 10
+as_jsr_fstore_word_len = *-as_jsr_fstore_word
+as_farcalls: .byte " .farcalls", 10
+as_farcalls_len = *-as_farcalls
 
 as_dec: .byte " dec a", 10
 as_dec_len = *-as_dec
@@ -8767,6 +9095,37 @@ hlp_text_ptr:
         .byte " plx", 10
         .byte " rts", 10
 hlp_text_ptr_len = *-hlp_text_ptr
+
+; D210: far pointer runtime helpers. Far pointer in = A(off)/X(bank) for
+; derefs, A(val)/X(off)/Y(bank) for stores. DP scratch $20-$22 (transient,
+; same convention as _mul16/_divmod16s). [dp] long-indirect: DBR untouched.
+hlp_text_far:
+        .byte "_fderef_word:", 10
+        .byte " sta $20", 10
+        .byte " stx $22", 10
+        .byte " lda [$20]", 10
+        .byte " rts", 10
+        .byte "_fderef_char:", 10
+        .byte " sta $20", 10
+        .byte " stx $22", 10
+        .byte " sep #$20", 10
+        .byte " lda [$20]", 10
+        .byte " rep #$30", 10
+        .byte " and #$00FF", 10
+        .byte " rts", 10
+        .byte "_fstore_word:", 10
+        .byte " stx $20", 10
+        .byte " sty $22", 10
+        .byte " sta [$20]", 10
+        .byte " rts", 10
+        .byte "_fstore_char:", 10
+        .byte " stx $20", 10
+        .byte " sty $22", 10
+        .byte " sep #$20", 10
+        .byte " sta [$20]", 10
+        .byte " rep #$30", 10
+        .byte " rts", 10
+hlp_text_far_len = *-hlp_text_far
 
 ; 32-bit runtime helpers (DP scratch $40-$5F). Emitted only when the program
 ; declares a long/unsigned long. ABI for _add32/_sub32/_and32/_or32/_xor32:
