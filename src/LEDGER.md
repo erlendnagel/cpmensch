@@ -4285,7 +4285,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Files: tests/input/t07farsingle.c, doc/phase4-jsl-24bit-abi.MD,
   src/LEDGER.md.
 
-## D220 — Handoff 15 steps 1-3: opt-in `__far` pointers work end-to-end (2027-01-01)
+## D220 — Handoff 15 steps 1-3: opt-in `__far` pointers work end-to-end (2027-01-01, PR #138)
 
 - Symptom: `__far` (D210 opt-in) had no usable value materialization —
   `.dword _sym` initializers recorded WORD relocs (bank bytes never
