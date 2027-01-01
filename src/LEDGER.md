@@ -4641,7 +4641,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tools/host/build.sh (SKIP_C_WIP), doc/selfhost-c-port.MD (section 9),
   src/LEDGER.md.
 
-## D227 — True 8-bit char in cc816 (oracle) + pa_arr_as sub_ty root-cause fix (2027-01-01)
+## D227 — True 8-bit char in cc816 (oracle) + pa_arr_as sub_ty root-cause fix (2027-01-01, PR #147)
 
 - Task: make char true 8-bit in src/applets/cc816.asm before starting
   the cc816.c port, with parity checks and the 8,192 B bank-0 headroom
