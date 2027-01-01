@@ -4109,7 +4109,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   src/applets/applet.cfg + mko65.py 0x0000 4096 0) and drivers
   /tmp/p45/flipdry.js, /tmp/p45/datatest.js (boot D is the committed form).
 
-## D216 — cc816 far-branch duplicate-label bug fixed at root cause (x_skip clobber); `-n` near flag added (2027-01-01)
+## D216 — cc816 far-branch duplicate-label bug fixed at root cause (x_skip clobber); `-n` near flag added (2027-01-01, PR #124)
 
 - Root cause: `emit_far_branch` stored its far-escape skip id in the shared
   `x_skip` cell, clobbering callers that hold live label ids there across
