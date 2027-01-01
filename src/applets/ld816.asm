@@ -4,13 +4,16 @@
 ; Cross-module references resolve at link time to within-bank 16-bit offsets
 ; (the PROC_NEW loader re-bases the whole region, so the output has no relocs).
 ;
-; Phase 4.1 multi-bank extension: an "@N" argument (N decimal 0-15) assigns
+; Phase 4.1/4.2 multi-bank extension: an "@N" argument (N decimal 0-15) assigns
 ; all following module/library arguments to bank N (default 0). Each bank
 ; gets its own text-then-data layout; LONG reloc types ($84/$86/$87 = WORD+4)
 ; patch 24-bit operands (word + bank byte) so cross-bank a:/JSL references
-; resolve, while cross-bank WORD relocs are rejected. Multi-bank output
-; prepends a TLV type-2 bank map before the type-1 OS header; single-bank
-; output is byte-identical to the pre-4.1 linker.
+; resolve, while cross-bank WORD relocs are rejected. Bank numbers are
+; ABSOLUTE hardware banks (Phase 4.2): multi-bank output is position-fixed,
+; the primary bank is the lowest non-empty one, and bank 0 (the kernel) is
+; rejected for multi-bank images. Single-bank output with only bank 0
+; non-empty is byte-identical to the pre-4.1 linker; a single-bank @N link
+; with N != 0 emits a count=1 type-2 map (fixed-bank image).
 ;
 ; Usage: ld816 [@N] <input.o65|library.a65> [...]  (output on stdout)
 ; Entry ABI: DP+$10 = argc, DP+$12 = argv table offset ($E0), strings at DP $70.
@@ -1470,10 +1473,14 @@ ar_ve_long:
         lda ar_word & $ffff
         rts
 
-; emit_x65: 26-byte header (mode $8A00 exec) and TLV. Single-bank output is
-; byte-identical to pre-4.1 (7-byte type-1 TLV); multi-bank output prepends
-; a TLV type-2 bank map ([len][02][count][bank][off][len][flags]...) before
-; the type-1 record (Phase 4.1; pre-4.2 kernels cannot boot these yet).
+; emit_x65: 26-byte header (mode $8A00 exec) and TLV. Legacy single-bank
+; output (only bank 0 non-empty) is byte-identical to pre-4.1 (7-byte type-1
+; TLV). Anything else emits a TLV type-2 bank map ([len][02][count] then
+; [bank][off][len][flags] per non-empty bank, ascending) BEFORE the type-1
+; record. Phase 4.2 semantics: bank numbers are ABSOLUTE hardware banks, the
+; primary bank is the lowest non-empty one (header tlen = its flat size,
+; entry offset 0 within it), and bank 0 is rejected for multi-bank images
+; (it is the kernel). Pre-4.2 kernels could not boot these; 4.2 can.
 emit_x65:
         ldx #0
 eo_z:   stz o65_hdr & $ffff,x
@@ -1495,9 +1502,45 @@ eo_z:   stz o65_hdr & $ffff,x
         lda #$8A                ; CPU65816 | simple | bsszero, obj=0
         sta o65_hdr+7 & $ffff
         rep #$30
-        lda bT & $ffff          ; Phase 4.1: tlen = bank-0 flat size
+        ; Phase 4.2: scan ALL banks; eo_nbanks = non-empty count, eo_prim =
+        ; lowest non-empty bank (16 = none). Type-2 bank numbers and patched
+        ; operand bank bytes are ABSOLUTE hardware banks (position-fixed
+        ; multi-bank images; the primary bank is the lowest non-empty one).
+        stz eo_nbanks & $ffff
+        lda #16
+        sta eo_prim & $ffff
+        stz eo_b & $ffff
+eo_scan:
+        lda eo_b & $ffff
+        cmp #16
+        bcs eo_scan_done
+        asl a
+        tay
+        lda bT & $ffff,y
         clc
-        adc bD & $ffff
+        adc bD & $ffff,y
+        beq eo_scan_next
+        inc eo_nbanks & $ffff
+        lda eo_prim & $ffff
+        cmp #16
+        bne eo_scan_next
+        lda eo_b & $ffff
+        sta eo_prim & $ffff
+eo_scan_next:
+        inc eo_b & $ffff
+        bra eo_scan
+eo_scan_done:
+        lda eo_nbanks & $ffff
+        bne eo_have_banks
+        jmp fatal_fmt           ; no content at all
+eo_have_banks:
+        ; tlen = primary bank flat size (legacy single-bank: bank 0, identical)
+        lda eo_prim & $ffff
+        asl a
+        tay
+        lda bT & $ffff,y
+        clc
+        adc bD & $ffff,y
         sta o65_hdr+$0A & $ffff
         sep #$20
         lda #$04
@@ -1513,26 +1556,11 @@ eo_z:   stz o65_hdr & $ffff,x
         lda #$00
         sta o65_tlv+6 & $ffff
         rep #$30
-        ; Phase 4.1: count non-empty banks >= 1
-        stz eo_nbanks & $ffff
-        lda #1
-        sta eo_b & $ffff
-eo_scan:
-        lda eo_b & $ffff
-        cmp #16
-        bcs eo_scan_done
-        asl a
-        tay
-        lda bT & $ffff,y
-        clc
-        adc bD & $ffff,y
-        beq eo_scan_next
-        inc eo_nbanks & $ffff
-eo_scan_next:
-        inc eo_b & $ffff
-        bra eo_scan
-eo_scan_done:
+        ; legacy byte-identical path: exactly one non-empty bank and it is bank 0
         lda eo_nbanks & $ffff
+        cmp #1
+        bne eo_multi
+        lda eo_prim & $ffff
         bne eo_multi
         lda #1                  ; single-bank: legacy 7-byte TLV write
         ldx #(o65_hdr & $ffff)
@@ -1547,9 +1575,13 @@ eo_scan_done:
         clc
         rts
 eo_multi:
-        ; count = 1 + extra banks; record len = 1 + 6*count
+        ; multi-bank images are position-fixed: bank 0 is the kernel
+        lda eo_prim & $ffff
+        bne eo_mok
+        jmp fatal_bank0
+eo_mok:
+        ; count = non-empty banks; record len = 1 + 6*count
         lda eo_nbanks & $ffff
-        inc a
         sta eo_count & $ffff
         asl a
         sta eo_tmp & $ffff
@@ -1577,10 +1609,8 @@ eo_ent:
         clc
         adc bD & $ffff,y
         sta eo_len & $ffff
-        lda eo_b & $ffff
-        beq eo_ent_emit         ; bank 0 entry is always emitted
         lda eo_len & $ffff
-        beq eo_ent_skip
+        beq eo_ent_skip         ; empty bank: no entry
 eo_ent_emit:
         lda eo_p & $ffff
         clc
@@ -1588,7 +1618,7 @@ eo_ent_emit:
         tax
         sep #$20
         lda eo_b & $ffff
-        sta a:$0000,x           ; bank
+        sta a:$0000,x           ; bank (absolute hardware bank)
         inx
         lda #0
         sta a:$0000,x           ; off lo
@@ -1733,6 +1763,12 @@ fatal_bank_size:                  ; Phase 4.1
 fatal_xbank:                      ; Phase 4.1
         lda #(msg_xbank & $ffff)
         ldx #msg_xbank_len
+        jsr write_err
+        lda #2
+        cop #PROC_EXIT
+fatal_bank0:                      ; Phase 4.2
+        lda #(msg_bank0 & $ffff)
+        ldx #msg_bank0_len
         jsr write_err
         lda #2
         cop #PROC_EXIT
@@ -1888,6 +1924,7 @@ o65_hdr:     .res 32
 o65_tlv:     .res 8
 o65_tlvx:    .res 128             ; Phase 4.1: multi-bank TLV (type 2 + type 1)
 eo_nbanks:   .res 2               ; Phase 4.1: non-empty banks >= 1
+eo_prim:     .res 2               ; Phase 4.2: lowest non-empty bank (16 = none)
 eo_b:        .res 2               ; Phase 4.1: bank scan/emit index
 eo_count:    .res 2               ; Phase 4.1: bank-map entry count
 eo_tmp:      .res 2               ; Phase 4.1: scratch
@@ -1909,6 +1946,8 @@ msg_bank_size: .byte "ld816: bank exceeds 64 KB",13,10
 msg_bank_size_len = *-msg_bank_size
 msg_xbank:  .byte "ld816: cross-bank word reloc (use a: operand or JSL)",13,10
 msg_xbank_len = *-msg_xbank
+msg_bank0:  .byte "ld816: bank 0 is reserved for the kernel",13,10
+msg_bank0_len = *-msg_bank0
 msg_undef:  .byte "ld816: undefined symbol",13,10
 msg_undef_len = *-msg_undef
 msg_io:     .byte "ld816: i/o error",13,10
