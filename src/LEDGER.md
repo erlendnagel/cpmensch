@@ -4431,3 +4431,55 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   src/libc, and support `*(expr) = v` store forms.
 - Files: tests/input/t07farheap.c, tests/t07farheap.js, doc/ld816.MD,
   src/LEDGER.md.
+
+## D223 — Self-hosting bridge: cpp include diagnosis + distinct diagnostic, syscall needs analysis, C-port layout/harness plan (2027-01-01)
+
+- Diagnosis (on-target probe): cpp does NOT reject unistd.h — with the
+  standard `-I /include` (passed by every build script) or an absolute
+  path, `<unistd.h>`, `"unistd.h"`, and multi-header files all preprocess
+  exit 0 with correct macro expansion. cpp has no default include
+  directory (`inc_dir_count` starts at 0); omitting `-I` fails, and that
+  path misreported `cpp: preprocessor directive error` for a missing
+  file. Smallest fix applied: `do_include` sets `inc_noent` when
+  `try_open_include_file` fails and `fatal_diag` prints the distinct
+  `cpp: cannot open include file`; bad include syntax still reports the
+  directive error, nesting overflow keeps its own message. cpp tlen
+  22,456 -> 22,515 B (26,637 B free at $C000). C-port workaround
+  documented: always pass `-I /include` or use absolute include paths.
+- Bridge evidence: the existing C support library already survives the
+  full on-target pipeline — src/include/heap.c, buf.c and a test main
+  compile (cpp -I /include -> cc816 default far -> asm816), link with far
+  crt0 (ld816 c.o heap.o buf.o dog.o), boot and run R=42 (hinit/halloc/
+  buf_init/buf_putc x10/buf_reset/hreset, growth path included). Porter
+  note proven: hinit needs an even image address and DATA base parity
+  follows text size, so a portable main retries one byte up on rejection
+  (heap.h documents the requirement).
+- Syscall needs (COP inventory of the .asm oracles): cpp uses
+  IO_OPEN/CLOSE/READ/WRITE + MEM_SBRK/FREAD/FWRITE + PROC_EXIT; ld816
+  adds IO_SEEK + PROC_YIELD; cc816 uses IO_READ/WRITE + MEM_* +
+  PROC_EXIT. NONE of __sstat/__swait/__spipe is needed by a minimal C
+  cpp/ld816/cc816 (single-process, no status queries, no children/pipes)
+  — all three deferred. Every wrapper actually needed already exists and
+  is far-tagged (__sopen/__sread/__swrite/__sclose/__sseek in sysio.asm,
+  __syield/__sexit in sysproc.asm; __sread/__swrite take image and tagged
+  stack buffers).
+- Plan recorded in doc/selfhost-c-port.MD: C support library stays in
+  src/include/ (ships to /include); tool ports go to src/applets/<tool>.c
+  (single-file milestones use the existing C-applet path; SKIP_C_WIP
+  already reserves " cpp ") with multi-module tools getting a
+  build-c-applet.js-style driver that links per-module .o files;
+  handwritten ABI helpers follow the tests/input/t07farheap.asm
+  farcalls.inc pattern. Port order cpp -> ld816 -> cc816. Differential
+  harness: one driver per tool (t07farheap.js boot pattern) running the
+  .asm oracle and the C port on the same corpus (existing test inputs,
+  failure inputs, self-processing) and byte-comparing outputs, exit
+  codes and diagnostics; a C port replaces its oracle only after the
+  differential passes and the standard suite stays green.
+- Verification: t05cpp (console 703 bytes byte-exact) + t05cpp-stream,
+  t09fmt, t07farheap, t07farlibc, t06capp, t06ed, t05cc (990 console
+  bytes byte-exact) all PASS with the new cpp binary installed; probe
+  confirms the new message on the missing-include path and unchanged
+  output on successful includes. No golden contains the old message on
+  this path.
+- Files: src/applets/cpp.asm (do_include/fatal_diag/msg_inc_noent/
+  inc_noent), doc/selfhost-c-port.MD (new), src/LEDGER.md.

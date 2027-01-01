@@ -263,6 +263,14 @@ fatal_open_out:
 
 fatal_diag:
         jsr flush_outbuf
+        lda inc_noent & $ffff   ; D223: include open failure has its own message
+        beq fd_direrr
+        lda #(msg_inc_noent & $ffff)
+        ldx #(msg_inc_noent_len & $ffff)
+        jsr write_err
+        lda #1
+        cop #PROC_EXIT
+fd_direrr:
         lda #(msg_dir_err & $ffff)
         ldx #(msg_dir_err_len & $ffff)
         jsr write_err
@@ -2395,7 +2403,11 @@ di_room:
         jsr extract_include_name
         bcs di_err
         jsr try_open_include_file
-        bcs di_err
+        bcc di_opened
+        lda #1                  ; D223: distinct include-not-found diagnostic
+        sta inc_noent & $ffff
+        bra di_err
+di_opened:
         sta new_inc_fd
         jsr push_include_frame
         bcs di_err_close
@@ -3118,6 +3130,10 @@ msg_dir_err:
         .byte "cpp: preprocessor directive error", $0A
 msg_dir_err_len = * - msg_dir_err
 
+msg_inc_noent:
+        .byte "cpp: cannot open include file", $0A
+msg_inc_noent_len = * - msg_inc_noent
+
 msg_line_long:
         .byte "cpp: line too long (512 at "
 msg_line_long_len = * - msg_line_long
@@ -3184,6 +3200,7 @@ cond_sp:        .res 2
 mac_count:      .res 2
 mac_idx:        .res 2
 inc_dir_count:  .res 2
+inc_noent:      .res 2               ; D223: set when an include file cannot be opened
 dec_len:        .res 2
 
 t1:             .res 2
