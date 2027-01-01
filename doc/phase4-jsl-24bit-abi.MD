@@ -477,3 +477,34 @@ self-contained change.** Exact touchpoints mapped:
    flag (goldens), type-size cascade, materialization, helpers, libc/crt0
    wrapper args, fleet DATA layouts, headroom measurement against the
    8,192 B gate (func_names/src_buf offload if triggered).
+
+**D220 — Handoff 15 steps 1-3 executed (opt-in `__far` now works end-to-end):**
+- asm816 `ds_dot_dword` sets `rr_long` around `record_rel` (JSL/JMPL idiom),
+  so `.dword _sym` emits a LONG reloc; `.dword 0` (no symbol) still records
+  nothing (`eval_expr` clears `last_sym` per expression).
+- cc816 `egd_address` accepts TY_FARPTR and emits `.dword _name`; verified
+  on-target: the DATA bank byte is collected into the TLV type-3 patch list
+  (count 3 -> 4 in t07farlibc boot C) and `li_patch` rebases it to the load
+  bank — differential probe: pre-fix asm816 boots the same image with patch
+  count 1 and the far initializer reads the wrong bank (R=1); post-fix
+  count 2 and R=42.
+- Near->far assignment conversion replaced sign extension (`emit_sext`
+  `cmp #$8000`) with `emit_near_to_far` at the four widening sites
+  (var store, local decl init, return, call argument), keyed on
+  target==TY_FARPTR && pointer source so near output is byte-identical
+  (verified by cmp on t05ck.c pre/post builds and by t05cc/t05cpp goldens):
+  tagged stack pointers (>= $C000) -> bank 0 + `and #$7FFF` untagged offset;
+  image pointers -> offset unchanged + runtime DBR bank (`phb`/`plx` under
+  `sep #$10`), matching `_deref_word`'s decode exactly.
+- Reserved-name guard: cc816 rejects global/function names that collide with
+  emitted runtime symbols (34-entry table: `fp`, `fpa`, `tmp_rhs`, `tmp_rem`,
+  `sw_val`, `mul16`, `udivmod`, `divmod16s`, `shl16`, `shr16`, `_deref_*`/
+  `_store_*`/`_fderef_*`/`_fstore_*` helpers, 32-bit helpers) plus the
+  `str<digits>` string-label pattern, at declaration time (syntax error)
+  instead of an asm816 duplicate-label failure after a full compile; locals
+  unaffected. Byte compares run in 8-bit A mode (`sep #$20`/`rep #$30`).
+- cc816 headroom after D220: 11,021 B free at $C000 (was 12,041 B; +1,020 B
+  for the table + conversion + guard) — above the 8,192 B gate, no offload.
+- Remaining gaps (deferred): string-literal `__far` initializers, `*p = v`
+  writes through far pointers, far-heap descriptor loads via MEM_FREAD as a
+  C-level producer, and the default 24-bit pointer flip itself (step 4).

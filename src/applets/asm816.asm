@@ -1060,7 +1060,10 @@ ds_dot_dword:
         jsr eval_expr
         bcc dwd1
         jmp dsw_fail
-dwd1:   jsr record_rel
+dwd1:   lda #1                  ; D220: .dword operand is 24-bit (far pointer
+        sta rr_long & $ffff     ; cell [off u16][bank u16]) -> LONG reloc so
+        jsr record_rel          ; ld816/D215 collect the DATA bank byte for
+        stz rr_long & $ffff     ; kernel li_patch rebasing (JSL/JMPL pattern)
         bcc dwd2
         jmp dsw_fail
 dwd2:   lda op_val & $ffff

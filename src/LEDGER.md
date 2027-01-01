@@ -4284,3 +4284,48 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   exit_sweep and D214/D215 li_patch untouched.
 - Files: tests/input/t07farsingle.c, doc/phase4-jsl-24bit-abi.MD,
   src/LEDGER.md.
+
+## D220 — Handoff 15 steps 1-3: opt-in `__far` pointers work end-to-end (2027-01-01, PR #138)
+
+- Symptom: `__far` (D210 opt-in) had no usable value materialization —
+  `.dword _sym` initializers recorded WORD relocs (bank bytes never
+  rebased by `li_patch`), near->far assignment sign-extended instead of
+  converting (`cmp #$8000` -> bank $FFFF/$0000), and C globals colliding
+  with runtime symbols (`fp` vs `_fp`) failed late in asm816.
+- Fix (asm816): `ds_dot_dword` sets `rr_long` around `record_rel`
+  (JSL/JMPL idiom) so `.dword _sym` emits a LONG reloc; `.dword 0` still
+  records nothing (`eval_expr` clears `last_sym` per expression).
+- Fix (cc816 initializers): `egd_address` accepts TY_FARPTR and emits
+  `.dword _name`; ld816 D215 collects the DATA bank byte into the TLV
+  type-3 patch list and kernel `li_patch` rebases it at load.
+- Fix (cc816 conversion): new `emit_near_to_far` replaces `emit_sext` at
+  the four widening sites (var store `esvp_32`, local init `pd2_32`,
+  return `ps_ret`, call arg `pca_expected`), keyed on target==TY_FARPTR
+  && pointer source (`is_ptr_type`) so near output is byte-identical.
+  Tagged stack pointers (>= $C000) -> bank 0 + `and #$7FFF`; image
+  pointers -> offset unchanged + runtime DBR (`phb`/`plx` under
+  `sep #$10`), matching `_deref_word`'s decode exactly.
+- Fix (cc816 guard): `check_reserved` rejects global/function names that
+  collide with emitted runtime symbols (34-entry `rsv_tbl`, 16-byte
+  stride, 8-bit byte compares via `sep #$20`/`rep #$30`) plus the
+  `str<digits>` string-label pattern, at declaration time; locals
+  unaffected. Hooks in `add_var` (globals only) and `ppf_2` (functions).
+- Verification: on-target probes — `__far int *f = &g;` compiles and emits
+  `.dword _g`; e2e boot (far crt0, single-bank link) R=42 with
+  initializer + stack (`&loc`) + image (`&g`) far reads; differential
+  vs pre-fix asm816: patch count 1/R=1 -> post-fix count 2/R=42;
+  pre/post cc816 `.s` output byte-identical on t05ck.c (cmp); guards
+  reject `fp`/`str0`/`mul16` globals (P=1) and allow local `fp` (P=0).
+  Suite: t07farlibc (4 boots; boot C patch count 3->4, R=42/R2=42 with
+  the new D220 guards in t07farsingle.c), t06ed, t06capp, t09fmt, t05cc
+  (990 console bytes byte-exact), t05cpp (+stream) all PASS.
+- Headroom: cc816 11,021 B free at $C000 (was 12,041 B; +1,020 B) —
+  above the 8,192 B gate, no func_names/src_buf offload. asm816 +9 B.
+- Deferred: string-literal `__far` initializers, `*p = v` far writes,
+  MEM_FREAD far-heap descriptor loads as a C producer, default 24-bit
+  pointer flip (Handoff 15 step 4).
+- Files: src/applets/asm816.asm (ds_dot_dword), src/applets/cc816.asm
+  (egd_address, emit_near_to_far, is_ptr_type, check_reserved, rsv_tbl,
+  four widening-site diversions, as_dword_pre/as_sep10/as_and7fff
+  fragments), tests/input/t07farsingle.c, doc/cc816.MD,
+  doc/phase4-jsl-24bit-abi.MD, src/LEDGER.md.

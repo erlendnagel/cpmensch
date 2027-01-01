@@ -324,6 +324,8 @@ ppf_fnerr:
         sec
         rts
 ppf_2:  ; save function name
+        jsr check_reserved         ; D220: reject runtime-symbol collisions
+        bcs ppf_fnerr
         ldy #0
 ppf_cp: lda cur_tok_str & $ffff,y
         and #$00FF
@@ -1730,6 +1732,8 @@ egd_address:
         beq egd_address_ok
         cmp #TY_PPVOID
         beq egd_address_ok
+        cmp #TY_FARPTR           ; D220: __far T *p = &g; -> .dword _g
+        beq egd_address_ok
         jmp fail_syntax
 egd_address_ok:
         jsr lexer_next_token
@@ -1738,8 +1742,16 @@ egd_address_ok:
         beq egd_address_name
         jmp fail_syntax
 egd_address_name:
+        lda init_ty & $ffff
+        cmp #TY_FARPTR           ; D220: far cell [off u16][bank u16]
+        bne ean_word
+        ldx #(as_dword_pre & $ffff)
+        ldy #as_dword_pre_len
+        bra ean_pre
+ean_word:
         ldx #(as_word_pre & $ffff)
         ldy #as_word_pre_len
+ean_pre:
         jsr write_out
         ldx #(as_uscore & $ffff)
         ldy #as_uscore_len
@@ -2559,6 +2571,16 @@ pd_init_scalar:
 pd2_32: lda expr_ty & $ffff
         jsr is32ty
         bne pd2_p32
+        lda tmp_r & $ffff           ; D220: near->far pointer conversion
+        jsr get_var_ty
+        cmp #TY_FARPTR
+        bne pd2_sext
+        lda expr_ty & $ffff
+        jsr is_ptr_type
+        beq pd2_sext
+        jsr emit_near_to_far
+        bra pd2_p32
+pd2_sext:
         jsr emit_sext
 pd2_p32:
         ldx #(as_phx & $ffff)
@@ -2801,7 +2823,17 @@ ps_ret_expr:
         beq ps_retzero
         cmp #TY_CHAR
         beq ps_retzero
+        lda fn_ret_ty & $ffff       ; D220: near->far pointer conversion
+        cmp #TY_FARPTR
+        bne ps_ret_sext
+        lda expr_ty & $ffff
+        jsr is_ptr_type
+        bne ps_ret_far
+ps_ret_sext:
         jsr emit_sext
+        bra ps_ret32
+ps_ret_far:
+        jsr emit_near_to_far
         bra ps_ret32
 ps_retzero:
         ldx #(as_ldx0 & $ffff)
@@ -4953,17 +4985,28 @@ pca_scalar:
 pca_expected:
         cmp #0
         beq pca_actual
+        sta tmp_q & $ffff          ; D220: save expected arg type
         jsr is32ty
         beq pca_16
         lda expr_ty & $ffff
         jsr is32ty
         bne pca_32
+        lda tmp_q & $ffff          ; D220: near->far pointer conversion
+        cmp #TY_FARPTR
+        bne pca_sextchk
+        lda expr_ty & $ffff
+        jsr is_ptr_type
+        bne pca_far
+pca_sextchk:
         lda expr_ty & $ffff
         cmp #TY_UINT
         beq pca_zero_extend
         cmp #TY_CHAR
         beq pca_zero_extend
         jsr emit_sext
+        bra pca_32
+pca_far:
+        jsr emit_near_to_far
         bra pca_32
 pca_zero_extend:
         ldx #(as_ldx0 & $ffff)
@@ -6162,6 +6205,81 @@ emit_sext:
         jsr emit_label_here
         rts
 
+; is_ptr_type: A = type -> A = 1 if the value is a (near) pointer, else 0.
+; Array types count: an array name decays to its element address (D220).
+is_ptr_type:
+        cmp #TY_PCHAR
+        beq ipt_y
+        cmp #TY_PINT
+        beq ipt_y
+        cmp #TY_PVOID
+        beq ipt_y
+        cmp #TY_PPCHAR
+        beq ipt_y
+        cmp #TY_PPVOID
+        beq ipt_y
+        cmp #TY_PSTRUCT
+        beq ipt_y
+        cmp #TY_ACHAR
+        beq ipt_y
+        cmp #TY_AINT
+        beq ipt_y
+        lda #0
+        rts
+ipt_y:  lda #1
+        rts
+
+; emit_near_to_far: runtime A = 16-bit near pointer -> A = offset word,
+; X = bank word (D220). Tagged stack pointers (>= $C000) become bank 0 with
+; the tag masked off; image pointers keep their DBR-relative offset and take
+; the runtime data bank (DBR) so the far cell addresses the same byte.
+; Replaces emit_sext for pointer sources widened to TY_FARPTR (sign
+; extension produced bank $FFFF/$0000, which addresses the wrong memory).
+emit_near_to_far:
+        jsr emit_new_label
+        sta x_skip & $ffff          ; stack-path label id
+        ldx #(as_cmpi_pre & $ffff)  ; " cmp #$"
+        ldy #as_cmpi_pre_len
+        jsr write_out
+        lda #$C000
+        jsr emit_hex16
+        ldx #(as_crlf & $ffff)
+        ldy #as_crlf_len
+        jsr write_out
+        lda x_skip & $ffff
+        jsr emit_bcs_id             ; >= $C000 -> stack path
+        ; --- image pointer: offset unchanged, bank = DBR (runtime) ---
+        ldx #(as_ldx0 & $ffff)      ; " ldx #$0000"
+        ldy #as_ldx0_len
+        jsr write_out
+        ldx #(as_sep10 & $ffff)     ; " sep #$10" (X 8-bit; high stays 0)
+        ldy #as_sep10_len
+        jsr write_out
+        ldx #(as_phb & $ffff)       ; " phb"
+        ldy #as_phb_len
+        jsr write_out
+        ldx #(as_plx & $ffff)       ; " plx" (8-bit pull: X lo = DBR)
+        ldy #as_plx_len
+        jsr write_out
+        ldx #(as_rep30 & $ffff)     ; " rep #$30"
+        ldy #as_rep30_len
+        jsr write_out
+        jsr emit_new_label
+        sta x_no & $ffff            ; done label id
+        lda x_no & $ffff
+        jsr emit_jmp                ; jmp Ldone
+        lda x_skip & $ffff
+        jsr emit_label_here         ; Lstack:
+        ldx #(as_and7fff & $ffff)   ; " and #$7FFF" (untag)
+        ldy #as_and7fff_len
+        jsr write_out
+        ldx #(as_ldx0 & $ffff)      ; " ldx #$0000" (bank 0 = stack)
+        ldy #as_ldx0_len
+        jsr write_out
+        lda x_no & $ffff
+        jsr emit_label_here         ; Ldone:
+        rts
+
 ; push_lhs: emit push of lhs value (A=lo, X=hi if lhs_ty 32-bit; else A only)
 push_lhs:
         lda lhs_ty & $ffff
@@ -6792,8 +6910,90 @@ at_dup: sec
 at_full: sec
         rts
 
+; check_reserved: cur_tok_str = NUL-terminated C name -> C=1 if the name
+; collides with an emitted runtime symbol (D220). C globals and functions
+; are emitted as "_<name>", sharing the namespace with the runtime helpers
+; (_fp, _mul16, ...); a collision makes asm816 fail with "duplicate label"
+; after a full compile. Reject such names at declaration time, plus the
+; "str<digits>" pattern (string literal labels are _str<N>).
+check_reserved:
+        stz cr_off & $ffff         ; table byte offset
+cr_entry:
+        ldx cr_off & $ffff
+        sep #$20
+        lda rsv_tbl & $ffff,x      ; first byte of entry (8-bit)
+        rep #$30                   ; flags preserved across rep
+        beq cr_str                 ; all-zero entry = end of table
+        ldy #0
+cr_cmp:
+        tya
+        clc
+        adc cr_off & $ffff
+        tax                        ; X = cr_off + y (16-bit index)
+        sep #$20
+        lda rsv_tbl & $ffff,x      ; A8 = table byte
+        cmp cur_tok_str & $ffff,y  ; byte-wise compare
+        bne cr_next
+        cmp #$00                   ; equal bytes; NUL -> both NUL -> match
+        beq cr_match
+        rep #$30
+        iny
+        cpy #VAR_LEN
+        bcc cr_cmp
+        bra cr_next                ; name longer than the table stride
+cr_next:
+        rep #$30
+        lda cr_off & $ffff
+        clc
+        adc #VAR_LEN
+        sta cr_off & $ffff
+        bra cr_entry
+cr_str:                            ; "str" + digits pattern (_str<N> labels)
+        ldy #0
+        sep #$20
+        lda cur_tok_str & $ffff,y
+        cmp #'s'
+        bne cr_no
+        iny
+        lda cur_tok_str & $ffff,y
+        cmp #'t'
+        bne cr_no
+        iny
+        lda cur_tok_str & $ffff,y
+        cmp #'r'
+        bne cr_no
+        iny                        ; y = 3
+        lda cur_tok_str & $ffff,y
+        beq cr_no                  ; "str" alone is not a label pattern
+        cmp #'0'
+        bcc cr_no
+        cmp #$3A                   ; '9'+1
+        bcs cr_no
+cr_dl:  iny
+        lda cur_tok_str & $ffff,y
+        beq cr_match               ; NUL after >=1 digit -> str<N>
+        cmp #'0'
+        bcc cr_no
+        cmp #$3A
+        bcs cr_no
+        cpy #VAR_LEN-1
+        bcc cr_dl
+        bra cr_no                  ; over-long name
+cr_match:
+        rep #$30
+        sec
+        rts
+cr_no:
+        rep #$30
+        clc
+        rts
+
 add_var:                        ; cur_tok_str = name; returns C=1 if duplicate/full
-        lda var_cnt & $ffff
+        lda var_glob_in & $ffff   ; D220: globals share the runtime namespace
+        beq av_ng
+        jsr check_reserved
+        bcs av_dup
+av_ng:  lda var_cnt & $ffff
         cmp #MAX_VARS
         bcs av_full
         jsr find_typedef
@@ -8308,6 +8508,15 @@ esvp_32: ; 32-bit lhs: extend rhs if 16-bit
         lda expr_ty & $ffff
         jsr is32ty
         bne esvp_p32
+        lda lhs_ty & $ffff           ; D220: near->far pointer conversion
+        cmp #TY_FARPTR               ; (emit_sext sign-extends, which puts the
+        bne esvp_sext                ; wrong bank in the far cell)
+        lda expr_ty & $ffff
+        jsr is_ptr_type
+        beq esvp_sext
+        jsr emit_near_to_far
+        bra esvp_p32
+esvp_sext:
         jsr emit_sext
 esvp_p32:
         ldx #(as_phx & $ffff)
@@ -8610,6 +8819,82 @@ var_glob:     .res MAX_VARS
 var_ty_in:    .word 0
 var_aux_in:   .word 0
 var_glob_in:  .word 0
+cr_off:      .word 0               ; D220 check_reserved table offset
+; D220: reserved runtime symbol names (C name without the emitted "_"
+; prefix), 16-byte stride, NUL-padded, all-zero entry terminates. C
+; globals/functions with these names would collide with the emitted runtime
+; helpers (asm816 "duplicate label"). Covers the always-emitted helpers
+; (hlp_text) plus the conditional pointer/32-bit/far helper sets.
+rsv_tbl:
+        .byte "fp"; _fp frame-pointer cell
+        .res 14
+        .byte "fpa"; _fpa helper
+        .res 13
+        .byte "tmp_rhs"; _tmp_rhs scratch
+        .res 9
+        .byte "tmp_rem"; _tmp_rem scratch
+        .res 9
+        .byte "sw_val"; _sw_val switch
+        .res 10
+        .byte "mul16"; _mul16
+        .res 11
+        .byte "udivmod"; _udivmod
+        .res 9
+        .byte "divmod16s"; _divmod16s
+        .res 7
+        .byte "shl16"; _shl16
+        .res 11
+        .byte "shr16"; _shr16
+        .res 11
+        .byte "deref_word"; _deref_word
+        .res 6
+        .byte "deref_char"; _deref_char
+        .res 6
+        .byte "store_word"; _store_word
+        .res 6
+        .byte "store_char"; _store_char
+        .res 6
+        .byte "fderef_word"; _fderef_word
+        .res 5
+        .byte "fderef_char"; _fderef_char
+        .res 5
+        .byte "fstore_word"; _fstore_word
+        .res 5
+        .byte "fstore_char"; _fstore_char
+        .res 5
+        .byte "add32"; 32-bit helpers
+        .res 11
+        .byte "sub32"; 32-bit helpers
+        .res 11
+        .byte "mul32"; 32-bit helpers
+        .res 11
+        .byte "udivmod32"; 32-bit helpers
+        .res 7
+        .byte "divmod32s"; 32-bit helpers
+        .res 7
+        .byte "and32"; 32-bit helpers
+        .res 11
+        .byte "or32"; 32-bit helpers
+        .res 12
+        .byte "xor32"; 32-bit helpers
+        .res 11
+        .byte "neg32"; 32-bit helpers
+        .res 11
+        .byte "not32"; 32-bit helpers
+        .res 11
+        .byte "inc32"; 32-bit helpers
+        .res 11
+        .byte "dec32"; 32-bit helpers
+        .res 11
+        .byte "shl32"; 32-bit helpers
+        .res 11
+        .byte "shr32"; 32-bit helpers
+        .res 11
+        .byte "cmp32s"; 32-bit helpers
+        .res 10
+        .byte "cmp32u"; 32-bit helpers
+        .res 10
+        .res 16
 typedef_cnt:   .word 0
 typedef_names: .res MAX_TYPEDEFS * VAR_LEN
 typedef_tys:   .res MAX_TYPEDEFS
@@ -8797,6 +9082,9 @@ as_jsr_pre_len = *-as_jsr_pre
 as_phb: .byte " phb", 10
 as_phb_len = *-as_phb
 
+as_sep10: .byte " sep #$10", 10      ; D220: X 8-bit for the DBR pull
+as_sep10_len = *-as_sep10
+
 as_plb: .byte " plb", 10
 as_plb_len = *-as_plb
 
@@ -8916,6 +9204,8 @@ as_lda_absx2: .byte " lda a:$0002,x", 10
 as_lda_absx2_len = *-as_lda_absx2
 as_ldx0: .byte " ldx #$0000", 10
 as_ldx0_len = *-as_ldx0
+as_and7fff: .byte " and #$7FFF", 10   ; D220: untag a stack pointer
+as_and7fff_len = *-as_and7fff
 as_ldx_ffff: .byte " ldx #$FFFF", 10
 as_ldx_ffff_len = *-as_ldx_ffff
 as_bcc_pre: .byte " bcc Lc"
@@ -9016,6 +9306,8 @@ as_word0: .byte " .word 0", 10
 as_word0_len = *-as_word0
 as_word_pre: .byte " .word "
 as_word_pre_len = *-as_word_pre
+as_dword_pre: .byte " .dword "
+as_dword_pre_len = *-as_dword_pre
 as_res_pre: .byte " .res "
 as_res_pre_len = *-as_res_pre
 as_uscore: .byte "_"
