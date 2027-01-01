@@ -4025,7 +4025,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   bank-0 staging only for syscalls, and address `PROC_NEW`'s 112-byte child
   argument area and silent truncation before raising the limit safely.
 
-## D214 — Phase 4.5 prototype: load-time bank patch list (TLV type-3) unblocks far calls on relocatable single-bank images (2027-01-01)
+## D214 — Phase 4.5 prototype: load-time bank patch list (TLV type-3) unblocks far calls on relocatable single-bank images (2027-01-01, PR #122)
 
 - Choice: executed the Phase 4.5 unblock instead of 4.4c. Correction to the
   D213 note: default 24-bit data pointers hit the SAME absolute-bank encoding
