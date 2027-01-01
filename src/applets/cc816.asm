@@ -202,6 +202,8 @@ detect_far:
         lda $00,x
         cmp #'f'
         beq df_lowf
+        cmp #'n'
+        beq df_lown
         cmp #'F'
         bne df_no_8
         inx
@@ -219,6 +221,16 @@ df_lowf:
         rep #$30
         lda #1
         sta far_mode & $ffff
+        bra df_no_8
+df_lown:
+        inx
+        lda $00,x
+        bne df_no_8
+        rep #$30
+        stz call_far & $ffff           ; -n: explicit near calls + near
+        stz far_mode & $ffff           ; branches; byte-identical to the
+        bra df_no_8                    ; current default, and still near after
+                                       ; any future default flip (D216 goldens)
 df_no_8:
         rep #$30
 df_no:
@@ -6052,11 +6064,11 @@ emit_far_branch:
         sta x_target & $ffff
         lda far_seq & $ffff
         inc far_seq & $ffff
-        sta x_skip & $ffff
-        ldx x_invptr & $ffff
-        ldy x_invlen & $ffff
-        jsr write_out
-        lda x_skip & $ffff
+        sta x_fskip & $ffff       ; D216: private cell -- x_skip is live in
+        ldx x_invptr & $ffff      ; callers (emit_sext, do-while) across
+        ldy x_invlen & $ffff      ; emit_branch_id; clobbering it emitted
+        jsr write_out             ; duplicate Lc labels in far mode
+        lda x_fskip & $ffff
         jsr emit_dec16
         ldx #(as_crlf & $ffff)
         ldy #as_crlf_len
@@ -6066,7 +6078,7 @@ emit_far_branch:
         ldx #(as_far_lbl_pre & $ffff)
         ldy #as_far_lbl_pre_len
         jsr write_out
-        lda x_skip & $ffff
+        lda x_fskip & $ffff
         jsr emit_dec16
         ldx #(as_colon & $ffff)
         ldy #as_colon_len
@@ -8562,6 +8574,9 @@ x_end:       .word 0
 x_else:      .word 0
 x_no:        .word 0
 x_skip:      .word 0
+x_fskip:     .word 0               ; D216: emit_far_branch private skip id
+                                     ; (x_skip is live in callers across
+                                     ; emit_branch_id -- do not clobber)
 far_mode:    .word 0
 far_seq:     .word 0
 call_far:    .word 0               ; D210: -F flag: uniform JSL/RTL C calls

@@ -4108,3 +4108,36 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   set default call_far=1, ca65 -t none -I src/include + ld65 -C
   src/applets/applet.cfg + mko65.py 0x0000 4096 0) and drivers
   /tmp/p45/flipdry.js, /tmp/p45/datatest.js (boot D is the committed form).
+
+## D216 — cc816 far-branch duplicate-label bug fixed at root cause (x_skip clobber); `-n` near flag added (2027-01-01)
+
+- Root cause: `emit_far_branch` stored its far-escape skip id in the shared
+  `x_skip` cell, clobbering callers that hold live label ids there across
+  `emit_branch_id` — `emit_sext` (long compares) and the do-while statement.
+  In `-f`/`-F` mode the subsequent `emit_label_here` defined `Lc<far_seq>:`
+  instead of `Lc<target>:`, yielding duplicate Lc labels (asm816 "duplicate
+  label LC36") plus undefined targets. Near mode never touched x_skip, so
+  only far output was affected; asm816 diagnosed correctly and was not the
+  buggy component.
+- Fix: private `x_fskip` cell for emit_far_branch (3 uses). Audited the
+  other shared cells (x_target/x_invptr/x_invlen only used inside the branch
+  routines; emit_jmp/emit_label_here/emit_dec16 clobber only tmp_* which
+  call sites already document). cc816 tlen 37,082 -> 37,105 B (12,047 B free
+  at $C000 — above the 8,192 B gate).
+- `-n` flag (detect_far df_lown): explicit near calls+branches
+  (stz call_far/far_mode), cmp-identical to the current default and still
+  near after any future default flip — the golden-protection mechanism.
+- Verification: t06capp.c -F compile+assemble clean (was duplicate LC36);
+  host .s analysis 320 defs / 0 dups / 0 undefined refs. Fleet -F all clean:
+  nm.c, wc.c, make.c (998M steps), grep.c, ed.c (634M steps) — cc816 and
+  asm816 both exit 0. Near output cmp-identical pre/post fix; -n cmp-identical
+  to default. tests/input/t07farsingle.c extended with do-while + long
+  compare (the two fixed paths) so t07farlibc boot C guards the fix
+  end-to-end (R=42 through patched JSL sites). build.sh once (fsck clean);
+  t05cc, t05cpp(+stream), t05asm, t06capp, t06ed, t07farlibc (4 boots) PASS.
+- Flip blocker status: (2) far-branch duplicate labels RESOLVED; (1) golden
+  policy open (`-n` ready); (3) ed far size vs $C000 unmeasured (near
+  ed.x65 ~29 KB, likely fits); (4) 24-bit pointer default unchanged/large.
+- Manual drivers left in /tmp/p45: repro.js (dup-label repro/analyzer),
+  fleet.js, bootB.js (per-file -F compile+assemble with step budget),
+  bootA.js (pre-fix near cmp), runext.js.
