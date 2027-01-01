@@ -4389,3 +4389,45 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   trampolines), tests/input/t07farheap.c, tests/input/t07farheap.asm,
   tests/t07farheap.js, doc/cc816.MD, doc/phase4-jsl-24bit-abi.MD,
   src/LEDGER.md.
+
+## D222 — Phase 4 close-out: opt-in `__far` dogfood (far struct `p->m`), `saw_far` caveat documented in ld816(1), go/no-go (2027-01-01, PR #140)
+
+- Dogfood: `tests/input/t07farheap.c` now also exercises far struct member
+  access — a global `__far struct point *fpt` (prefix-star, so the packed
+  aux carries elem TY_STRUCT | index<<4) with `fpt->x`/`fpt->y` writes and
+  reads through the D210 `paae` far path (`emit_fptr_plus_imm` +
+  `_fstore_word`/`_fderef_word`), re-verified after the MEM_FREAD/WRITE
+  bounce. `point` is deliberately struct index 1 (after `dummy`), so the
+  test discriminates the D221 prefix-star aux fix: with the aux dropped the
+  member lookup would search struct 0 and fail at compile time. Combined
+  with the existing checks this one image now covers `*p = v` char+word
+  stores, far `p->m` read+write, string-literal and `&global` far
+  initializers, near→far conversion, far pointer arithmetic, and the
+  MEM_SBRK/MEM_FREAD/MEM_FWRITE descriptor producer — R=42, patch count 5
+  (4 TEXT + 1 DATA), exit_sweep clean (MEMBIT back to post-reset baseline).
+- Docs: the `saw_far` `-n` caveat is now stated in both cc816(1)
+  ("Far-pointer limits", D221) and ld816(1) (new "saw_far gate" paragraph:
+  site collection requires a far-call-tagged input module, so `.dword`
+  initializers in `-n` near-call images keep bank byte 0 — use runtime
+  DBR-based assignment there).
+- Regression sweep (targeted, no rebuild.sh): t07farheap, t07farlibc,
+  t06ed, t06capp, t09fmt, t05cpp (+stream), t05cc (990 console bytes
+  byte-exact, `-n` pinned — zero golden churn) all PASS. No toolchain
+  source changed in this entry (test inputs + docs only).
+- Close-out go/no-go: **GO** to mark Phase 4 opt-in `__far` complete.
+  Every planned opt-in capability works end-to-end on target with
+  exit_sweep clean and zero golden churn; remaining limits (`*ident = v`
+  form only, no far-to-far pointers, no `__far` arrays/long elements,
+  byte-granular arithmetic, struct indexes <= 15, the `-n` initializer
+  caveat) are documented and acceptable for an opt-in feature.
+  **NO-GO on the default 24-bit pointer flip — shelve it** (D219 audit
+  stands): it is an invasive ABI break (type-size cascade through frames,
+  structs, libc/crt0 wrappers and fleet DATA layouts, plus a near-pointer
+  escape flag to protect pinned goldens) with no concrete consumer need —
+  every fleet applet fits bank 0 today (ed 18,982 B free at $C000) and the
+  opt-in path already delivers far addressing where needed. Revisit only
+  if an applet genuinely needs >64 KiB of addressable data. Small
+  follow-ups (not blockers): promote the t07farheap far-heap helper into
+  src/libc, and support `*(expr) = v` store forms.
+- Files: tests/input/t07farheap.c, tests/t07farheap.js, doc/ld816.MD,
+  src/LEDGER.md.
