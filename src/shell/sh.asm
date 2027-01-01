@@ -509,6 +509,7 @@ emit1:  pha
 exec_line:
         sep #$20
         ldy #0
+        ldx #0
 ex_skip: lda linebuf & $ffff,y
         beq ex_cd
         cmp #' '
@@ -520,11 +521,12 @@ ex_c:   lda linebuf & $ffff,y
         beq ex_cd
         cmp #'#'                ; full-line / end-of-line comment
         beq ex_cd
+        cpx #61
+        bcs ex_capacity_8
         sta LINE_DP,x           ; dp,X
         inx
         iny
-        cpx #61
-        bne ex_c
+        bra ex_c
 ex_cd:  lda #0
         sta LINE_DP,x
         rep #$30
@@ -533,7 +535,17 @@ ex_cd:  lda #0
         jsr chk_if              ; if pipeline { } [else { }]
         bcs ex_if
         jsr expand_line         ; $name expansion before tokenizing (ledger D40)
+        bcs ex_capacity
         bra exec_dp
+ex_capacity_8:
+        rep #$30
+ex_capacity:
+        lda #2
+        sta lastst & $ffff
+        ldx #(errcap & $ffff)
+        ldy #errcaplen
+        cop #IO_WRITE
+        rts
 ex_for: jsr do_for
         rts
 ex_if:  jsr do_if
@@ -1003,6 +1015,7 @@ expand_line:
         stz wlen & $ffff        ; current word length (wbuf write idx)
         stz wglb & $ffff        ; current word has an unquoted glob char
         stz outlen & $ffff      ; globuf write idx
+        stz expover & $ffff
         stz dq & $ffff
         stz sq & $ffff
         sep #$30                ; 8-bit A and X/Y for the whole scan
@@ -1056,7 +1069,16 @@ xl_emit: lda LINE_DP,x         ; reload: the compare branches above clobber A
 xl_nx:  inx
         bra xl_l
 xl_flush:
+        lda expover & $ffff
+        bne xl_over_8
         jsr flush_word
+        rep #$30
+        lda expover & $ffff
+        bne xl_over
+        lda outlen & $ffff
+        cmp #62
+        bcs xl_over
+        sep #$30
         ; copy globuf -> LINE_DP (cap 61: DP $02-$3F layout)
         ldx #0
 xl_c:   cpx outlen & $ffff
@@ -1070,6 +1092,14 @@ xl_c:   cpx outlen & $ffff
 xl_cd:  lda #0
         sta LINE_DP,x
         rep #$30
+        clc
+        rts
+xl_over:
+        sec
+        rts
+xl_over_8:
+        rep #$30
+        sec
         rts
 
 ; wput: append A (low byte) to wbuf, bump wlen, capped at WBUF_MAX so wlen
@@ -1078,10 +1108,15 @@ xl_cd:  lda #0
 wput:   phy
         ldy wlen & $ffff
         cpy wmax & $ffff
-        bcs wp_d                ; wbuf full: drop the byte
+        bcs wp_over
         sta wbuf & $ffff,y
         iny
         sty wlen & $ffff
+        bra wp_d
+wp_over:
+        sep #$20
+        lda #1
+        sta expover & $ffff
 wp_d:   ply
         rts
 
@@ -1093,6 +1128,12 @@ flush_word:
         sep #$30
         lda wlen & $ffff
         beq fw_e
+        cmp #62
+        bcc fw_fit
+        lda #1
+        sta expover & $ffff
+        bra fw_clr
+fw_fit:
         lda noglob & $ffff
         bne fw_emit             ; let/test line: never glob
         lda wglb & $ffff
@@ -1126,6 +1167,8 @@ gput:   sta gchr & $ffff        ; save char (lo byte is what gets stored)
         plx
         rts
 gp_d:   rep #$30
+        lda #1
+        sta expover & $ffff
         plx
         rts
 
@@ -2061,9 +2104,15 @@ df_bend2:
         phy
         rep #$30
         jsr expand_line
+        bcs df_cap
         jsr exec_dp
         sep #$20
         ply
+        bra df_bnext
+df_cap: jsr ex_capacity
+        sep #$20
+        ply
+        rts
 df_bnext:
         lda forbuf & $ffff,y
         beq df_bdone
@@ -4146,6 +4195,7 @@ xcur:    .word 0
 wglb:    .word 0
 noglob:  .word 0               ; set by set_noglob for let/test lines
 outlen:  .word 0
+expover: .word 0
 dq:      .word 0
 sq:      .word 0
 pnum:    .word 0
@@ -4211,6 +4261,8 @@ errnf:   .byte "sh: no such dir",13,10
 errnflen = *-errnf
 errsyn:  .byte "sh: syntax error",13,10
 errsynlen = *-errsyn
+errcap:  .byte "sh: command line too long",13,10
+errcaplen = *-errcap
 msg_pipe_trace: .byte "sh: pipe trace",13,10
 msg_pipe_trace_len = *-msg_pipe_trace
 perr1:   .byte "sh: cannot open "
