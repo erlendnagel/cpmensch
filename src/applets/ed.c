@@ -249,7 +249,11 @@ void load_file(char *path) {
         dirty = 1;
         return;
     }
-    cur = 0;
+    if (nlines > 0)
+        cur = nlines - 1;
+    else
+        cur = 0;
+
     dirty = 0;
     put_num(total);
     put_crlf();
