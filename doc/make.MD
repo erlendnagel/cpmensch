@@ -69,8 +69,8 @@ DIAGNOSTICS
 All diagnostics are written to standard error (fd 2), never standard output.
 
 EXAMPLE
-# Compiler selection remains a plain variable.
-CC = cc816 -f
+# Compiler selection remains a plain variable (D218: default far-call ABI).
+CC = cc816
 
 all: prog.x65
 

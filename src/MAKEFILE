@@ -1,6 +1,8 @@
-# Native tool selections.
+# Native tool selections. D218: cc816's default call ABI is far (JSL/RTL),
+# so C builds use the far crt0 and /lib/syscallfar.a65; pin CC = cc816 -n
+# (with near crt0 + /lib/syscall.a65) for legacy near-call images.
 CPP = cpp
-CC = cc816 -f
+CC = cc816
 AS = asm816
 LD = ld816
 
@@ -15,14 +17,14 @@ make.s: make.i
 make.o65: make.s
 	$(AS) < make.s > make.o65
 
-# Shared C runtime.
+# Shared C runtime (far-call variant, D218).
 crt0.s: /src/crt0.asm /include/syscalls.inc
-	$(CPP) -x asm -I /include -o crt0.s /src/crt0.asm
+	$(CPP) -x asm -D__FAR_CALLS -I /include -o crt0.s /src/crt0.asm
 crt0.o65: crt0.s
 	$(AS) < crt0.s > crt0.o65
 
-make.x65: crt0.o65 make.o65 /lib/syscall.a65
-	$(LD) crt0.o65 make.o65 /lib/syscall.a65 > make.x65
+make.x65: crt0.o65 make.o65 /lib/syscallfar.a65
+	$(LD) crt0.o65 make.o65 /lib/syscallfar.a65 > make.x65
 
 # Grep uses the same runtime and header dependencies.
 grep.i: /src/grep.c /include/errno.h /include/fcntl.h /include/syscalls.h
@@ -31,5 +33,5 @@ grep.s: grep.i
 	$(CC) < grep.i > grep.s
 grep.o65: grep.s
 	$(AS) < grep.s > grep.o65
-grep.x65: crt0.o65 grep.o65 /lib/syscall.a65
-	$(LD) crt0.o65 grep.o65 /lib/syscall.a65 > grep.x65
+grep.x65: crt0.o65 grep.o65 /lib/syscallfar.a65
+	$(LD) crt0.o65 grep.o65 /lib/syscallfar.a65 > grep.x65

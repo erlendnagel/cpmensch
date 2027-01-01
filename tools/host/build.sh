@@ -71,10 +71,7 @@ for a in src/applets/*.c; do
     exit 1
   fi
   APPLETS="$APPLETS $n=build/$n.x65"
-  case "$n" in
-    wc) CAPPS="$CAPPS $n:far=$a" ;;
-    *)  CAPPS="$CAPPS $n=$a" ;;
-  esac
+  CAPPS="$CAPPS $n=$a"
 done
 node tools/host/build-c-applets.js $CAPPS
 node tools/host/build-make.js
@@ -298,7 +295,7 @@ CMDEOF
 # tests/input/t05cc.c through cc816 -> asm816 -> ld816 (with libc crt0),
 # run the linked image, echo $? (console input ring is ~62 B per line).
 cat > build/t05cc.cmd <<'CMDEOF'
-cc816 < /tmp/t05cc.c > /tmp/t.s
+cc816 -n < /tmp/t05cc.c > /tmp/t.s
 crc32 /tmp/t.s
 asm816 < /tmp/t.s > /tmp/t.o65
 cpp -x asm -I /include -o /tmp/crt0.s /src/libc_crt0.asm
@@ -307,35 +304,35 @@ ld816 /tmp/crt0.o65 /tmp/t.o65 > /o
 cp /o /bin/tc.x65
 tc
 echo $?
-cc816 < /tmp/t05cb.c > /tmp/t2.s
+cc816 -n < /tmp/t05cb.c > /tmp/t2.s
 crc32 /tmp/t2.s
 asm816 < /tmp/t2.s > /tmp/t2.o65
 ld816 /tmp/crt0.o65 /tmp/t2.o65 > /o
 cp /o /bin/tc2.x65
 tc2
 echo $?
-cc816 < /tmp/t05cd.c > /tmp/t3.s
+cc816 -n < /tmp/t05cd.c > /tmp/t3.s
 crc32 /tmp/t3.s
 asm816 < /tmp/t3.s > /tmp/t3.o65
 ld816 /tmp/crt0.o65 /tmp/t3.o65 > /o
 cp /o /bin/tc3.x65
 tc3
 echo $?
-cc816 < /tmp/t05ce.c > /tmp/t4.s
+cc816 -n < /tmp/t05ce.c > /tmp/t4.s
 crc32 /tmp/t4.s
 asm816 < /tmp/t4.s > /tmp/t4.o65
 ld816 /tmp/crt0.o65 /tmp/t4.o65 > /o
 cp /o /bin/tc4.x65
 tc4
 echo $?
-cc816 < /tmp/t05cf.c > /tmp/t6.s
+cc816 -n < /tmp/t05cf.c > /tmp/t6.s
 crc32 /tmp/t6.s
 asm816 < /tmp/t6.s > /tmp/t6.o65
 ld816 /tmp/crt0.o65 /tmp/t6.o65 > /o
 cp /o /bin/tc6.x65
 tc6
 echo $?
-cc816 < /tmp/t05cg.c > /tmp/t7.s
+cc816 -n < /tmp/t05cg.c > /tmp/t7.s
 echo C$?
 crc32 /tmp/t7.s
 asm816 < /tmp/t7.s > /tmp/t7.o65
@@ -345,7 +342,7 @@ echo L$?
 cp /o /bin/tc7.x65
 tc7
 echo $?
-cc816 < /tmp/t05ch.c > /tmp/t8.s
+cc816 -n < /tmp/t05ch.c > /tmp/t8.s
 echo C$?
 crc32 /tmp/t8.s
 asm816 < /tmp/t8.s > /tmp/t8.o65
@@ -355,7 +352,7 @@ echo L$?
 cp /o /bin/tc8.x65
 tc8
 echo $?
-cc816 < /tmp/t05ci.c > /tmp/t9.s
+cc816 -n < /tmp/t05ci.c > /tmp/t9.s
 echo C$?
 crc32 /tmp/t9.s
 asm816 < /tmp/t9.s > /tmp/t9.o65
@@ -365,7 +362,7 @@ echo L$?
 cp /o /bin/tc9.x65
 tc9
 echo $?
-cc816 < /tmp/t05cj.c > /tmp/t10.s
+cc816 -n < /tmp/t05cj.c > /tmp/t10.s
 echo C$?
 crc32 /tmp/t10.s
 asm816 < /tmp/t10.s > /tmp/t10.o65
@@ -375,7 +372,7 @@ echo L$?
 cp /o /bin/tc10.x65
 tc10
 echo $?
-cc816 < /tmp/t05ck.c > /tmp/t11.s
+cc816 -n < /tmp/t05ck.c > /tmp/t11.s
 echo C$?
 crc32 /tmp/t11.s
 asm816 < /tmp/t11.s > /tmp/t11.o65
@@ -385,17 +382,17 @@ echo L$?
 cp /o /bin/tc11.x65
 tc11
 echo $?
-cc816 < /tmp/t05cl.c > /tmp/invalid.s
+cc816 -n < /tmp/t05cl.c > /tmp/invalid.s
 echo X$?
-cc816 < /tmp/t05cm.c > /tmp/invalid.s
+cc816 -n < /tmp/t05cm.c > /tmp/invalid.s
 echo X$?
-cc816 < /tmp/t05cn.c > /tmp/invalid.s
+cc816 -n < /tmp/t05cn.c > /tmp/invalid.s
 echo X$?
-cc816 < /tmp/t05co.c > /tmp/invalid.s
+cc816 -n < /tmp/t05co.c > /tmp/invalid.s
 echo X$?
-cc816 < /tmp/t05cp.c > /tmp/invalid.s
+cc816 -n < /tmp/t05cp.c > /tmp/invalid.s
 echo X$?
-cc816 < /tmp/t05cq.c > /tmp/t12.s
+cc816 -n < /tmp/t05cq.c > /tmp/t12.s
 echo C$?
 asm816 < /tmp/t12.s > /tmp/t12.o65
 echo A$?
@@ -404,7 +401,7 @@ echo L$?
 cp /o /bin/tc12.x65
 tc12
 echo $?
-cc816 < /tmp/t05stream.c > /tmp/t13.s
+cc816 -n < /tmp/t05stream.c > /tmp/t13.s
 echo B$?
 asm816 < /tmp/t13.s > /tmp/t13.o65
 echo A$?
@@ -413,7 +410,7 @@ echo L$?
 cp /o /bin/tc13.x65
 tc13
 echo $?
-cat /tmp/t05cs.c | cc816 > /tmp/t14.s
+cat /tmp/t05cs.c | cc816 -n > /tmp/t14.s
 echo P$?
 asm816 < /tmp/t14.s > /tmp/t14.o65
 echo A$?
@@ -422,7 +419,7 @@ echo L$?
 cp /o /bin/tc14.x65
 tc14
 echo $?
-cc816 < /tmp/t05cs.c | cat > /tmp/t15.s
+cc816 -n < /tmp/t05cs.c | cat > /tmp/t15.s
 echo P$?
 asm816 < /tmp/t15.s > /tmp/t15.o65
 echo A$?
@@ -431,7 +428,7 @@ echo L$?
 cp /o /bin/tc15.x65
 tc15
 echo $?
-cat /tmp/t05cs.c | cc816 | cat > /tmp/t16.s
+cat /tmp/t05cs.c | cc816 -n | cat > /tmp/t16.s
 echo D$?
 asm816 < /tmp/t16.s > /tmp/t16.o65
 echo A$?
@@ -440,7 +437,7 @@ echo L$?
 cp /o /bin/tc16.x65
 tc16
 echo $?
-cc816 < /tmp/t05cv.c > /tmp/t17.s
+cc816 -n < /tmp/t05cv.c > /tmp/t17.s
 echo C$?
 asm816 < /tmp/t17.s > /tmp/t17.o65
 echo A$?
@@ -449,15 +446,15 @@ echo L$?
 cp /o /bin/tc17.x65
 tc17
 echo $?
-cc816 < /tmp/t05oversize.c > /tmp/invalid.s
+cc816 -n < /tmp/t05oversize.c > /tmp/invalid.s
 echo O$?
-cc816 < /tmp/t05cr.c > /tmp/invalid.s
+cc816 -n < /tmp/t05cr.c > /tmp/invalid.s
 echo X$?
-cc816 < /tmp/t05ct.c > /tmp/invalid.s
+cc816 -n < /tmp/t05ct.c > /tmp/invalid.s
 echo X$?
-cc816 < /tmp/t05cu.c > /tmp/invalid.s
+cc816 -n < /tmp/t05cu.c > /tmp/invalid.s
 echo X$?
-cc816 < /tmp/t05cw.c > /tmp/invalid.s
+cc816 -n < /tmp/t05cw.c > /tmp/invalid.s
 echo X$?
 echo DONE
 CMDEOF
@@ -465,7 +462,7 @@ CMDEOF
 # argc/argv (crt0 relocates the argv strings into the image bank, string.asm
 # provides _strlen), run `argt alpha beta`: must print argc=3/alpha/beta, exit 0.
 cat > build/t06arg.cmd <<'CMDEOF'
-cc816 < /tmp/argt.c > /tmp/a.s
+cc816 -n < /tmp/argt.c > /tmp/a.s
 echo C$?
 asm816 < /tmp/a.s > /tmp/a.o65
 echo A$?
@@ -486,7 +483,7 @@ echo E$?
 echo DONE
 CMDEOF
 cat > build/t06syscall.cmd <<'CMDEOF'
-cc816 < /tmp/t06syscall.c > /tmp/sc.s
+cc816 -n < /tmp/t06syscall.c > /tmp/sc.s
 echo C$?
 asm816 < /tmp/sc.s > /tmp/sc.o65
 echo A$?
@@ -499,7 +496,7 @@ cp /o /bin/sct.x65
 echo K$?
 sct
 echo E$?
-cc816 < /tmp/t06sysproc.c > /tmp/sp.s
+cc816 -n < /tmp/t06sysproc.c > /tmp/sp.s
 echo B$?
 asm816 < /tmp/sp.s > /tmp/sp.o65
 echo F$?
@@ -509,7 +506,7 @@ cp /o /bin/spt.x65
 echo H$?
 spt
 echo J$?
-cc816 < /tmp/t06sysipc.c > /tmp/si.s
+cc816 -n < /tmp/t06sysipc.c > /tmp/si.s
 echo M$?
 asm816 < /tmp/si.s > /tmp/si.o65
 echo N$?
@@ -519,7 +516,7 @@ cp /o /bin/sit.x65
 echo P$?
 sit
 echo Q$?
-cc816 < /tmp/t06syschild.c > /tmp/ch.s
+cc816 -n < /tmp/t06syschild.c > /tmp/ch.s
 echo T$?
 asm816 < /tmp/ch.s > /tmp/ch.o65
 echo U$?
@@ -527,7 +524,7 @@ ld816 /tmp/crt0.o65 /tmp/ch.o65 > /o
 echo V$?
 cp /o /bin/chd.x65
 echo W$?
-cc816 < /tmp/t06sysargv.c > /tmp/sv.s
+cc816 -n < /tmp/t06sysargv.c > /tmp/sv.s
 echo X$?
 asm816 < /tmp/sv.s > /tmp/sv.o65
 echo Y$?
@@ -537,7 +534,7 @@ cp /o /bin/svt.x65
 echo D$?
 svt
 echo S$?
-cc816 < /tmp/t06sysbound.c > /tmp/sb.s
+cc816 -n < /tmp/t06sysbound.c > /tmp/sb.s
 echo B$?
 asm816 < /tmp/sb.s > /tmp/sb.o65
 echo F$?

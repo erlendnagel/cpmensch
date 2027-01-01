@@ -9,28 +9,34 @@ const { Machine, loadIncludes } = require(path.join(root, "emu/mensch.js"));
 const { readFile } = require("./hd6fs-read.js");
 
 if (process.argv.length < 4 || process.argv.length > 5 ||
-    (process.argv.length === 5 && process.argv[4] !== "--far")) {
-  throw new Error("usage: build-c-applet.js <source.c> <output.x65> [--far]");
+    (process.argv.length === 5 && process.argv[4] !== "--near")) {
+  throw new Error("usage: build-c-applet.js <source.c> <output.x65> [--near]");
 }
 const source = path.resolve(process.argv[2]);
 const output = path.resolve(process.argv[3]);
-const far = process.argv.length === 5;
+// D218: cc816's default call ABI is now far (JSL/RTL), so the default build
+// uses the far crt0 (-D__FAR_CALLS) and /lib/syscallfar.a65; --near pins the
+// legacy near-call convention (cc816 -n, near crt0, /lib/syscall.a65).
+const near = process.argv.length === 5;
 const maxSteps = Number(process.env.APPLET_BUILD_MAX_STEPS || 3000000000);
 const work = fs.mkdtempSync(path.join(root, "build/c-applet-"));
 try {
   const cmd = path.join(work, "build.cmd");
   const image = path.join(work, "build.img");
   fs.writeFileSync(cmd, [
-    "cpp -x c -I /include -o /tmp/input.i /src/input.c",
+    "cd /tmp",
+    "cpp -x c -I /include -o input.i /src/input.c",
     "echo P$?",
-    far ? "cc816 -f < /tmp/input.i > /tmp/input.s" : "cc816 < /tmp/input.i > /tmp/input.s",
+    near ? "cc816 -n < input.i > input.s" : "cc816 < input.i > input.s",
     "echo C$?",
-    "asm816 < /tmp/input.s > /tmp/input.o65",
+    "asm816 < input.s > input.o65",
     "echo A$?",
-    "cpp -x asm -I /include -o /tmp/crt0.s /src/crt0.asm",
-    "asm816 < /tmp/crt0.s > /tmp/crt0.o65",
+    near ? "cpp -x asm -I /include -o crt0.s /src/crt0.asm"
+         : "cpp -x asm -D__FAR_CALLS -I /include -o crt0.s /src/crt0.asm",
+    "asm816 < crt0.s > crt0.o65",
     "echo R$?",
-    "ld816 /tmp/crt0.o65 /tmp/input.o65 /lib/syscall.a65 > /o",
+    near ? "ld816 crt0.o65 input.o65 /lib/syscall.a65 > /o"
+         : "ld816 crt0.o65 input.o65 /lib/syscallfar.a65 > /o",
     "echo L$?",
     "echo CBUILDEND",
     "",
@@ -39,7 +45,9 @@ try {
     "bin/main.x65=build/sh.x65", "bin/sh.x65=build/sh.x65",
     "bin/cc816.x65=build/cc816.x65", "bin/asm816.x65=build/asm816.x65",
     "bin/cpp.x65=build/cpp.x65", "bin/ld816.x65=build/ld816.x65", `src/input.c=${source}`,
-    "src/crt0.asm=src/libc/crt0.asm", "lib/syscall.a65=build/syscall.a65",
+    "src/crt0.asm=src/libc/crt0.asm",
+    near ? "lib/syscall.a65=build/syscall.a65"
+         : "lib/syscallfar.a65=build/syscallfar.a65",
     "include/errno.h=src/include/errno.h", "include/fcntl.h=src/include/fcntl.h",
     "include/heap.h=src/include/heap.h", "include/heap.c=src/include/heap.c",
     "include/buf.h=src/include/buf.h", "include/buf.c=src/include/buf.c",

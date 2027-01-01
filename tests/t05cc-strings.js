@@ -15,7 +15,7 @@ try {
   const image = path.join(work, "test.img");
   fs.writeFileSync(source, 'int main(void) { char *p; p = ""; p = "\\n"; p = "\\\\"; p = "\\\""; p = "\\t"; p = "\\0"; return (39 / 4) + (39 % 4); }\n');
   fs.writeFileSync(cmd, [
-    "cc816 < /src/input.c > /tmp/input.s", "echo C$?",
+    "cc816 -n < /src/input.c > /tmp/input.s", "echo C$?",
     "asm816 < /tmp/input.s > /tmp/input.o65", "echo A$?",
     "cpp -x asm -I /include -o /tmp/crt0.s /src/crt0.asm",
     "asm816 < /tmp/crt0.s > /tmp/crt0.o65", "echo R$?",
