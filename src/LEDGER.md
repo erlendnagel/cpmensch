@@ -4640,3 +4640,52 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Files: src/applets/ld816.c (new), tools/host/diffld.js (new),
   tools/host/build.sh (SKIP_C_WIP), doc/selfhost-c-port.MD (section 9),
   src/LEDGER.md.
+
+## D227 — True 8-bit char in cc816 (oracle) + pa_arr_as sub_ty root-cause fix (2027-01-01)
+
+- Task: make char true 8-bit in src/applets/cc816.asm before starting
+  the cc816.c port, with parity checks and the 8,192 B bank-0 headroom
+  gate; preserve D214/D215 li_patch, MEM_FREAD/MEM_FWRITE, exit_sweep
+  and -n call-ABI behavior; no default 24-bit pointers, no *(expr) = v,
+  no cc816.c port code bundled.
+- Audit findings: scalar char (TY_CHAR) was stored as a 2-byte word in
+  frames/DATA (emit_gvar_scalar `.word 0`, pd_scok5/skip_decl `lda #2`,
+  `.word` initializers masked to 8 bits); array elements and pointer
+  derefs were already true 8-bit (_deref_char zero-extended,
+  _store_char byte); return and call-arg paths already zero-extended
+  TY_CHAR (ps_retzero, pca_zero_extend) — so zero-extension is the
+  established char promotion. Params use get_var_size (hardcoded 2 for
+  scalars) so the call ABI is untouched by slot changes.
+- Change: 1-byte scalar char slots in both declaration passes
+  (parse_decl pd_scok5 + skip_decl sd_sc2), `.byte` global slots and
+  initializers (emit_gvar_scalar, egd_init_scalar via existing
+  as_byte_pre + new as_byte0), zero-extended byte loads and truncating
+  byte stores dispatched centrally in emit_load_var/emit_store_var
+  (locals via slot_off16+emit_fp_plus+emit_deref_char_b0 /
+  emit_sta_at_char_b0; globals via emit_addr_global+emit_deref_char /
+  emit_addr_global+tax+pla+emit_sta_at_char — all pre-existing
+  emitters). Struct char members: get_type_size(TY_CHAR)=1, member
+  offsets align UP (align-down overlapped members once offsets could be
+  odd — caught by the probe), total struct size rounded up to even,
+  member load/store dispatch to the byte helpers in pp_member,
+  pp_arrow, pame_*, paae_* with fm_ty preserved across the rhs parse.
+- Root-cause fix: pa_arr_as read sub_ty/sub_glob AFTER parsing the rhs,
+  so any rhs array subscript clobbered the store-width dispatch (the
+  D226 "RHS-typed store" truncation). Both cells are now preserved
+  across parse_assign; array stores follow the destination element
+  type. This makes ld816.c's D226 int-local word-assembly workaround
+  redundant (retained, harmless).
+- Headroom: cc816.x65 tlen 38,429 -> 38,826 B (+397 B), 10,326 B free
+  at $C000 — above the 8,192 B gate; no func_names/src_buf offload.
+- Verification: targeted on-target probe 16/16 expected bytes
+  (truncation 300->44, zero-extension 200 stays 200, char param low
+  byte, int array <- char-derived expr full word, char array <- int
+  truncates, struct char members byte-accessed with int neighbour
+  intact); cppc.x65 and ld816c.x65 rebuilt with the new compiler are
+  byte-identical to the old-compiler builds (cmp); diffcpp.js 24/24;
+  diffld.js 19/19 (incl. high-byte tlen/dlen cases); regressions
+  t09fmt, t05ld, t07farlibc, t07farheap, t06ed, t06capp, t06stackptr,
+  t05cpp, t05cpp-stream, t05cc all PASS with byte-exact consoles — no
+  golden refreshes needed; t05struct.c compiles/links cleanly.
+- Files: src/applets/cc816.asm, doc/cc816.MD (char type entry),
+  doc/selfhost-c-port.MD (section 10), src/LEDGER.md.

@@ -111,7 +111,7 @@ TOK_KW_FAR = 70
 
 ; var types
 TY_INT   = 1                     ; 2 bytes
-TY_CHAR  = 2                     ; scalar, stored as word (2 B) in frames/DATA
+TY_CHAR  = 2                     ; scalar, true 8-bit (D227): 1 B slot, zero-extended load
 TY_PCHAR = 3                     ; pointer to char (elem 1)
 TY_PINT  = 4                     ; pointer to int  (elem 2)
 TY_ACHAR = 5                     ; char array, var_aux = count
@@ -1166,7 +1166,11 @@ get_type_size:
         beq gts_aux
         cmp #TY_FARPTR
         beq gts_4               ; D210: far pointer cell = off u16 + bank u16
-        lda #2                  ; int, char, pointers: 2 bytes
+        cmp #TY_CHAR
+        beq gts_1               ; D227: true 8-bit scalar char
+        lda #2                  ; int, pointers: 2 bytes
+        rts
+gts_1:  lda #1
         rts
 gts_4:  lda #4
         rts
@@ -1335,7 +1339,8 @@ pss_ml: lda cur_tok & $ffff
         rts
 pss_mdone:
         jsr lexer_next_token    ; past '}'
-        ; store total size = cur_memb_off
+        ; store total size = cur_memb_off, rounded up to even (D227: char
+        ; members are 1 B; struct sizes must stay even for frame/param slots)
         lda cur_struct & $ffff
         asl a
         clc
@@ -1343,6 +1348,8 @@ pss_mdone:
         sta tmp_a & $ffff
         ldy #0
         lda cur_memb_off & $ffff
+        inc a
+        and #$FFFE
         sta (tmp_a & $ffff),y
         ; increment struct_cnt
         inc struct_cnt & $ffff
@@ -1395,8 +1402,10 @@ psm_ident:
         ldx #0                  ; aux = 0 for scalars
         jsr get_type_size
         sta tmp_b & $ffff       ; save member size
-        ; align offset to 2 bytes
+        ; align offset up to 2 bytes (D227: char members are 1 B, so
+        ; cur_memb_off can be odd — align-down would overlap members)
         lda cur_memb_off & $ffff
+        inc a
         and #$FFFE
         sta cur_memb_off & $ffff
         ; record member: index = memb_cnt
@@ -1699,7 +1708,15 @@ egd_label:
         ldx init_ty & $ffff
         cpx #TY_CHAR
         bne egd_scalar_value
-        and #$00FF
+        and #$00FF               ; D227: scalar char init is a single .byte
+        sta init_value & $ffff
+        ldx #(as_byte_pre & $ffff)
+        ldy #as_byte_pre_len
+        jsr write_out
+        lda init_value & $ffff
+        jsr emit_dec16
+        jsr emit_init_newline
+        bra egd_done
 egd_scalar_value:
         sta init_value & $ffff
         ldx #(as_word_pre & $ffff)
@@ -2135,10 +2152,17 @@ emit_gvar_scalar:
         jsr emit_sym_label
         lda cur_slot & $ffff
         jsr get_var_ty
+        cmp #TY_CHAR             ; D227: true 8-bit scalar char -> .byte slot
+        beq egs_char
         jsr is32ty
         bne egs_32
         ldx #(as_word0 & $ffff)
         ldy #as_word0_len
+        jsr write_out
+        bra egs_d
+egs_char:
+        ldx #(as_byte0 & $ffff)
+        ldy #as_byte0_len
         jsr write_out
         bra egs_d
 egs_32: ldx #(as_dword0 & $ffff)
@@ -2329,7 +2353,11 @@ sd_sc2: cmp #TY_LONG
         beq sd_sz4
         cmp #TY_FARPTR           ; D221: far cell = 4 bytes
         beq sd_sz4
+        cmp #TY_CHAR             ; D227: must match parse_decl pd_scok5
+        beq sd_sz1
         lda #2
+        bra sd_add
+sd_sz1: lda #1
         bra sd_add
 sd_sz4:  lda #4
 sd_add: clc
@@ -2552,7 +2580,11 @@ pd_scok5:
         beq pd_sz4
         cmp #TY_FARPTR           ; D221: far cell = [off u16][bank u16] = 4 B
         beq pd_sz4
+        cmp #TY_CHAR             ; D227: true 8-bit scalar char = 1 B slot
+        beq pd_sz1
         lda #2
+        bra pd_sz
+pd_sz1: lda #1
         bra pd_sz
 pd_sz4:  lda #1
         sta used_long & $ffff
@@ -3593,6 +3625,8 @@ pame_mfound:
         beq pame_16
         jmp fail_syntax
 pame_16:
+        lda fm_ty & $ffff          ; D227: keep member type across the rhs parse
+        pha                         ; (compiler stack; rhs member access reuses fm_ty)
         lda mem_slot & $ffff
         jsr get_var_glob
         bne pame_global_store
@@ -3605,7 +3639,13 @@ pame_16:
         jsr lexer_next_token        ; past '='
         jsr parse_assign            ; A = value
         jsr emit_plx                ; X = member address
+        pla                         ; A = saved fm_ty
+        cmp #TY_CHAR                ; D227: char member writes are single bytes
+        beq pame_local_char
         jsr emit_sta_at_word_b0     ; sta a:$0000,x
+        jmp pa_ok
+pame_local_char:
+        jsr emit_sta_at_char_b0     ; sep/sta a:$0000,x/rep
         jmp pa_ok
 pame_global_store:
         ; protect mem_slot + mem_off across the rhs parse
@@ -3619,8 +3659,25 @@ pame_global_store:
         sta mem_slot & $ffff
         pla
         sta mem_off & $ffff
+        pla                         ; A = saved fm_ty
+        cmp #TY_CHAR                ; D227
+        beq pame_global_char
         lda mem_slot & $ffff
         jsr emit_sta_global_member
+        jmp pa_ok
+pame_global_char:
+        ldx #(as_pha & $ffff)       ; runtime: save value
+        ldy #as_pha_len
+        jsr write_out
+        lda mem_slot & $ffff
+        jsr emit_addr_global_member ; A = &_name+off
+        ldx #(as_tax & $ffff)       ; X = address
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_pla & $ffff)       ; A = value
+        ldy #as_pla_len
+        jsr write_out
+        jsr emit_sta_at_char        ; jsr _store_char — byte store
         jmp pa_ok
 ; pa_arrow_check: cur = '->', might be p->member = expr (D156 Step D)
 ; Lookahead: consume '->', member IDENT, check for '='. If not an assignment,
@@ -3731,6 +3788,8 @@ paae_mfound:
         beq paae_16
         jmp fail_syntax
 paae_16:
+        lda fm_ty & $ffff          ; D227: keep member type across the rhs parse
+        pha                         ; (compiler stack; rhs member access reuses fm_ty)
         ; emit address computation before the rhs parse: load ptr, add offset
         lda mem_slot & $ffff
         jsr emit_load_var           ; A = ptr value (target runtime)
@@ -3747,7 +3806,13 @@ paae_16:
         jsr parse_assign            ; A = value (target stack balanced)
         jsr emit_plx                ; X = off
         jsr emit_ply                ; Y = bank
+        pla                         ; A = saved fm_ty (compiler stack)
+        cmp #TY_CHAR                ; D227: char member writes are single bytes
+        beq paae_far_char
         jsr emit_fstore_word        ; A=val, X=off, Y=bank
+        jmp pa_ok
+paae_far_char:
+        jsr emit_fstore_char        ; A=val, X=off, Y=bank — byte store
         jmp pa_ok
 paae_near:
         jsr emit_ptr_plus_imm       ; A = ptr + mem_off = &member
@@ -3757,7 +3822,13 @@ paae_near:
         jsr lexer_next_token        ; past '='
         jsr parse_assign            ; A = value (target stack balanced)
         jsr emit_plx                ; X = addr
+        pla                         ; A = saved fm_ty (compiler stack)
+        cmp #TY_CHAR                ; D227
+        beq paae_near_char
         jsr emit_sta_at_word        ; sta d:$0000,x (DBR)
+        jmp pa_ok
+paae_near_char:
+        jsr emit_sta_at_char        ; jsr _store_char — byte store (DBR)
         jmp pa_ok
 ; pa_cop: compound assignment  var op= rhs   (plain IDENT lhs only)
 pa_cop: lda cur_tok & $ffff
@@ -3949,7 +4020,15 @@ paar_cpd:
         ldx #(as_pha & $ffff)       ; push addr
         ldy #as_pha_len
         jsr write_out
+        lda sub_ty & $ffff          ; D227: preserve the LHS element type across
+        pha                         ; the rhs parse — rhs subscripts clobber
+        lda sub_glob & $ffff        ; sub_ty/sub_glob via emit_sub_addr
+        pha
         jsr parse_assign            ; A = value
+        pla
+        sta sub_glob & $ffff
+        pla
+        sta sub_ty & $ffff
         jsr emit_plx                ; X = addr
         lda sub_ty & $ffff
         cmp #TY_ACHAR
@@ -4685,6 +4764,9 @@ ppm_found:
         beq ppm_16
         jmp fail_syntax
 ppm_16:
+        lda expr_ty & $ffff
+        cmp #TY_CHAR             ; D227: char member reads are zero-extended bytes
+        beq ppm_char
         lda mem_slot & $ffff
         jsr get_var_glob
         bne ppm_global
@@ -4695,6 +4777,18 @@ ppm_global:
         ; emit "lda _name+offset & $ffff"
         lda mem_slot & $ffff
         jsr emit_lda_global_member
+        bra ppm_consume
+ppm_char:
+        lda mem_slot & $ffff
+        jsr get_var_glob
+        bne ppm_char_g
+        lda mem_slot & $ffff
+        jsr emit_local_member_addr
+        jmp emit_deref_char_b0   ; A = fp+off+member -> zero-extended byte
+ppm_char_g:
+        lda mem_slot & $ffff
+        jsr emit_addr_global_member
+        jmp emit_deref_char      ; A = &_name+off -> zero-extended byte
 ppm_consume:
         ; consume member name
         jsr lexer_next_token    ; past member IDENT
@@ -4774,11 +4868,22 @@ ppa_16:
         ; emit: load ptr value, add member offset, deref word
         lda mem_slot & $ffff
         jsr emit_load_var       ; A = ptr value (target runtime)
+        lda expr_ty & $ffff
+        cmp #TY_CHAR            ; D227: char member reads are zero-extended bytes
+        beq ppa_char
         lda mem_far & $ffff     ; D210: far member read
         beq ppa_near_emit
         jsr emit_fptr_plus_imm  ; A=off+mem_off, X=bank(+carry)
         jsr emit_fderef_word    ; A = member value (far)
         bra ppa_consume
+ppa_char:
+        lda mem_far & $ffff
+        beq ppa_char_near
+        jsr emit_fptr_plus_imm
+        jmp emit_fderef_char    ; A = zero-extended byte (far)
+ppa_char_near:
+        jsr emit_ptr_plus_imm
+        jmp emit_deref_char     ; A = zero-extended byte (DBR)
 ppa_near_emit:
         jsr emit_ptr_plus_imm   ; A = ptr + mem_off
         jsr emit_deref_word     ; A = member value (DBR)
@@ -5574,6 +5679,26 @@ emit_lda_global_member:
         jsr write_out
         pla
         rts
+; emit_addr_global_member: A=slot, mem_off=byte offset
+;   -> "lda #(_name+off & $ffff)" (D227: member address for byte access)
+emit_addr_global_member:
+        pha
+        ldx #(as_lda_imm_sym & $ffff)
+        ldy #as_lda_imm_sym_len
+        jsr write_out
+        pla
+        pha
+        jsr emit_name_slot
+        ldx #(as_plus & $ffff)
+        ldy #as_plus_len
+        jsr write_out
+        lda mem_off & $ffff
+        jsr emit_dec16
+        ldx #(as_sym_post & $ffff)
+        ldy #as_sym_post_len
+        jsr write_out
+        pla
+        rts
 ; emit_sta_global_member: A=slot, mem_off=byte offset -> "sta _name+off & $ffff"
 emit_sta_global_member:
         pha
@@ -5661,12 +5786,28 @@ emit_load_var:
         jsr is32ty
         bne elv_32
         lda tmp_r & $ffff
+        jsr get_var_ty
+        cmp #TY_CHAR             ; D227: scalar char loads are zero-extended bytes
+        beq elv_char
+        lda tmp_r & $ffff
         jsr get_var_glob
         bne elv_g
         lda tmp_r & $ffff
         jmp emit_load_local
 elv_g:  lda tmp_r & $ffff
         jmp emit_lda_global
+elv_char:
+        lda tmp_r & $ffff
+        jsr get_var_glob
+        bne elv_char_g
+        lda tmp_r & $ffff
+        jsr slot_off16
+        jsr emit_fp_plus
+        jmp emit_deref_char_b0   ; A = fp+off -> zero-extended byte
+elv_char_g:
+        lda tmp_r & $ffff
+        jsr emit_addr_global     ; A = &_sym
+        jmp emit_deref_char      ; jsr _deref_char (DBR window, zero-ext)
 elv_32: lda tmp_r & $ffff
         jsr get_var_glob
         bne elv32_g
@@ -5728,6 +5869,10 @@ emit_store_var:
         jsr is32ty
         bne esv_32
         lda tmp_r & $ffff
+        jsr get_var_ty
+        cmp #TY_CHAR             ; D227: scalar char stores are single bytes
+        beq esv_char
+        lda tmp_r & $ffff
         jsr get_var_glob
         bne esv_g
         lda tmp_r & $ffff
@@ -5737,6 +5882,30 @@ esv_g:  ldx #(as_pla & $ffff)
         jsr write_out
         lda tmp_r & $ffff
         jmp emit_sta_global
+esv_char:
+        lda tmp_r & $ffff
+        jsr get_var_glob
+        bne esv_char_g
+        lda tmp_r & $ffff
+        jsr slot_off16
+        jsr emit_fp_plus
+        ldx #(as_tax & $ffff)     ; X = fp+off
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_pla & $ffff)     ; A = value
+        ldy #as_pla_len
+        jsr write_out
+        jmp emit_sta_at_char_b0   ; sep/sta a:$0000,x/rep — byte store
+esv_char_g:
+        lda tmp_r & $ffff
+        jsr emit_addr_global     ; A = &_sym
+        ldx #(as_tax & $ffff)     ; X = &_sym
+        ldy #as_tax_len
+        jsr write_out
+        ldx #(as_pla & $ffff)     ; A = value
+        ldy #as_pla_len
+        jsr write_out
+        jmp emit_sta_at_char      ; jsr _store_char (DBR window) — byte store
 esv_32: lda tmp_r & $ffff
         jsr get_var_glob
         bne esv32_g
@@ -9441,6 +9610,8 @@ as_seg_code: .byte " .segment ", 34, "CODE", 34, 10
 as_seg_code_len = *-as_seg_code
 as_word0: .byte " .word 0", 10
 as_word0_len = *-as_word0
+as_byte0: .byte " .byte 0", 10             ; D227: true 8-bit scalar char slot
+as_byte0_len = *-as_byte0
 as_word_pre: .byte " .word "
 as_word_pre_len = *-as_word_pre
 as_dword_pre: .byte " .dword "

@@ -350,3 +350,51 @@ is what the 19/19 differential proves.
 **Not done (by design):** the .asm oracle is NOT replaced and
 SKIP_C_WIP still lists ld816; ld816c.x65 ships as a separate binary
 until the parity gate is accepted (same policy as cpp.c in D224).
+
+## 10. D227 addendum: true 8-bit char in cc816 (oracle) before the cc816.c port
+
+**Change (src/applets/cc816.asm):** scalar `char` is now truly 8-bit.
+Locals and globals occupy 1-byte slots (`.byte` emission, 1-byte frame
+slots in both declaration passes), scalar loads are zero-extended bytes
+(same semantics as `_deref_char` array/pointer reads, and matching the
+existing zero-extension in the return and call-argument paths), scalar
+stores are single bytes (truncating), and char initializers emit
+`.byte`. Struct char members are 1 byte with align-up offsets and an
+even-rounded total struct size; member loads/stores dispatch to the
+byte helpers. Function parameters keep word-sized ABI slots (callers
+push words; a char parameter reads the low byte of its slot).
+
+**Root-cause fix bundled:** `pa_arr_as` read `sub_ty`/`sub_glob` after
+parsing the right-hand side, so any RHS containing an array subscript
+clobbered the store-width dispatch (the D226 "RHS-typed store"
+truncation of `st[K] = (buf[i] & 255) | ((buf[i+1] & 255) << 8)`).
+The LHS element type is now preserved across the RHS parse, so array
+stores reliably follow the destination element type. Member stores
+likewise preserve `fm_ty` across the RHS parse.
+
+**Headroom:** cc816.x65 tlen 38,429 -> 38,826 B (+397 B); **10,326 B
+free at $C000**, above the 8,192 B offload gate (no func_names/src_buf
+offload triggered).
+
+**Parity (all with the new compiler on target):**
+- Targeted probe (16 result bytes, host-computed expectations): scalar
+  truncation (300 -> 44), zero-extension on load (200 stays 200, not
+  -56), char parameter low-byte ABI, int array <- char-derived
+  expression stores the full word (sub_ty fix), char array <- int
+  truncates, struct char members byte-accessed without corrupting the
+  neighbouring int member — 16/16 bytes match.
+- `cmp`: cppc.x65 and ld816c.x65 rebuilt with the new compiler are
+  **byte-identical** to the old-compiler builds (neither C port uses
+  scalar chars; no codegen drift on unaffected code).
+- diffcpp.js **24/24**, diffld.js **19/19** (including the ld816.c
+  high-byte tlen/dlen store cases 17-19).
+- Regressions all PASS with byte-exact consoles (no golden refreshes
+  needed): t09fmt, t05ld, t07farlibc, t07farheap, t06ed, t06capp,
+  t06stackptr (scalar-char `&ch` + `_sread` pattern), t05cpp,
+  t05cpp-stream, t05cc (990 bytes). t05struct.c (int members only)
+  compiles and links cleanly.
+
+**Impact on the C ports:** ld816.c's int-local word-assembly workaround
+(D226) is now redundant — direct `st[K] = (buf[i] & 255) | ...`
+assignments store the full word — but it is retained (harmless), and
+diffld.js stays 19/19. cpp.c is unaffected (no scalar chars).
