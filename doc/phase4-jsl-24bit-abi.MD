@@ -337,3 +337,41 @@ Shipped in the 4.1 change (see `src/LEDGER.md` D208):
 - **Decision:** flip NOT committed; `-F` remains the opt-in far-call mode and
   near remains the default. Revisit after the asm816 far-branch fix and a
   golden-regeneration policy decision.
+
+## Addendum: D216 — far-branch duplicate-label bug fixed at root cause; `-n` added
+
+- **Root cause (cc816, not asm816):** `emit_far_branch` kept its far-escape
+  skip-label id in the shared `x_skip` cell. Callers hold live label ids in
+  `x_skip` across `emit_branch_id` — `emit_sext` (long sign-extension
+  compare) and the do-while statement — so in far mode (`-f`/`-F`) the branch
+  emission overwrote their target id with the `far_seq` skip counter. The
+  subsequent `emit_label_here` then defined `Lc<far_seq>:` instead of
+  `Lc<target>:`, producing duplicate `Lc` definitions (asm816: "duplicate
+  label LC36") and undefined targets. The near path never touches `x_skip`,
+  which is why only `-f`/`-F` output was affected. asm816 correctly
+  diagnosed the bad input; it was not the buggy component.
+- **Fix:** `emit_far_branch` now uses a private cell `x_fskip` for the skip
+  id (3 uses), leaving `x_skip` untouched. Audited the other shared cells:
+  `x_target`/`x_invptr`/`x_invlen` are used only inside the two branch
+  routines; `emit_jmp`/`emit_label_here`/`emit_dec16` clobber only
+  `tmp_a/tmp_b/tmp_r/tmp_ov` (already documented at call sites). +23 B
+  (tlen 37,082 -> 37,105; 12,047 B free at $C000).
+- **`-n` flag added** (detect_far `df_lown`): explicit near calls + near
+  branches (`stz call_far; stz far_mode`), byte-identical to the current
+  default (cmp-verified) and still near after any future default flip —
+  the golden-protection mechanism for the flip (blocker 1 mechanism ready;
+  the golden-refresh policy itself is still open).
+- **Verification:** t06capp.c `-F` now compiles+assembles clean (was
+  "duplicate label LC36"); host analysis of the .s: 320 label defs, zero
+  duplicates, zero undefined refs (was 2 dups + undefined targets). Fleet
+  `-F` compile+assemble all clean: nm.c, wc.c, make.c (998M steps), grep.c,
+  ed.c (634M steps) — every one exit 0 from both cc816 and asm816. Near
+  output cmp-identical pre/post fix; `-n` output cmp-identical to default.
+  `tests/input/t07farsingle.c` extended with do-while + long-compare
+  patterns (the two fixed code paths) so t07farlibc boot C guards the fix
+  end-to-end (links, runs R=42 through patched JSL sites).
+- **Updated flip blocker list:** (1) golden-refresh policy — open (the `-n`
+  mechanism is now ready); (2) asm816 far-branch duplicate labels —
+  RESOLVED by this fix; (3) ed far-image size vs $C000 — not re-measured
+  (near ed.x65 is ~29 KB, far growth is ~1 B/call site, likely fits but
+  unverified); (4) 24-bit pointer codegen default — unchanged, large.
