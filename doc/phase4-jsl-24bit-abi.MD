@@ -1,0 +1,136 @@
+# Phase 4 — JSL / 24-bit pointer ABI (design notes)
+
+Status: draft, docs-only. Date: 2027-01-01. Extends `doc/cc816.MD` "TARGET ABI & RUNTIME".
+Scope: design only — no source, build, or test changes. Phase 3.x exit state:
+cpp 22,456 B tlen (26,696 B free @ $C000), cc816 36,054 B tlen (13,098 B free @ $C000),
+ld816 5,978 B tlen (43,174 B free @ $C000); `func_names` (2 KB) and `src_buf` (4 KB)
+offloads deferred to this phase.
+
+## 1. Verified current state
+
+| Fact | Source |
+|---|---|
+| o65 image = 26-byte header (tbase/tlen/dbase/dlen/bbase/blen/zbase/zlen/stack) + mode `0x8A00` + TLV options + text + 4 empty reloc tables; loader rejects non-empty reloc tables | `tools/host/mko65.py`, `src/kernel/kmain.asm:2139` |
+| TLV record format is `[len u8][type u8][payload x len]`, terminator = len byte 0. **Unknown types are skipped, not rejected** (`li_tlv_skip`: next record = type position + 1 + len). **Caveat:** a parsed type-1 record ends the loop (`bra li_tlv_done`) and assumes it is last — a type-2 record must either precede type 1 in the option list, or the loader must be changed to continue after type 1 (Phase 4.2) | `src/kernel/kmain.asm:2362-2387`, `tools/host/mko65.py` (`bytes([4,1])` = len 4, type 1) |
+| Link model: linked at `$020000`; ld816 resolves cross-module refs to within-bank 16-bit offsets, output has no relocs; loader re-bases the region. ld816 enforces image total <= `$C000` | `src/applets/ld816.asm:1-5, 182-190`, `src/applets/applet.cfg` |
+| Object reloc dialect: `[delta u8][type u8][symref u16]`; `RT_WORD_EXT=$80/TXT=$82/DAT=$83`; `SEG_TXT=2/DAT=3`; `MAX_MOD=8`, `MAX_SYM=64` | `src/applets/ld816.asm:20-33`, `tools/host/mkldobj.py` |
+| Pointer tag: image ptr = DBR-relative `<$C000`; stack ptr = bank-0 absolute with bit 15 set; decode = `cpx #$C000; bcs` + `and #$7FFF` in emitted `_deref_word/_deref_char/_store_word/_store_char`; `_fpa` = `_fp + offset` | `src/applets/cc816.asm:8694, 8705-8765` |
+| Frame layout (derivation verified, see §3): params at `_fp+5` up, locals negative | `doc/cc816.MD`, `src/applets/cc816.asm:641, 7807-7827` |
+| PCB: `P_DBR=$07, P_PBR=$08, P_IMGEND=$1E`, `P_RBASE/P_RLEN` (1 KB blocks, RLEN=64 = one bank), `P_FBASE=$2E/P_FLEN=$2F`; task frame sets DBR/PBR = image bank; COP entry saves caller DBR (`K_CDBR=$1E`), handlers run DBR=0; `exit_sweep` frees region + far banks | `src/kernel/kmain.asm:63-88, 411-471, 543-565, 1036, 2440-2520` |
+| asm816 already assembles JSL (`$22`, 24-bit abs), RTL (`$6B`), `a:` long operands, long-indirect `[dp]`, and emits reloc sites | `src/applets/asm816.asm:1932, 2008-2188, 4612-4627, 5005-5116` |
+| Free COP slots: 58, even 14-38, 70+ | `src/include/syscalls.inc:17-48`, `src/kernel/kmain.asm:977` |
+| Hardware: S is 16-bit, so the stack is always bank 0 | 65816 |
+
+## 2. 24-bit pointer & DBR rules
+
+- **Representation:** far pointer = 32-bit cell, low word = offset, high word = bank —
+  identical to the D205 `P_FBASE<<16 | offset` descriptor convention, so
+  `MEM_FREAD`/`MEM_FWRITE`/`far_check` remain valid unchanged. Fits the existing
+  32-bit return convention (A=low, X=high).
+- **Deref without DBR games:** spill the 24-bit pointer to DP scratch and use
+  long-indirect `[dp]` / `[dp],Y` (asm816 already supports it), or absolute-long
+  `a:bank:off` for static addresses. No new syscalls are needed for data access
+  (memory is unprotected); COPs 54/56 stay for bulk copies. Slot 58+ stays reserved
+  only in case kernel-mediated access is ever wanted.
+- **DBR rules:** (a) DBR = process image bank 0, set by `frame_build`, saved/restored
+  on every task switch (`save_ctx` already does this); (b) far data access never
+  modifies DBR; (c) any handwritten routine using `PHB`/`PLB` must restore DBR before
+  `RTS`/`RTL` — style rule for `libc_crt0.asm` and the syscall wrappers; (d) PBR
+  changes only via JSL/RTL/JML (hardware-managed); (e) COP handlers already guarantee
+  caller-DBR restoration (`K_CDBR`) — keep that contract for any new COP.
+- **Tag retirement path:** 1) add a `__far` qualifier -> new `TY_FARPTR`, 32-bit
+  cells, far helpers (`_fderef_word` etc.) emitted alongside the existing `_deref_*`;
+  2) opt-in use in applets; 3) flip the default: all pointers 32-bit, stack pointers
+  become plain bank-0 24-bit values (`$00C000-$00FFFF`; the bank byte is explicit, so
+  no tag is needed), `_deref_*` lose the `cpx #$C000` test, `_sread`/`_swrite` become
+  single-path; 4) delete the tag decode. The ld816 `$C000` cap remains on bank 0
+  only (stack window); banks 1-15 get the full 64 KB.
+
+## 3. JSL/RTL vs JSR/RTS policy (frame derivation verified)
+
+Verified derivation of the current `_fp+5` param base:
+
+- `PHA` stores at S **before** decrementing (`emit_prologue` comment,
+  `src/applets/cc816.asm:7819-7821`), so after the callee's `pha` of the saved `_fp`
+  and `tsc; sta _fp`, the saved-`_fp` word occupies `_fp+1..+2` (S points one byte
+  below the pushed word).
+- The JSR return address (2 bytes) occupies `_fp+3..+4`.
+- The last-pushed param word therefore starts at `_fp+5`; `ppv_offsets`
+  (`src/applets/cc816.asm:641`) starts each param offset from the constant 5 and adds
+  the sizes of all subsequent params ("calculated dynamically from the size of
+  subsequent parameters", `doc/cc816.MD`).
+
+Policy:
+
+- **Uniform JSL/RTL for all C calls in Phase 4 images.** Mixed JSR/JSL is rejected:
+  the callee cannot know the return-address width, so the param base would be
+  ambiguous.
+- **Stack impact:** JSL pushes 3 bytes (PBR + PC) vs JSR 2, so the return address
+  occupies `_fp+3..+5` and the **param base moves `_fp+5` -> `_fp+6`** (+1 byte per
+  frame). Locals (negative offsets) and caller arg cleanup are unchanged; the
+  frame-alloc `+1` rule (byte at S stays free for the next `PHA`) is unchanged;
+  `_fpa` is unchanged. Recursion cost is negligible on the 16 KB bank-0 stack.
+- **Implementation:** parameterize the frame-base constant in cc816 codegen (the
+  `lda #5` at `cc816.asm:641`) and in handwritten asm that walks frames (crt0,
+  syscall wrappers). Pre-4.3 single-bank images keep JSR/RTS untouched — old images
+  run unchanged because the kernel is call-agnostic.
+- asm816 needs no mnemonic work (JSL/RTL already in the table); only reloc types for
+  24-bit operands (§4).
+
+## 4. Object/image format changes
+
+- **Principle: keep load-at-link-bank, no PIC, no runtime fixups** (the kernel
+  currently rejects reloc tables — do not add a fixup pass).
+- **asm816:** add reloc types `RT_LONG_TXT/DAT` (24-bit operand: bank byte + word)
+  for `a:` operands referencing other segments.
+- **ld816:** segment-to-bank map directive; per-bank ceiling (bank 0 <= `$C000`,
+  banks 1-15 <= 64 KB); emit the bank table; replace the single `$C000` total check
+  with per-bank checks.
+- **mko65.py / image format:** add TLV **type 2 = bank map**
+  `[count u8][bank u8][off u16][len u16][flags u8 (BSS-zero)]...`; keep the header
+  `tlen/dlen/blen` and TLV type 1 describing bank 0 exactly as today (count=1 ->
+  byte-identical current behavior). Use per-segment `blen` for BSS zero-fill (the
+  loader already zeroes via `copy24` from `ZEROBUF`). Entry stays in bank 0 (crt0).
+  **Ordering:** because the loader stops after a type-1 record (§1), either emit
+  type 2 before type 1 or change the loader to continue after type 1 (Phase 4.2).
+- **Kernel PROC_NEW:** parse type 2, allocate banks, copy segments via `copy24`,
+  zero BSS. `P_FBASE/P_FLEN` heap semantics untouched; image and heap banks share
+  the `MEMBIT` bitmap.
+
+## 5. Contiguous bank-run assumptions (RLEN > 64)
+
+- `P_RBASE/P_RLEN` describe a **contiguous** 1 KB-block region (RLEN=64 = one 64 KB
+  bank today). A multi-bank image is RLEN = 64 x N contiguous blocks — no PCB change
+  (the PCB pool is fully packed at 32 x 48 B at `$0300`; widening it would need a
+  stride change and is explicitly out of scope for Phase 4.2).
+- Requires a free contiguous run of N banks in `MEMBIT`. `MEM_SBRK`/`k_meminfo`
+  already compute the largest free run. With 16 total banks, fragmentation is the
+  main risk; mitigation is load-time `ENOMEM` failure — no defragmentation in
+  Phase 4. Revisit a per-PID bank list only if fragmentation appears in practice.
+- Bank-0 segments stay capped at `$C000` (stack window `$C000-$FFFF` in bank 0);
+  banks 1-15 are usable in full.
+- `exit_sweep`'s region free already releases the whole contiguous run, so teardown
+  needs no change; the far-heap descriptor (`P_FBASE/P_FLEN`) is independent.
+
+## 6. Phased rollout
+
+| Phase | Work | Verification (no rebuild.sh) |
+|---|---|---|
+| 4.0 | These notes + `doc/cc816.MD` ABI update | — |
+| 4.1 | Toolchain format: asm816 long relocs, ld816 bank map + per-bank ceilings, mko65 TLV type 2, mkldobj dialect | Host-side byte inspection of a 2-bank test image; t08host-style host tests |
+| 4.2 | Kernel multi-bank loader (TLV type 2, contiguous run, `copy24`, BSS zero; continue-after-type-1 or type-2-first ordering) | Targeted emulator driver (build/measure pattern): 2-bank hello; count=1 images behave byte-identically |
+| 4.3 | cc816 opt-in `__far`: `TY_FARPTR`, 32-bit cells, `[dp]` far helpers, far pointer arithmetic helper (recommend normalizing: offset wrap increments bank), uniform JSL/RTL + param base +6 behind a multi-bank flag; near/tag path retained | Differential: near-only inputs must produce byte-identical output vs 4.2 cc816 (D205/D206 pattern); far-pointer unit compile |
+| 4.4 | Flip default to far; retire the tag; then offload deferred `func_names` (2 KB) + `src_buf` (4 KB) into far banks; self-hosted recompile check | On-target recompile of cc816/cpp/ld816, byte-diff vs host references; grep.c + ed.c acceptance run |
+
+**grep.c-scale caveats:** 1) far pointer arithmetic crosses banks (string loops past
+`$FFFF`) — helper-call cost per pointer op; measure on grep.c before the flip;
+2) self-hosting cc816 with all-far pointers grows code — watch the bank-0 <= `$C000`
+budget, which is why the `func_names`/`src_buf` offload is ordered before the flip
+(4.4a -> 4.4b); 3) handwritten asm (crt0, syscall wrappers, `_sread`/`_swrite`) must
+become far-aware or explicitly near-only with copies at boundaries; 4) `p->m` through
+far pointers needs far-base + constant-offset helpers; 5) returns need no ABI change
+(32-bit A/X already carries a far pointer).
+
+**Compatibility promise during migration:** COPs 54/56, `P_FBASE/P_FLEN`,
+`far_check` errors, mode `$8A00` single-bank images, the JSR/RTS ABI, and the
+bit-15 tag all remain valid until their respective 4.3/4.4 retirement steps.
