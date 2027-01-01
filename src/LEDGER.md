@@ -4142,7 +4142,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   fleet.js, bootB.js (per-file -F compile+assemble with step budget),
   bootA.js (pre-fix near cmp), runext.js.
 
-## D217 — Kernel lost argc/argv for type-2/type-3 images (K_P10/K_P11 are fs_read scratch); far-ed runtime blocker cleared (2027-01-01)
+## D217 — Kernel lost argc/argv for type-2/type-3 images (K_P10/K_P11 are fs_read scratch); far-ed runtime blocker cleared (2027-01-01, PR #126)
 
 - Symptom: far-call (`-F`) images booted and ran, but `main(argc, argv)`
   always saw argc=0 and a garbage argv — every file-argument invocation of
