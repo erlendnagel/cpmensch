@@ -3756,3 +3756,40 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   ./rebuild.sh, tests/t05cpp.js, tests/t05cpp-stream.js, tests/t06ed.js,
   tests/t06lswc.js, plus a nested-macro (depth > 1) expansion case for
   the per-depth bounce.
+
+## D206 — cc816 signature tables offloaded to far heap; cpp bounce validated (2027-01-01, PR #112)
+
+- Symptom: cc816 had 5,658 B free at $C000 (baseline map: CODE 17,120 B /
+  DATA 26,374 B). Handoff 2 (D205) offloaded cpp's mac_bodies but its
+  requested depth>=2 nested-macro / argument-substitution runtime test
+  could not be constructed: this cpp is object-like only (do_define
+  copies rest-of-line as the body, emit_byte_a only appends to outbuf,
+  try_expand_ident_at_x has exactly one call site), so exp_depth never
+  exceeds 1 and the per-depth bounce slots are forward-proofing.
+- Validation instead: differential emulator runs (old cpp from 4116729
+  vs D205 cpp, same new kernel) produced byte-identical output across 92
+  defines, MEM_FREAD at far offsets 0 / 45*256 / 89*256, a 200 B body
+  (near VAL_CAP), #undef + redefine (repeated far writes) and repeated
+  bounce-slot reuse; no ENOMEM/EINVAL, exit 0. Scratch drivers:
+  build/nested-test.js, build/cc816-test.js (gitignored).
+- Fix: cc816 func_params + func_param_aux (MAX_FUNCS*MAX_VARS = 4,096 B
+  each, only 4 direct access sites) offloaded via the D205 ABI. Far
+  layout: row f at offset f*64 = 32 type + 32 aux bytes (image stride
+  was 32), one MEM_SBRK bank at startup. expected_arg_type loads rows
+  into sig_bounce[call_depth-1] (8 slots, matching the existing
+  call_funcs stack) so nested calls cannot clobber an outer row;
+  register_signature stages new rows in sig_stage, with MEM_FREAD for
+  the forward-declaration compare path and MEM_FWRITE for the store
+  path. far_sig_read/far_sig_write preserve user X/Y; fail_far/msg_far
+  added. src_buf (4,096 B but 24 scattered sites) and func_names
+  (2,048 B) deliberately deferred to a later handoff; ld816 untouched.
+- Verification: targeted builds + differential emulator runs only (no
+  rebuild.sh). Old vs new cc816 emitted byte-identical assembly
+  (3,158 B) for forward declarations (compare), multi-param definitions
+  (store) and nested calls to depth 3; no far-heap errors, exit 0. New
+  map: CODE 17,243 B / DATA 18,787 B; tlen 43,494 -> 36,030 B; free at
+  $C000 5,658 -> 13,122 B (above the 8 KiB flag line), free 64K 22,042
+  -> 29,506 B. JSR/RTS ABI, mode $8A00 and bit-15 C pointer tagging
+  unchanged. Manual remaining: ./rebuild.sh (full t05cc matrix and
+  t05cpp goldens) and a larger real-world compile to gauge the extra
+  COP per argument-type query.

@@ -155,6 +155,15 @@ start:
         stz struct_cnt & $ffff
         stz memb_cnt & $ffff
         stz typedef_cnt & $ffff
+        ; Far heap for function signature rows (D206): one 64 KiB bank via
+        ; MEM_SBRK. 24-bit descriptor: base = cc_far_bank << 16 | func_idx*64,
+        ; length = P_FLEN banks in the kernel PCB. No bit-15 tag.
+        lda #1
+        cop #MEM_SBRK
+        bcc cf_alloc_ok
+        jmp fail_far
+cf_alloc_ok:
+        sta cc_far_bank
         jsr lexer_next_token
         jsr parse_program
         bcc pp_ok
@@ -4826,6 +4835,48 @@ pca_bad:
         sec
         rts
 
+; far_sig_read: A = function index, X = image destination -> 64 B signature
+; row loaded from the far heap (D206). Far offset = func_idx * 64 (32 type
+; bytes + 32 aux bytes). User X/Y preserved (COP preserves them).
+far_sig_read:
+        rep #$30
+        phx
+        phy
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                  ; A = func_idx * 64
+        ldy #64
+        cop #MEM_FREAD
+        bcc fsr_ok
+        jmp fail_far
+fsr_ok: ply
+        plx
+        rep #$30
+        rts
+
+; far_sig_write: A = function index, X = image source -> 64 B row stored.
+far_sig_write:
+        rep #$30
+        phx
+        phy
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        ldy #64
+        cop #MEM_FWRITE
+        bcc fsw_ok
+        jmp fail_far
+fsw_ok: ply
+        plx
+        rep #$30
+        rts
+
 ; A=0 for an unchecked call or no remaining argument; carry means too many.
 expected_arg_type:
         stz arg_aux & $ffff
@@ -4848,22 +4899,38 @@ expected_arg_type:
         cmp nargs & $ffff
         bcc eat_error
         beq eat_none
-        txa
+        stx sig_func_idx & $ffff    ; X = func_idx (0-based)
+        lda call_depth & $ffff
+        dec a
         asl a
         asl a
         asl a
         asl a
         asl a
+        asl a                        ; A = (call_depth-1) * 64
+        sta sig_slot & $ffff         ; slot byte offset within sig_bounce
+        clc
+        adc #(sig_bounce & $ffff)
+        tax                          ; X = bounce slot address
+        lda sig_func_idx & $ffff
+        jsr far_sig_read             ; row -> per-depth bounce slot (D206)
+        lda sig_slot & $ffff
+        clc
+        adc nargs & $ffff
+        clc
+        adc #32
+        tax
+        sep #$20
+        lda sig_bounce & $ffff,x     ; aux byte at slot[32+nargs]
+        rep #$30
+        and #$00FF
+        sta arg_aux & $ffff
+        lda sig_slot & $ffff
         clc
         adc nargs & $ffff
         tax
         sep #$20
-        lda func_param_aux & $ffff,x
-        rep #$30
-        and #$00FF
-        sta arg_aux & $ffff
-        sep #$20
-        lda func_params & $ffff,x
+        lda sig_bounce & $ffff,x     ; type byte at slot[nargs]
         rep #$30
         and #$00FF
         clc
@@ -4985,47 +5052,40 @@ rs_new:
         sta func_arity & $ffff,x
         rep #$30
 rs_compare:
-        txa
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        clc
-        adc #(func_params & $ffff)
-        sta tmp_b & $ffff
-        txa
-        asl a
-        asl a
-        asl a
-        asl a
-        asl a
-        clc
-        adc #(func_param_aux & $ffff)
-        sta tmp_r & $ffff
         ldy #0
         lda param_cnt & $ffff
         beq rs_ok
+        lda sig_new & $ffff
+        bne rs_loop               ; new row: no read, loop fills sig_stage
+        lda func_idx & $ffff
+        ldx #(sig_stage & $ffff)
+        jsr far_sig_read          ; existing row -> sig_stage for compare
+        bra rs_loop
 rs_loop:
         sep #$20
         lda param_types & $ffff,y
         ldx sig_new & $ffff
         bne rs_store
-        cmp (tmp_b & $ffff),y
+        cmp sig_stage & $ffff,y
         bne rs_mismatch
         lda param_aux & $ffff,y
-        cmp (tmp_r & $ffff),y
+        cmp sig_stage_aux & $ffff,y
         bne rs_mismatch
         bra rs_next
 rs_store:
-        sta (tmp_b & $ffff),y
+        sta sig_stage & $ffff,y
         lda param_aux & $ffff,y
-        sta (tmp_r & $ffff),y
+        sta sig_stage_aux & $ffff,y
 rs_next:
         rep #$30
         iny
         cpy param_cnt & $ffff
         bcc rs_loop
+        lda sig_new & $ffff
+        beq rs_ok
+        lda func_idx & $ffff
+        ldx #(sig_stage & $ffff)
+        jsr far_sig_write         ; new row -> far heap (D206)
 rs_ok:
         clc
         rts
@@ -7983,6 +8043,13 @@ fail_io:
         lda #1
         cop #PROC_EXIT
 
+fail_far:
+        ldx #(msg_far & $ffff)
+        ldy #msg_far_len
+        jsr write_err
+        lda #1
+        cop #PROC_EXIT
+
 fail_source:
         jsr err_where
         ldx #(msg_source & $ffff)
@@ -8148,8 +8215,15 @@ func_count:   .word 0
 func_idx:     .word 0
 func_types:   .res MAX_FUNCS
 func_arity:   .res MAX_FUNCS
-func_params:  .res MAX_FUNCS * MAX_VARS
-func_param_aux: .res MAX_FUNCS * MAX_VARS
+; Signature rows offloaded to far heap (D206): row f at far offset f*64
+; (32 type bytes + 32 aux bytes; image row stride was 32). One MEM_SBRK
+; bank at startup; descriptor = cc_far_bank << 16 | f*64, length P_FLEN.
+sig_bounce:     .res 64 * 8              ; per-call-depth read rows
+sig_stage:      .res 64                  ; definition-time staging row
+sig_stage_aux   = sig_stage + 32
+sig_slot:       .res 2                   ; active bounce slot byte offset
+sig_func_idx:   .res 2                   ; saved function index
+cc_far_bank:    .res 2                   ; far-heap base bank (24-bit descriptor)
 func_names:   .res MAX_FUNCS * 32
 param_types:  .res MAX_VARS
 param_aux:    .res MAX_VARS
@@ -8719,5 +8793,7 @@ msg_div0:   .byte "division by zero", 13, 10
 msg_div0_len = *-msg_div0
 msg_io:     .byte "cc816: I/O error", 13, 10
 msg_io_len = *-msg_io
+msg_far:    .byte "cc816: far heap error", 13, 10
+msg_far_len = *-msg_far
 msg_source: .byte "declaration exceeds source buffer", 13, 10
 msg_source_len = *-msg_source
