@@ -51,34 +51,15 @@ for a in src/applets/*.asm src/shell/*.asm; do
   APPLETS="$APPLETS $n=build/$n.x65"
   SRCS="$SRCS src/$n.asm=$a"
 done
-# Bootstrap the shipped library with the native assembler and archiver.
-cat > build/syscall-build.cmd <<'CMDEOF'
-cd /tmp
-if cpp -x asm -I /include -o i.i i.asm {asm816 < i.i > i.o;}
-echo I$?
-if cpp -x asm -I /include -o p.i p.asm {asm816 < p.i > p.o;}
-echo P$?
-if cpp -x asm -I /include -o d.i d.asm {asm816 < d.i > d.o;}
-echo D$?
-if cpp -x asm -I /include -o r.i r.asm {asm816 < r.i > r.o;}
-echo R$?
-cd /tmp
-echo C$?
-ar c /lib/syscall.a65 i.o p.o d.o r.o
-echo A$?
-echo SYSBUILDEND
-CMDEOF
-python3 tools/host/mksd.py build/syscall-build.img 8192 \
-  "bin/main.x65=build/sh.x65" "bin/sh.x65=build/sh.x65" \
-  "bin/asm816.x65=build/asm816.x65" "bin/ar.x65=build/ar.x65" \
-  "bin/cpp.x65=build/cpp.x65" "include/syscalls.inc=src/include/syscalls.inc" \
-  "tmp/i.asm=src/libc/sysio.asm" "tmp/p.asm=src/libc/syspath.asm" \
-  "tmp/d.asm=src/libc/sysdir.asm" "tmp/r.asm=src/libc/sysproc.asm" \
-  "tmp/build.cmd=build/syscall-build.cmd"
-node tools/host/build-syscall.js
+# lib/syscall.a65 is built on target by build-c-applets.js below (single
+# emulator boot shared with the C applets, content-hash cached).
 
 # Compile C applets using the target tools, never the host C compiler.
+# All of them plus lib/syscall.a65 are content-hash cached in build/cache
+# and produced in ONE emulator boot by build-c-applets.js; a fully warm
+# cache needs no emulator at all. make/grep stay on build-make.js below.
 SKIP_C_WIP=" cpp "
+CAPPS=""
 for a in src/applets/*.c; do
   [ -f "$a" ] || continue
   n="$(basename "$a" .c)"
@@ -89,13 +70,13 @@ for a in src/applets/*.c; do
     echo "build: C applet $n conflicts with an assembly applet" >&2
     exit 1
   fi
-  echo "build: compiling C applet $n on target"
-  case "$n" in
-    wc) node tools/host/build-c-applet.js "$a" "build/$n.x65" --far ;;
-    *)  node tools/host/build-c-applet.js "$a" "build/$n.x65" ;;
-  esac
   APPLETS="$APPLETS $n=build/$n.x65"
+  case "$n" in
+    wc) CAPPS="$CAPPS $n:far=$a" ;;
+    *)  CAPPS="$CAPPS $n=$a" ;;
+  esac
 done
+node tools/host/build-c-applets.js $CAPPS
 node tools/host/build-make.js
 APPLETS="$APPLETS make=build/make.x65 grep=build/grep.x65"
 SRCS="$SRCS src/MAKEFILE=src/MAKEFILE"
