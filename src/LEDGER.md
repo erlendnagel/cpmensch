@@ -3968,3 +3968,18 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   other banks, crt0/string.asm must share the entry bank); near pointers
   still cannot address other banks (4.4b flips the default ABI); shell
   external command lines are capped at 62 bytes (pre-existing).
+
+## Shell command line capacity (follow-up to D212)
+
+- The shell's actual command limit is 61 bytes before and after expansion:
+  `LINE_DP` occupies DP `$02`–`$3F`, including its terminating NUL. `expbuf`
+  is already 256 bytes; increasing it does not enlarge the direct-page line.
+  The remaining page includes kernel-owned file descriptors and cwd, shell
+  scratch, and the argument table. The image-bank shell binary is about 28 KiB;
+  its declared initial heap is 4,096 bytes.
+- Reject overlong input or expansion with status 2 rather than executing a
+  truncated command. The C applet builder's guard now matches the 61-byte
+  limit.
+- Still needed: move parsing to shell-owned image-bank storage, use bounded
+  bank-0 staging only for syscalls, and address `PROC_NEW`'s 112-byte child
+  argument area and silent truncation before raising the limit safely.

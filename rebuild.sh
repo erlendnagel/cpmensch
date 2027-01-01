@@ -123,6 +123,7 @@ for f in \
   tests/input/t02for.txt \
   tests/golden/t02for.console.txt \
   tests/t02exp.js \
+  tests/t02capacity.js \
   tests/input/t02exp.txt \
   tests/golden/t02exp.console.txt \
   tests/t02rc.js \

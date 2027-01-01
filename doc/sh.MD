@@ -98,12 +98,12 @@ Unquoted words containing `*` or `?` match directory entries in the target direc
 
 ## LIMITS
 
-* **Input Line Length (`linebuf`):** 255 characters; post-expansion DP command buffer (`LINE_DP`) is capped at **61 bytes** (`$02`–`$3E`).
+* **Input Line Length (`linebuf`):** 255 characters; commands staged for execution and their expansions must fit in **61 bytes** (`LINE_DP`, `$02`–`$3E`). Those exceeding this limit are rejected with status 2. The line editor still stops accepting input at its 255-character limit.
 * **Pipeline Stages:** Maximum **4** stages (3 pipes) per pipeline; maximum **4** redirections per stage.
 * **Shell Variables (`VAR_MAX`):** Maximum **8** variables (15-char names, 127-char values).
 * **Positional Parameters:** `$0`–`$9` (10 slots, 127 chars each).
 * **Script File Size (`filebuf`):** Maximum **4,096 bytes** per `.rc` script or `/etc/rc.cmd` (supports 1 level of nested `.rc` invocation).
-* **Glob Expansion (`globuf` / `matchbuf`):** Up to **32** matches per word (31 chars each), **4,096 bytes** total expanded line buffer before truncation to `LINE_DP`.
+* **Glob Expansion (`globuf` / `matchbuf`):** Up to **32** matches per word (31 chars each); the expanded command must fit in `LINE_DP`.
 * **Control Block Buffer (`forbuf`):** Maximum **191 bytes** for `for` / `if` body blocks.
 
 ## FILES
