@@ -218,3 +218,46 @@ Shipped in the 4.1 change (see `src/LEDGER.md` D208):
   boots under the 4.2 loader and exercises far reads/writes, `p->m`, a
   bank-crossing `*(q+2)` wrap read, a cross-bank `jsl`/`rtl` call, and
   `exit_sweep` teardown of the whole run.
+
+## Addendum: Phase 4.4a/4.4b (D212/D213) — far libc shipped; default call-ABI flip DEFERRED
+
+- **4.4a (D212, PR #119):** `src/include/farcalls.inc` + `/lib/syscallfar.a65`
+  make `-F` images linkable against libc (no-prologue design: JSL's extra
+  `pbr` byte only shifts argument reads to `S+3/+5/+7`; `FRET`=rtl, `FFAR`=
+  `.farcalls`). Near objects stay byte-identical.
+- **4.4b (D213) — attempted default flip, root-caused, deferred.** Flipping
+  the `cc816` default to far calls (`call_far=1`, near branches) was
+  implemented and differential-verified at the `.s` level, but every
+  single-bank far-call image crashed at runtime. Root cause: `JSL` encodes
+  an ABSOLUTE target bank (link-time bank 0), while the kernel loads legacy
+  single-bank images into a runtime-ALLOCATED bank — every far call jumped
+  into kernel bank 0 and executed garbage. Confirmed empirically: patching
+  the JSL bank bytes to the actual load bank makes the same binary run
+  correctly (t06capp returns 42). Multi-bank `@N` images are unaffected
+  because `ld816` patches operand bank bytes to absolute hardware banks.
+- **Decision (task allowed "stage behind a clearly documented switch"):**
+  the default stays near calls (`jsr`/`rts`, `_fp+5`); `-F` remains the
+  opt-in far-call mode, valid only for position-fixed multi-bank links.
+  All default-flip build-system changes were reverted; `cc816` is
+  byte-identical to pre-4.4b.
+- **Shipped instead (D213):** `ld816` rejects far-tagged single-bank links
+  with a clear error ("JSL-call objects need a position-fixed multi-bank
+  (@bank) link", exit 2) instead of silently emitting crashing images, and
+  advertises mode-word bit 10 in the `.x65` header when any input module
+  carries the far-call tag (kernel ignores the bit today). Regression
+  coverage: `tests/t07farlibc.js` (boot A: on-target `-F` 2-bank libc
+  pipeline + run; boot B: direct boot + `exit_sweep` zero-leak check;
+  boot C: far single-bank link rejected).
+- **Headroom gate:** cc816 tlen 37,082 B → 12,070 B free at $C000 (≥ 8,192 B
+  threshold) — `func_names`/`src_buf` offload NOT required, stays deferred.
+  ld816 grew to 7,391 B tlen (41,761 B free) with the D213 guard.
+- **Unblock paths for the default flip (Phase 4.5 candidates):**
+  (a) move the fleet to position-fixed multi-bank `@N` links (one instance
+  at a time per image; `rfork` copy-fork limitation applies), or
+  (b) kernel load-time patching: emit a TLV patch list of same-bank `JSL`
+  operand bank-byte offsets from `ld816` and have the 4.2 loader rewrite
+  them to the allocated bank after `copy24` (keeps single-bank images
+  runtime-relocatable). The 24-bit pointer default (4.4c) is NOT blocked by
+  this — far pointers carry the bank in data (`[dp]` long-indirect), not in
+  the instruction stream — but the bit-15 tag retirement should be sequenced
+  after the call-ABI strategy is decided.

@@ -1518,6 +1518,12 @@ eo_z:   stz o65_hdr & $ffff,x
         sta o65_hdr+4 & $ffff
         lda #$8A                ; CPU65816 | simple | bsszero, obj=0
         sta o65_hdr+7 & $ffff
+        lda saw_far & $ffff     ; D213: advertise the far-call (JSL/RTL) ABI
+        beq eo_modebit_ok       ; in mode bit 10 when any module carries the tag
+        lda o65_hdr+7 & $ffff
+        ora #$04
+        sta o65_hdr+7 & $ffff
+eo_modebit_ok:
         rep #$30
         ; Phase 4.2: scan ALL banks; eo_nbanks = non-empty count, eo_prim =
         ; lowest non-empty bank (16 = none). Type-2 bank numbers and patched
@@ -1579,6 +1585,10 @@ eo_have_banks:
         bne eo_multi
         lda eo_prim & $ffff
         bne eo_multi
+        lda saw_far & $ffff     ; D213: JSL operands encode ABSOLUTE target
+        beq eo_legacy           ; banks, but a legacy single-bank image is
+        jmp fatal_farsingle     ; loaded into a runtime-ALLOCATED bank, so
+eo_legacy:                     ; every far call would jump into kernel bank 0.
         lda #1                  ; single-bank: legacy 7-byte TLV write
         ldx #(o65_hdr & $ffff)
         ldy #26
@@ -1795,6 +1805,12 @@ fatal_bank0:                      ; Phase 4.2
         jsr write_err
         lda #2
         cop #PROC_EXIT
+fatal_farsingle:                  ; D213
+        lda #(msg_farsingle & $ffff)
+        ldx #msg_farsingle_len
+        jsr write_err
+        lda #2
+        cop #PROC_EXIT
 fatal_undef:
         lda #(msg_undef & $ffff)
         ldx #msg_undef_len
@@ -1976,6 +1992,8 @@ msg_xbank:  .byte "ld816: cross-bank word reloc (use a: operand or JSL)",13,10
 msg_xbank_len = *-msg_xbank
 msg_bank0:  .byte "ld816: bank 0 is reserved for the kernel",13,10
 msg_bank0_len = *-msg_bank0
+msg_farsingle: .byte "ld816: JSL-call objects need a position-fixed multi-bank (@bank) link",13,10
+msg_farsingle_len = *-msg_farsingle
 msg_undef:  .byte "ld816: undefined symbol",13,10
 msg_undef_len = *-msg_undef
 msg_io:     .byte "ld816: i/o error",13,10

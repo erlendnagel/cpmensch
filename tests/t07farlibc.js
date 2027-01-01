@@ -1,0 +1,219 @@
+#!/usr/bin/env node
+"use strict";
+/* t07farlibc.js — Phase 4.4b (D213): opt-in far-call libc end-to-end.
+ *
+ * Boot A builds a 2-bank far-call C image entirely on target with
+ * cc816 -F (JSL/RTL + .farcalls tag; the D213 default-flip was DEFERRED:
+ * single-bank images are loaded into a runtime-allocated bank while JSL
+ * encodes absolute target banks, so far calls are only valid in
+ * position-fixed multi-bank @N links — ld816 now rejects far-tagged
+ * single-bank links, see doc/phase4-jsl-24bit-abi.MD):
+ *   cpp -D__FAR_CALLS on crt0 + the four syscall modules + string.asm,
+ *   cc816 -F on t07farlibc.c, ar wrapper archive, ld816 @2/@3 link
+ * (archive members inherit the @3 bank), then runs the image from the shell
+ * and checks console output + exit status.
+ * Boot B boots the produced image directly and checks exit_sweep: MEMBIT
+ * blocks must be seen allocated during the run and must return to the
+ * post-reset baseline afterwards (zero leaked banks).
+ *
+ * The image exercises, across a cross-bank JSL: _swrite image-buffer and
+ * tagged-stack-buffer paths, _sgetpid, _strlen (farcalls.inc FPBASE),
+ * _sopen/_sread/_sclose (path_copy 128-byte stack alloc) and _sgetwd
+ * (post-alloc argument read).
+ *
+ * NOTE: the shell truncates external command lines at 61 chars (sh.asm
+ * expbuf cap) and ld816 accepts at most MAX_MOD=8 arguments, so the build
+ * uses cd /tmp + short relative names and an ar archive for the wrappers.
+ * Run directly (node tests/t07farlibc.js) or via rebuild.sh.
+ */
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+const root = path.join(__dirname, "..");
+const { Machine, loadIncludes } = require(path.join(root, "emu", "mensch.js"));
+const { readFile } = require(path.join(root, "tools", "host", "hd6fs-read.js"));
+
+let failures = 0;
+function check(ok, msg) {
+  console.log(`  ${ok ? "ok" : "FAIL"}: ${msg}`);
+  if (!ok) failures++;
+}
+function mksd(imagePath, files) {
+  const spec = ["tools/host/mksd.py", imagePath, "8192"];
+  for (const [dest, src] of Object.entries(files)) spec.push(`${dest}=${src}`);
+  execFileSync("python3", spec, { cwd: root, stdio: "pipe" });
+}
+function membit(m) {
+  return Buffer.from(m.mem.subarray(0x1000, 0x1020));
+}
+function bitsClear(m, first, n) {
+  for (let b = first; b < first + n; b++) {
+    if ((m.mem[0x1000 + (b >> 3)] & (1 << (b & 7))) !== 0) return false;
+  }
+  return true;
+}
+function boot(imagePath, inject, pollFn, maxSteps, chunk) {
+  const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(imagePath)));
+  m.loadFlashPage0(fs.readFileSync(path.join(root, "build", "kernel.bin")));
+  if (inject) m.uart.inject(Buffer.from(inject));
+  m.reset();
+  const baseline = membit(m);
+  let steps = 0;
+  const seen = { set: false, baseline };
+  while (steps < maxSteps && !m.halted) {
+    steps += m.run(chunk || 2000000, chunk || 2000000);
+    const cur = membit(m);
+    for (let i = 0; i < cur.length; i++) {
+      if (cur[i] !== baseline[i]) seen.set = true;
+    }
+    if (pollFn && pollFn(m, seen)) break;
+  }
+  return { m, steps, seen, baseline, cons: Buffer.from(m.uart.console).toString("latin1") };
+}
+
+const work = fs.mkdtempSync(path.join(root, "build", "test-farlibc-"));
+try {
+  // ---------- Boot A: on-target far pipeline + run under the shell ----------
+  const cmd = [
+    "cd /tmp",
+    "cpp -x asm -D__FAR_CALLS -I /include -o c.s /src/crt0.asm", "echo C1=$?",
+    "asm816 < c.s > c.o", "echo C2=$?",
+    "cc816 -F < /m.c > m.s", "echo C3=$?",
+    "asm816 < m.s > m.o", "echo C4=$?",
+    "cpp -x asm -D__FAR_CALLS -I /include -o i.s i.asm",
+    "asm816 < i.s > i.o", "echo C5=$?",
+    "cpp -x asm -D__FAR_CALLS -I /include -o p.s p.asm",
+    "asm816 < p.s > p.o", "echo C6=$?",
+    "cpp -x asm -D__FAR_CALLS -I /include -o d.s d.asm",
+    "asm816 < d.s > d.o", "echo C7=$?",
+    "cpp -x asm -D__FAR_CALLS -I /include -o r.s r.asm",
+    "asm816 < r.s > r.o", "echo C8=$?",
+    "cpp -x asm -D__FAR_CALLS -I /include -o t.s t.asm",
+    "asm816 < t.s > t.o", "echo C9=$?",
+    "ar c far.a65 i.o p.o d.o r.o", "echo D1=$?",
+    "ld816 @2 c.o m.o t.o @3 far.a65 > /bin/fart.x65", "echo D2=$?",
+    "fart", "echo R=$?",
+    "echo DONE", "",
+  ].join("\n");
+  for (const l of cmd.split("\n")) {
+    if (l.length > 61) throw new Error(`cmd line exceeds 61-char shell cap: '${l}'`);
+  }
+  const cmdFile = path.join(work, "run.cmd");
+  fs.writeFileSync(cmdFile, cmd);
+  const imgA = path.join(work, "a.img");
+  mksd(imgA, {
+    "bin/main.x65": path.join(root, "build/sh.x65"),
+    "bin/sh.x65": path.join(root, "build/sh.x65"),
+    "bin/cpp.x65": path.join(root, "build/cpp.x65"),
+    "bin/cc816.x65": path.join(root, "build/cc816.x65"),
+    "bin/asm816.x65": path.join(root, "build/asm816.x65"),
+    "bin/ld816.x65": path.join(root, "build/ld816.x65"),
+    "bin/ar.x65": path.join(root, "build/ar.x65"),
+    "include/syscalls.inc": path.join(root, "src/include/syscalls.inc"),
+    "include/farcalls.inc": path.join(root, "src/include/farcalls.inc"),
+    "src/crt0.asm": path.join(root, "src/libc/crt0.asm"),
+    "tmp/i.asm": path.join(root, "src/libc/sysio.asm"),
+    "tmp/p.asm": path.join(root, "src/libc/syspath.asm"),
+    "tmp/d.asm": path.join(root, "src/libc/sysdir.asm"),
+    "tmp/r.asm": path.join(root, "src/libc/sysproc.asm"),
+    "tmp/t.asm": path.join(root, "src/libc/string.asm"),
+    "/m.c": path.join(root, "tests/input/t07farlibc.c"),
+    "/f.txt": path.join(root, "tests/input/t07farlibc.txt"),
+    "tmp/run.cmd": cmdFile,
+  });
+  console.log("t07farlibc boot A: far (-F) pipeline + run under shell:");
+  const A = boot(imgA, "/tmp/run.cmd\n",
+    (m) => Buffer.from(m.uart.console).includes(Buffer.from("DONE")), 600000000);
+  check(!A.m.halted, "A session completed without halt");
+  for (const n of ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "D1", "D2"]) {
+    const mm = A.cons.match(new RegExp(`${n}=(\\d+)`));
+    check(mm && mm[1] === "0", `A ${n} exit 0 (got ${mm ? mm[1] : "?"})`);
+  }
+  const rm = A.cons.match(/R=(\d+)/);
+  check(rm && rm[1] === "0", `A fart exit status 0 (got ${rm ? rm[1] : "?"})`);
+  check(A.cons.includes("FAR1"), "A console shows FAR1 (image-buffer _swrite via cross-bank JSL)");
+  check(A.cons.includes("XY"), "A console shows XY (tagged stack-buffer _swrite)");
+  check(A.cons.includes("FAR2"), "A console shows FAR2 (getpid/strlen/open/read/close/getwd passed)");
+  let fart = null;
+  try {
+    fart = readFile(A.m.ch.sd, "/bin/fart.x65");
+    check(fart[26] === 13 && fart[27] === 2, "A fart.x65 emits TLV type-2 bank map first");
+    check(fart[7] === 0x8e, "A fart.x65 advertises the far-call ABI (mode bit 10)");
+    fs.writeFileSync(path.join(work, "fart.x65"), fart);
+  } catch (e) {
+    check(false, `A /bin/fart.x65 readable (${e.message})`);
+  }
+
+  // ---------- Boot B: direct boot + exit_sweep leak check ----------
+  if (fart) {
+    console.log("t07farlibc boot B: direct boot + exit_sweep:");
+    const imgB = path.join(work, "b.img");
+    mksd(imgB, {
+      "bin/sh.x65": path.join(work, "fart.x65"),
+      "/f.txt": path.join(root, "tests/input/t07farlibc.txt"),
+    });
+    const B = boot(imgB, null,
+      (m, seen) => Buffer.from(m.uart.console).includes(Buffer.from("FAR2")) &&
+        seen.set && membit(m).equals(seen.baseline), 300000000, 100000);
+    check(!B.m.halted, "B image did not halt the machine");
+    check(B.cons.includes("FAR1") && B.cons.includes("XY") && B.cons.includes("FAR2"),
+      "B console shows FAR1/XY/FAR2");
+    check(B.seen.set, "B image banks were allocated during the run");
+    check(bitsClear(B.m, 128, 128), "B banks 2-3 (blocks 128-255) free after exit");
+    check(membit(B.m).equals(B.baseline), "B MEMBIT equals post-reset baseline (zero leaked banks)");
+    console.log(`  (A steps=${A.steps}, B steps=${B.steps})`);
+  }
+  // ---------- Boot C: far-tagged SINGLE-bank link must be rejected ----------
+  // D213: JSL encodes absolute target banks, but a legacy single-bank image
+  // is loaded into a runtime-allocated bank, so ld816 must refuse the link
+  // instead of emitting an image whose far calls jump into kernel bank 0.
+  {
+    console.log("t07farlibc boot C: far single-bank link rejected:");
+    const cmdC = [
+      "cd /tmp",
+      "cpp -x asm -D__FAR_CALLS -I /include -o c.s /src/crt0.asm",
+      "asm816 < c.s > c.o",
+      "cc816 -F < /m.c > m.s",
+      "asm816 < m.s > m.o",
+      "ld816 c.o m.o > /bin/f.x65",
+      "echo L=$?",
+      "echo DONE", "",
+    ].join("\n");
+    for (const l of cmdC.split("\n")) {
+      if (l.length > 61) throw new Error(`cmd line exceeds 61-char shell cap: '${l}'`);
+    }
+    const cmdFileC = path.join(work, "runC.cmd");
+    fs.writeFileSync(cmdFileC, cmdC);
+    const imgC = path.join(work, "c.img");
+    mksd(imgC, {
+      "bin/main.x65": path.join(root, "build/sh.x65"),
+      "bin/sh.x65": path.join(root, "build/sh.x65"),
+      "bin/cpp.x65": path.join(root, "build/cpp.x65"),
+      "bin/cc816.x65": path.join(root, "build/cc816.x65"),
+      "bin/asm816.x65": path.join(root, "build/asm816.x65"),
+      "bin/ld816.x65": path.join(root, "build/ld816.x65"),
+      "include/syscalls.inc": path.join(root, "src/include/syscalls.inc"),
+      "include/farcalls.inc": path.join(root, "src/include/farcalls.inc"),
+      "src/crt0.asm": path.join(root, "src/libc/crt0.asm"),
+      "/m.c": path.join(root, "tests/input/t07farsingle.c"),
+      "tmp/run.cmd": cmdFileC,
+    });
+    const C = boot(imgC, "/tmp/run.cmd\n",
+      (m) => Buffer.from(m.uart.console).includes(Buffer.from("DONE")), 300000000);
+    check(!C.m.halted, "C session completed without halt");
+    check(C.cons.includes("ld816: JSL-call objects need a position-fixed multi-bank (@bank) link"),
+      "C ld816 rejects the far-tagged single-bank link with a clear error");
+    const lm = C.cons.match(/L=(\d+)/);
+    check(lm && lm[1] === "2", `C ld816 exit status 2 (got ${lm ? lm[1] : "?"})`);
+  }
+} finally {
+  if (failures === 0) {
+    console.log(`t07farlibc: PASS (opt-in -F far-call libc, 2-bank image, exit_sweep clean)`);
+    process.exitCode = 0;
+  } else {
+    console.error(`t07farlibc: FAIL (${failures} failures)`);
+    process.exitCode = 1;
+  }
+  fs.rmSync(work, { recursive: true, force: true });
+}
