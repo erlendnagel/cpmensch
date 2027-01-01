@@ -15,6 +15,12 @@ int classify(char *b, int n) {
     return r;
 }
 
+/* the initializer's variable references must not retarget the store */
+int init_from_call(char *b, int n) {
+    int r = classify(b, n);
+    return r;
+}
+
 int main(void) {
     int a, b, fd;
     int identifier_one_123456789012345;
@@ -29,6 +35,7 @@ int main(void) {
     buf[1] = 'b';
     /* nested if/else and && / || must keep their labels distinct */
     if (classify(buf, 2) != 29) return 2;
+    if (init_from_call(buf, 2) != 29) return 16;
     a = 13;
     b = 5;
     if (a - b != 8 || b - a != -8 || a - a != 0) return 3;

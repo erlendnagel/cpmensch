@@ -15,12 +15,15 @@ int  nlines;
 int  cur;
 int  dirty;
 int  pool_used;
+int  echo;      /* stdin is the console, which does not echo by itself */
+int  after_cr;
 
 char cmdbuf[128];
 char linebuf[128];
 char io_buf[256];
 char numbuf[16];
 char crlf[2];
+char erase[3];
 
 int str_len(char *s) {
     int i;
@@ -95,10 +98,25 @@ int read_line(int fd, char *dst, int cap) {
             if (n == 0) return -1;
             break;
         }
-        if (ch == 10) break;
-        if (ch != 13 && n < cap - 1) {
+        /* Terminals send CR for Enter; swallow the LF of a CRLF pair. */
+        if (ch == 10 && after_cr) {
+            after_cr = 0;
+            continue;
+        }
+        after_cr = ch == 13;
+        if (ch == 10 || ch == 13) {
+            if (echo) put_crlf();
+            break;
+        }
+        if (echo && (ch == 8 || ch == 127)) {
+            if (n > 0) {
+                n = n - 1;
+                _swrite(1, erase, 3);
+            }
+        } else if (n < cap - 1) {
             dst[n] = ch;
             n = n + 1;
+            if (echo) _swrite(1, &ch, 1);
         }
     }
     dst[n] = 0;
@@ -381,12 +399,18 @@ int main(int ac, char **av) {
     char *arg;
     crlf[0] = 13;
     crlf[1] = 10;
+    erase[0] = 8;   /* cc816 has no backspace escape */
+    erase[1] = 32;
+    erase[2] = 8;
     fname[0] = 0;
     nlines = 0;
     cur = 0;
     dirty = 0;
     pool_used = 0;
     warn = 0;
+    after_cr = 0;
+    /* Device 0 alone also matches pipe 0, whose read end rejects writes. */
+    echo = _sctl(0, CTL_GETDEV) == 0 && _swrite(0, crlf, 0) == 0;
 
     if (ac >= 2) {
         i = 0;

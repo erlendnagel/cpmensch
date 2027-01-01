@@ -2422,7 +2422,9 @@ pd_2:   lda var_cnt & $ffff
         sta cur_slot & $ffff
         lda cur_tok & $ffff
         cmp #TOK_ASSIGN
-        bne pd_nx
+        beq pd_has_init
+        jmp pd_nx
+pd_has_init:
         lda cur_slot & $ffff
         jsr get_var_ty
         cmp #TY_STRUCT
@@ -2434,8 +2436,20 @@ pd_init_scalar:
         cmp #TY_AINT
         beq pd_array_init
         jsr lexer_next_token
-        jsr parse_expr              ; A = init value (X = hi if 32-bit)
+        ; variable references and casts in the initializer reuse these cells
         lda cur_slot & $ffff
+        pha
+        lda decl_ty & $ffff
+        pha
+        lda decl_aux & $ffff
+        pha
+        jsr parse_expr              ; A = init value (X = hi if 32-bit)
+        pla
+        sta decl_aux & $ffff
+        pla
+        sta decl_ty & $ffff
+        pla
+        sta cur_slot & $ffff
         sta tmp_r & $ffff
         jsr get_var_ty
         jsr is32ty
