@@ -80,7 +80,7 @@ int wait_user(int key_fd) {
             write_all(STDOUT_FILENO, g_clear_ln, 4);
             return 0;
         }
-        if (c == '\n' || c == '\r') {
+        if (c == 10 || c == 13) {
             write_all(STDOUT_FILENO, g_clear_ln, 4);
             return 1;
         }
