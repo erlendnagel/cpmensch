@@ -41,4 +41,6 @@ assert(command("echo $x$x$x").includes("\r\nsh: command line too long\r\n"));
 assert(command("echo $x*").includes("\r\nsh: command line too long\r\n"));
 assert(command("for ( i in a ) { echo $x }").includes("\r\nsh: command line too long\r\n"));
 assert(command('echo "a b"').includes("\r\na b\r\n"));
+assert(command("").startsWith("\r\n/> "));
+assert(command("   ").startsWith("   \r\n/> "));
 console.log("t02capacity: PASS");

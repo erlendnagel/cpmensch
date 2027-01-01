@@ -18,13 +18,10 @@ bb
 /> echo cc
 cc
 /> 
-
 /> /> echo cc/> echo bb/> echo cc
 cc
 /> /> echo cc/> echo cc/> echo cc/> echo cc/> echo cc/> echo ccabc   
-
 /> abc   
-
 /> x
 sh: not found
 /> 

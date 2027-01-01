@@ -3979,7 +3979,8 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   its declared initial heap is 4,096 bytes.
 - Reject overlong input or expansion with status 2 rather than executing a
   truncated command. The C applet builder's guard now matches the 61-byte
-  limit.
+  limit. Initializing the line index also makes empty lines no-ops instead of
+  re-executing the stale first word of the preceding command.
 - Still needed: move parsing to shell-owned image-bank storage, use bounded
   bank-0 staging only for syscalls, and address `PROC_NEW`'s 112-byte child
   argument area and silent truncation before raising the limit safely.
