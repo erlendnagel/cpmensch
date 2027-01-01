@@ -40,11 +40,15 @@ APPLETS=""
 SRCS=""
 # WIP Phase 3 applets that do not assemble yet (committed ahead of their PR;
 # ledger D29): excluded from the image until complete, loudly, so a broken
-# WIP file can never silently ship or silently vanish.
-SKIP_WIP=" grep tail "
+# WIP file can never silently ship or silently vanish. cpp_far is not an
+# applet at all: it is the cpp-processed far-heap helper module linked into
+# the C cpp port (D224) and needs the on-target cpp+asm816 pipeline (its
+# farcalls.inc %ifdef directives are invisible to host ca65), so it must
+# never enter the host ca65 applet loop.
+SKIP_WIP=" grep tail cpp_far "
 for a in src/applets/*.asm src/shell/*.asm; do
   n="$(basename "$a" .asm)"
-  case "$SKIP_WIP" in *" $n "*) echo "build: skipping WIP applet $n (does not assemble yet)"; continue;; esac
+  case "$SKIP_WIP" in *" $n "*) echo "build: skipping $n (WIP applet or cpp-pipeline helper module)"; continue;; esac
   "$CA65" -t none -I src/include -o "build/$n.o" "$a"
   "$LD65" -C src/applets/applet.cfg -o "build/$n.bin" "build/$n.o"
   python3 tools/host/mko65.py "build/$n.bin" "build/$n.x65" 0x0000 4096 0
