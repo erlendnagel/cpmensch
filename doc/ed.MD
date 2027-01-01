@@ -16,6 +16,8 @@ ed [file]
 
 When invoked with a `file` argument, **ed** attempts to load that file into the buffer and prints the number of bytes read. When invoked without a filename, it starts with an empty buffer; a filename can be supplied later using `w <file>`.
 
+Input lines end with CR, LF, or CRLF. When standard input is the console, **ed** echoes what you type and supports Backspace.
+
 Lines are addressed starting at `1`. The editor maintains a single current line pointer (initially line `1` after loading, or `0` when empty).
 
 ---

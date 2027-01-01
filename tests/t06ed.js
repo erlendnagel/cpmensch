@@ -92,13 +92,14 @@ try {
   interactive.run(2000000, 2000000);
   interactive.uart.inject(Buffer.from("a"));
   interactive.run(2000000, 2000000);
-  interactive.uart.inject(Buffer.from("\nhello\n"));
+  interactive.uart.inject(Buffer.from("\rhelx\x7flo\r"));
   interactive.run(2000000, 2000000);
-  interactive.uart.inject(Buffer.from(".\np\nQ\necho INTERACTIVEEND\n"));
+  interactive.uart.inject(Buffer.from(".\r\np\rQ\recho INTERACTIVEEND\n"));
   interactive.run(5000000, 5000000);
   const session = Buffer.from(interactive.uart.console).toString("latin1");
-  assert(!interactive.halted && !session.includes("?read") &&
-    session.includes("hello\r\n") && session.includes("INTERACTIVEEND\r\n"),
+  assert(!interactive.halted && !session.includes("?") &&
+    session.includes("a\r\nhelx\b \blo\r\n.\r\np\r\nhello\r\nQ\r\n") &&
+    session.includes("INTERACTIVEEND\r\n"),
   `interactive editor output: ${JSON.stringify(session)}`);
   console.log(`t06ed: PASS (native editor, stack I/O, persistence and limits, ${steps} steps)`);
 } finally {

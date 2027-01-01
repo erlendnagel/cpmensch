@@ -3793,3 +3793,15 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   unchanged. Manual remaining: ./rebuild.sh (full t05cc matrix and
   t05cpp goldens) and a larger real-world compile to gauge the extra
   COP per argument-type query.
+
+## D207 — `ed` ignored Enter; `int x = f(y);` stored to the wrong variable (2027-01-01)
+
+- Symptom: `ed` appeared dead on a console; `grep` never matched.
+- Root cause 1: terminals send CR for Enter, but `ed` ended lines only on
+  LF, and the console has no kernel echo.
+- Root cause 2: `cc816` `parse_decl` read `cur_slot` after `parse_expr`,
+  which overwrites it for each variable referenced, so `read_retry`'s
+  `int r = _sread(...)` stored into a parameter and returned 0.
+- Fix: preserve `cur_slot`/`decl_ty`/`decl_aux` across the initializer;
+  `ed` accepts CR/LF/CRLF and echoes with Backspace on the console.
+- Note: `cc816` has no `\b` escape (emits `b`).
