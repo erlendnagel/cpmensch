@@ -18,11 +18,19 @@ try {
     "failure": ["a", "kept", ".", "w /missing/out", "q", "p", "q", "Q", ""].join("\n"),
     "full": ["a", ...Array(512).fill("x"), "extra", ".", "1", "s/x/y/",
       "w /tmp/full", "q", ""].join("\n"),
-    "long": ["a", "z".repeat(140), ".", "w /tmp/long", "q", ""].join("\n"),
+    "long": ["a", "z".repeat(128), "v".repeat(127), "ok", ".", "w /tmp/long", "q", ""].join("\n"),
+    "longfile": "first\n" + "v".repeat(127) + "\n" + "z".repeat(128) + "\nlast\n" + "y".repeat(128),
+    "loadlong": ["=", "$", "=", "-", "p", "f", "q", "Q", ""].join("\n"),
+    "nav": ["=", "$", "+", "-", "f", "a", "one", "two", "three", ".",
+      "=", "$", "+", "-", "=", "-", "-", "=", "+", "=", "f", "d", "f", "Q", ""].join("\n"),
+    "save": ["f", "a", "changed", ".", "w /missing/out", "f", "w",
+      "w /tmp/newname", "f", "w /missing/" + "x".repeat(118), "f",
+      "w " + "x".repeat(128), "f",
+      "x".repeat(140), "f", "q", ""].join("\n"),
     "big": "x\n".repeat(513),
     "overflow": "q\nQ\n",
     "new": ["a", "new line", ".", "w", "q", ""].join("\n"),
-    "reopen": "p\nq\n",
+    "reopen": "f\np\nq\n",
     "empty": "q\n",
     "bigedit": ["1", "500", "a", ...Array(12).fill("x"), "extra", ".", "d",
       "a", "y", ".", "p", "Q", ""].join("\n"),
@@ -42,6 +50,9 @@ try {
     "echo FAILURE", "ed < /tmp/in-failure", "echo E$?",
     "echo FULL", "ed < /tmp/in-full", "echo M$?",
     "echo LONG", "ed < /tmp/in-long", "echo T$?",
+    "echo LOADLONG", "ed /tmp/in-longfile < /tmp/in-loadlong", "echo L$?",
+    "echo NAV", "ed < /tmp/in-nav", "echo V$?",
+    "echo SAVE", "ed /tmp/savefile < /tmp/in-save", "echo W$?",
     "echo OVERFLOW", "ed /tmp/in-big < /tmp/in-overflow", "echo O$?",
     "echo NEW", "ed /new.txt < /tmp/in-new", "echo N$?",
     "echo REOPEN", "ed /new.txt < /tmp/in-reopen", "echo R$?",
@@ -67,20 +78,39 @@ try {
     steps += m.run(1000000, 1000000);
   }
   const transcript = Buffer.from(m.uart.console).toString("latin1");
+  const status = (name, lines, current, modified, pool) =>
+    [`file: ${name}`, `lines: ${lines}`, `current: ${current}`,
+      `status: ${modified ? "modified" : "unmodified"}`, `pool: ${pool} bytes`];
   const expected = [
     "FIRST", "bravo", "brZZo", "2\tbrZZo", "20", "F0",
     "SECOND", "20", "brZZo", "2\tbrZZo", "alpha", "19", "S0",
     "FAILURE", "?write", "?unsaved", "kept", "?unsaved", "E0",
     "FULL", "?mem", "x", "y", "1024", "M0",
-    "LONG", "128", "T0", "OVERFLOW", "?mem", "?unsaved", "O0",
-    "NEW", "9", "N0", "REOPEN", "9", "new line", "R0", "EMPTY", "Z0",
+    "LONG", "?line too long", "131", "T0",
+    "LOADLONG", "396", "?line too long", "3", "last", "3", "v".repeat(127),
+    "v".repeat(127), ...status("/tmp/in-longfile", 3, 2, true, 136), "?unsaved", "L0",
+    "NAV", "0", "?range", "?range", "?range", ...status("(none)", 0, 0, false, 0),
+    "3", "three", "?range", "two", "2", "one", "?range", "1", "two", "2",
+    ...status("(none)", 3, 2, true, 11), ...status("(none)", 2, 2, true, 11), "V0",
+    "SAVE", ...status("/tmp/savefile", 0, 0, false, 0), "?write",
+    ...status("/tmp/savefile", 1, 1, true, 7), "8", "8",
+    ...status("/tmp/newname", 1, 1, false, 7), "?write",
+    ...status("/tmp/newname", 1, 1, false, 7), "?filename too long",
+    ...status("/tmp/newname", 1, 1, false, 7), "?line too long",
+    ...status("/tmp/newname", 1, 1, false, 7), "W0",
+    "OVERFLOW", "?mem", "?unsaved", "O0",
+    "NEW", "9", "N0", "REOPEN", "9", ...status("/new.txt", 1, 1, false, 8),
+    "new line", "R0", "EMPTY", "Z0",
     "BIGEDIT", "9750", "001 Dawn is calm.", "500 Stars appear.", "?mem", "y", "G0",
     "POOL", "?mem", "p".repeat(80), "P0", "EDEND", "",
   ].join("\r\n");
   assert(!m.halted && transcript.includes(expected), `editor output: ${JSON.stringify(transcript)}`);
   assert.strictEqual(readFile(m.ch.sd, "/tmp/out").toString(), "zero\nalpha\ncharlie\n");
   assert.strictEqual(readFile(m.ch.sd, "/tmp/full").toString(), "y\n" + "x\n".repeat(511));
-  assert.strictEqual(readFile(m.ch.sd, "/tmp/long").toString(), "z".repeat(127) + "\n");
+  assert.strictEqual(readFile(m.ch.sd, "/tmp/long").toString(), "v".repeat(127) + "\nok\n");
+  assert.strictEqual(readFile(m.ch.sd, "/tmp/savefile").toString(), "changed\n");
+  assert.strictEqual(readFile(m.ch.sd, "/tmp/newname").toString(), "changed\n");
+  assert.strictEqual(readFile(m.ch.sd, "/tmp/in-longfile").toString(), files.longfile);
   assert.strictEqual(readFile(m.ch.sd, "/tmp/in-big").toString(), "x\n".repeat(513));
   assert.strictEqual(readFile(m.ch.sd, "/new.txt").toString(), "new line\n");
   assert.throws(() => readFile(m.ch.sd, "/empty.txt"), /missing empty\.txt/);
