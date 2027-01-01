@@ -3911,3 +3911,51 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   <= 15, no `__far` in typedefs/comma declarators. Uppercase identifiers
   remain unsupported (pre-existing lexer limitation, confirmed identical
   on the pre-4.3 compiler).
+
+## D212 — Phase 4.4a far-call libc: farcalls.inc + /lib/syscallfar.a65 (2027-01-01, PR #119)
+
+- Symptom: `cc816 -F` images (D210) were freestanding — the handwritten C
+  wrappers in `src/libc/sys*.asm` + `string.asm` used JSR-frame argument
+  offsets and `rts`, so a `-F` image could not link or run against libc.
+- Fix: new `src/include/farcalls.inc` (cpp dual-mode macros, included via
+  `.include "farcalls.inc"` from the five modules). Key insight: JSL pushes a
+  3-byte return (pcl,pch,pbr) where JSR pushes 2 — the return-address bytes
+  sit at the same S+1/S+2 offsets and only the extra pbr byte at S+3 shifts
+  arguments up by one, so NO prologue/epilogue S adjustment is needed (stack
+  allocs, boundary bytes and S-relative pointer arithmetic are unaffected;
+  the byte at entry S is free stack in both ABIs). Only argument reads move:
+  `SA3/SA5/SA7/SA8/SA131` offset macros (+1 far) and `FPBASE` (string.asm
+  `__strlen` frame base, fp+5 near / fp+6 far); `FRET` = rts near / rtl far;
+  `FFAR` = `.farcalls` far (o65 mode bit 10) / comment near. Far objects are
+  byte-size-identical to near objects, so no branch-range growth.
+- Build: `tools/host/build-c-applets.js` now also emits `/lib/syscallfar.a65`
+  (same four modules via `cpp -D__FAR_CALLS`) in the same on-target boot and
+  content-hash cache; `build/sd.img` packs `include/farcalls.inc` and
+  `lib/syscallfar.a65`; `build.sh` t06arg cpp's `libc_string.asm` first (it
+  now contains cpp directives); `tests/t06stackptr.js` packs farcalls.inc.
+  Added a 62-byte command-line guard in build-c-applets.js (sh.asm expbuf cap
+  truncates longer external command lines — pre-existing shell limit, found
+  when the first far-build lines were silently truncated; ld816 also caps
+  links at MAX_MOD=8 arguments, so multi-module far links go through an
+  `ar` archive whose members inherit the @N bank).
+- Verification: near objects byte-identical to pre-D212 for all five modules
+  (on-target cpp+asm816 old-vs-new compare, incl. string.asm direct-asm816
+  vs cpp); far objects same size, mode bit 10 set. On-target -F pipeline
+  (cpp -D__FAR_CALLS crt0+modules+string, cc816 -F, ar, ld816 @2/@3 with the
+  wrapper archive inheriting the @3 bank): 2-bank image runs under the shell
+  and standalone — `_swrite` image + tagged-stack paths, `_sgetpid`,
+  `_strlen`, `_sopen`/`_sread`/`_sclose` (path_copy 128-byte alloc),
+  `_sgetwd` (post-alloc arg read) all correct, exit status 0, exit_sweep
+  frees banks 2-3 (MEMBIT blocks 128-255 seen set, then clear).
+  `tools/host/build.sh` once; t05cc, t05cpp(+stream), t06ed, t06lswc, t09fmt,
+  t08host, t06stackptr, t06arg, t06syscall, t05ld, t05lib, t05asm, t05ar,
+  t05cc-strings, t06capp all PASS.
+- Headroom: cc816 tlen 37,082 B (12,070 B free at $C000 — above the 8,192 B
+  threshold, so the func_names/src_buf offload stays deferred to 4.4b); cpp
+  22,456 B (26,696 B free); ld816 7,285 B (41,867 B free). libc changes do
+  not touch the tool binaries.
+- Limits: multi-bank -F images must keep each module's DATA in its own bank
+  (DBR at entry = entry bank; the data-less syscall wrappers may live in
+  other banks, crt0/string.asm must share the entry bank); near pointers
+  still cannot address other banks (4.4b flips the default ABI); shell
+  external command lines are capped at 62 bytes (pre-existing).
