@@ -24,8 +24,10 @@ emergencies" — §13, which presupposes a host toolchain during bring-up).
 
 `tools/host/build.sh` preprocesses each `src/applets/*.c` applet with `cpp`
 and compiles it with `cc816`, `asm816`, and `ld816` inside the target emulator.
-It uses `cc816 -f` for applets requiring range-safe branches. The target linker uses
-`crt0` and `/lib/syscall.a65`; no host C compiler is used. Successful applets
+D218: cc816's default call ABI is far (JSL/RTL), so applets build with the
+default convention and link the far `crt0` (`cpp -D__FAR_CALLS`) plus
+`/lib/syscallfar.a65`; `-n` pins the legacy near-call convention. No host C
+compiler is used. Successful applets
 are packed into `/bin` and their sources into `/src`. Names listed in
 `SKIP_C_WIP` are shipped as source only; remove a name when the applet is
 ready. A failed compile, assembly, or link stops the build.

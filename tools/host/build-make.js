@@ -15,7 +15,7 @@ let image;
 try {
   const bootstrap = path.join(work, "make.bootstrap.x65");
   execFileSync(process.execPath, [
-    "tools/host/build-c-applet.js", "src/applets/make.c", bootstrap, "--far",
+    "tools/host/build-c-applet.js", "src/applets/make.c", bootstrap,
   ], { cwd: root, stdio: "pipe" });
   const scripts = {
     "build.cmd": ["cd /tmp", "make", "echo M$?", "echo FIRSTEND", ""],
@@ -32,6 +32,7 @@ try {
     "bin/asm816.x65=build/asm816.x65", "bin/ld816.x65=build/ld816.x65",
     "bin/touch.x65=build/touch.x65",
     "lib/syscall.a65=build/syscall.a65",
+    "lib/syscallfar.a65=build/syscallfar.a65",
     "include/errno.h=src/include/errno.h", "include/fcntl.h=src/include/fcntl.h",
     "include/syscalls.h=src/include/syscalls.h", "include/syscalls.inc=src/include/syscalls.inc",
     "src/make.c=src/applets/make.c", "src/grep.c=src/applets/grep.c",

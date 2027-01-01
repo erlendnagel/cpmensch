@@ -4187,3 +4187,51 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   epilogue restore, boot_spawn zero), src/kernel/boot.bin (rebuilt),
   tests/input/t07farsingle.c, tests/t07farlibc.js (boot C second run +
   R2 check).
+
+## D218 — Default call ABI flipped to far (JSL/RTL, _fp+6); build system and test pipelines moved with it (2027-01-01)
+
+- Symptom: the Phase 4.4b default far-call flip was gated on golden policy,
+  ed size, the far-branch label bug and the argv loader clobber; D216/D217
+  cleared the last three, leaving the flip itself.
+- Fix (cc816): `start` now initializes `call_far`/`far_mode` to 1, so the
+  no-flag default emits uniform `jsl`/`rtl` C calls with the `_fp+6` frame
+  base and range-safe branches. `-F` remains as an explicit alias of the
+  default; `-n` keeps near/near (byte-identical to the pre-D218 default,
+  verified by cmp against a pre-flip binary); `-f` now explicitly means
+  near calls + far branches (`stz call_far` added, since the default is
+  far). cc816 tlen 37,105 -> 37,111 B (12,041 B free at $C000).
+- Fix (build): `build-c-applets.js` compiles every applet with the default
+  (far) convention and links the far crt0 (`cpp -D__FAR_CALLS`) plus
+  `/lib/syscallfar.a65`; the `name:far` variant is dropped (wc builds far
+  like everything else) and BUILD_VERSION is bumped to on-target-2.
+  `build-c-applet.js` defaults to the same far pipeline and replaces
+  `--far` with `--near` (cc816 -n + near crt0 + /lib/syscall.a65).
+  `build-make.js` bootstraps make with the default far pipeline and packs
+  `/lib/syscallfar.a65`; `src/MAKEFILE` uses `CC = cc816`, a
+  `-D__FAR_CALLS` crt0 rule and `/lib/syscallfar.a65` links, so the
+  self-hosted make stays byte-identical to its bootstrap (verified).
+- Fix (goldens): all 33 on-target `cc816` invocations in the build.sh
+  heredocs (t05cc.cmd, t06arg.cmd, t06syscall.cmd) are pinned `-n`, as are
+  the private pipelines in tests/t05cc-strings.js and tests/t06stackptr.js;
+  tests/t06stat.js passes `--near` to build-c-applet.js. No golden was
+  refreshed; every byte-exact console comparison still passes unchanged.
+- Verification: scratch driver proved pre-flip default == post-flip `-n`
+  byte-identical, default == `-F`, default emits `jsl`/`rtl`, `-f` emits
+  `jsr` calls. build.sh once: ed/ls/wc/more/nm + make/grep all build far
+  (mode 0x8e00, bit 10); fleet headroom at $C000: ed 18,982 B, make
+  16,760 B, nm 39,948 B, wc 40,348 B, ls 40,706 B, grep 42,337 B, more
+  43,785 B; make self-hosted output byte-identical to its bootstrap;
+  fsck clean. Both syscall archives reproduce byte-for-byte from the
+  current script in a scratch boot (cache-provenance check). Tests PASS:
+  t07farlibc (4 boots), t06ed, t06capp, t05cc, t05cpp (+stream), t09fmt,
+  t06arg, t06stackptr, t06syscall, t05cc-strings, t06stat, t06lswc,
+  t07make, t04applets, t02built, t02shell, t02utils, t02sys, t02sources,
+  t02capacity, t05asm, t05ld, t06heap, t06memps, t08host.
+- Out of scope (Handoff 15): the 24-bit pointer codegen default
+  (`__far`/TY_FARPTR stays opt-in); near-call images remain fully
+  supported via `-n` + near crt0 + `/lib/syscall.a65`.
+- Files: src/applets/cc816.asm, tools/host/build-c-applets.js,
+  tools/host/build-c-applet.js, tools/host/build-make.js, src/MAKEFILE,
+  tools/host/build.sh, tests/t05cc-strings.js, tests/t06stackptr.js,
+  tests/t06stat.js, doc/cc816.MD, doc/make.MD, doc/ld816.MD,
+  tools/host/README.md, README.md.

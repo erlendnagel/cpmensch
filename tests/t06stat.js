@@ -16,6 +16,7 @@ try {
     path.join(root, "tools", "host", "build-c-applet.js"),
     path.join(__dirname, "input", "t06stat.c"),
     appletPath,
+    "--near",   // D218: byte-exact golden was produced with the near-call ABI
   ], { cwd: root, stdio: "pipe" });
   const build = spawnSync("python3", [
     path.join(root, "tools", "host", "mksd.py"),

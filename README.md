@@ -145,8 +145,9 @@ Press `Ctrl-C` to exit raw terminal mode.
 ```sh
 cc816 < prog.c > prog.s
 asm816 < prog.s > prog.o65
-asm816 < /src/libc_crt0.asm > crt0.o65
-ld816 crt0.o65 prog.o65 /lib/syscall.a65 > prog.x65
+cpp -x asm -D__FAR_CALLS -I /include -o crt0.s /src/libc_crt0.asm
+asm816 < crt0.s > crt0.o65
+ld816 crt0.o65 prog.o65 /lib/syscallfar.a65 > prog.x65
 ```
 
 ---

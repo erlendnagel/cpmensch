@@ -137,9 +137,10 @@ start:
         rep #$30
         tdc
         sta dpbase & $ffff
-        stz far_mode & $ffff
+        lda #1                          ; D218: default call ABI is far
+        sta far_mode & $ffff            ; (JSL/RTL, _fp+6, far branches);
+        sta call_far & $ffff            ; -n escapes to near/near
         stz far_seq & $ffff
-        stz call_far & $ffff
         jsr detect_far
 
         sep #$20
@@ -212,15 +213,16 @@ detect_far:
         rep #$30
         lda #1
         sta call_far & $ffff           ; -F: uniform JSL/RTL C calls (_fp+6)
-        sta far_mode & $ffff           ; (far branches too: multi-bank code)
-        bra df_no_8
+        sta far_mode & $ffff           ; (far branches too: multi-bank code);
+        bra df_no_8                    ; now the default, kept as an alias
 df_lowf:
         inx
         lda $00,x
         bne df_no_8
         rep #$30
         lda #1
-        sta far_mode & $ffff
+        sta far_mode & $ffff           ; -f: far branches, but NEAR calls
+        stz call_far & $ffff           ; (explicit pre-D218 call convention)
         bra df_no_8
 df_lown:
         inx
@@ -229,8 +231,7 @@ df_lown:
         rep #$30
         stz call_far & $ffff           ; -n: explicit near calls + near
         stz far_mode & $ffff           ; branches; byte-identical to the
-        bra df_no_8                    ; current default, and still near after
-                                       ; any future default flip (D216 goldens)
+        bra df_no_8                    ; pre-D218 default (D216/D218 goldens)
 df_no_8:
         rep #$30
 df_no:
@@ -8577,9 +8578,9 @@ x_skip:      .word 0
 x_fskip:     .word 0               ; D216: emit_far_branch private skip id
                                      ; (x_skip is live in callers across
                                      ; emit_branch_id -- do not clobber)
-far_mode:    .word 0
+far_mode:    .word 0               ; D218: default 1 (far branches)
 far_seq:     .word 0
-call_far:    .word 0               ; D210: -F flag: uniform JSL/RTL C calls
+call_far:    .word 0               ; D218: default 1 (uniform JSL/RTL C calls)
 far_qual:    .word 0               ; D210: __far qualifier pending
 used_far:    .word 0               ; D210: program uses __far pointers
 expr_aux:    .word 0               ; D210: packed aux of current expression
