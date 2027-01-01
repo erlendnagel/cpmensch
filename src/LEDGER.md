@@ -4390,7 +4390,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tests/t07farheap.js, doc/cc816.MD, doc/phase4-jsl-24bit-abi.MD,
   src/LEDGER.md.
 
-## D222 — Phase 4 close-out: opt-in `__far` dogfood (far struct `p->m`), `saw_far` caveat documented in ld816(1), go/no-go (2027-01-01)
+## D222 — Phase 4 close-out: opt-in `__far` dogfood (far struct `p->m`), `saw_far` caveat documented in ld816(1), go/no-go (2027-01-01, PR #140)
 
 - Dogfood: `tests/input/t07farheap.c` now also exercises far struct member
   access — a global `__far struct point *fpt` (prefix-star, so the packed
