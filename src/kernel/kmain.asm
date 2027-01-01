@@ -6335,12 +6335,14 @@ kc_bad: lda #EBADF
 ; k_read (64): A = fd, X = buf, Y = len -> A = bytes read
 k_read:
         pha                     ; save arg A = fd
-        lda #k_read
-        sta K_TMP3              ; resume label (handlers re-run on wake)
+        lda #k_read_resume
+        sta K_TMP3              ; resume after prologue: K_L* restored by k_scratch_restore
         pla
         sta K_L0
         stx K_L1
         sty K_L2
+k_read_resume:
+        lda K_L0                ; fd for fd_to_oft (A clobbered by cop_resume on wake)
         jsr fd_to_oft
         bcs kr_badf
         stx K_L3                ; oft offset
@@ -6713,13 +6715,14 @@ wake_pipe_writers:
 ; k_write (66): A = fd, X = buf, Y = len -> A = bytes written
 k_write:
         pha                     ; save arg A = fd
-        lda #k_write
-        sta K_TMP3
+        lda #k_write_resume
+        sta K_TMP3              ; resume after prologue: K_L* restored by k_scratch_restore
         pla
         sta K_L0
         stx K_L1
         sty K_L2
-        lda K_L1
+k_write_resume:
+        lda K_L1                ; re-run KSIG setup on resume (KSIG not scratch-saved)
         sta KSIG                ; 24-bit buf pointer (caller DBR:K_L1) for kw_con
         lda K_L1+1
         sta KSIG+1

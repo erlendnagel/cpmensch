@@ -59,12 +59,7 @@ void put_s(char *s) {
 }
 
 int read_retry(int fd, char *buf, int n) {
-    int r;
-    r = _sread(fd, buf, n);
-    while (r < 0 && _serrno() == EAGAIN) {
-        r = _sread(fd, buf, n);
-    }
-    return r;
+    return _sread(fd, buf, n);
 }
 
 void put_uint(unsigned int *v) {
@@ -256,7 +251,6 @@ int main(int argc, char **argv) {
     int fd;
     int f;
     int status;
-    int flags;
     char *arg;
 
     i = 1;
@@ -266,8 +260,6 @@ int main(int argc, char **argv) {
     status = 0;
     g_nl[0] = 13;
     g_nl[1] = 10;
-    flags = _snonblock(NB_STDIN);
-    _snonblock(flags | NB_STDIN);
     clear_count(g_tot_l);
     clear_count(g_tot_w);
     clear_count(g_tot_b);
