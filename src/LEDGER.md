@@ -4064,7 +4064,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   t06capp.c -F still hits the pre-existing asm816 far-branch duplicate-label
   bug (unrelated to patching; use near branches or affected inputs).
 
-## D215 — Phase 4.4c step 1: DATA-segment LONG patch sites; default-flip dry-run PASS, flip kept gated (2027-01-01)
+## D215 — Phase 4.4c step 1: DATA-segment LONG patch sites; default-flip dry-run PASS, flip kept gated (2027-01-01, PR #123)
 
 - ld816 emit_segment collector (es_nopatch block) now covers DATA segments:
   the segment_kind gate is removed and the bank-relative bank-byte offset is
