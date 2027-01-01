@@ -508,3 +508,47 @@ self-contained change.** Exact touchpoints mapped:
 - Remaining gaps (deferred): string-literal `__far` initializers, `*p = v`
   writes through far pointers, far-heap descriptor loads via MEM_FREAD as a
   C-level producer, and the default 24-bit pointer flip itself (step 4).
+
+**D221 — remaining opt-in `__far` ergonomics (the D220 defer list):**
+- `*p = v` far stores: `parse_assign` gains a token-wise `*` IDENT `=`
+  lookahead (`pa_star_look`); anything else restores the lexer and parses as
+  an expression, so rvalue `*p` output is unchanged. The commit path
+  (`pa_star_eq`) mirrors the `p->m` far write discipline: load the cell
+  (A=off, X=bank), push bank+off, evaluate the rhs, `plx`/`ply`, then
+  `jsr _fstore_word`/`_fstore_char` selected by the packed aux element type.
+  Near `*p = v` remains a syntax error; `*(expr) = v` is unsupported.
+- String-literal far initializers: `egd_init` routes TY_FARPTR with
+  char/void packed elements to `egd_string_ptr`; `egd_str_end` emits
+  `.dword _str<N>` (new `init_far` cell preserves far-ness across the string
+  emission, which rewrites `init_ty` to TY_ACHAR). Same DATA LONG ->
+  type-3 patch list -> `li_patch` chain as D220 `&global` initializers.
+- Latent D210 declaration bugs fixed (exposed by the new tests):
+  prefix-star `__far T *p` declarations dropped the packed elem/struct aux
+  (global `pg_scn`, local `pd_scok3`) and sized local far cells at 2 bytes
+  in both the registration path (`pd_scok5`) and the frame-sizing pass
+  (`skip_decl` `sd_sc2`/`sd_ptr`) — the prologue under-allocated while
+  offsets used 4 bytes, corrupting the stack. All now keep the aux and
+  allocate 4 bytes; postfix forms were already correct. Pre-existing rel8
+  branches in `skip_decl` needed local trampolines after the additions.
+- C-side far-heap producer (test-scoped, `tests/input/t07farheap.asm`):
+  `far_heap(banks)` wraps MEM_SBRK and returns the P_FBASE/P_FLEN descriptor
+  directly as a __far cell (A=off, X=bank — the cc816 32-bit return
+  convention), so C dereferences far-heap memory through `*p`/`p->m` with no
+  bounce; `far_read`/`far_write` wrap MEM_FREAD/MEM_FWRITE for the
+  image<->far-heap bounce (buffer must be an image/DBR address — pass
+  globals, not tagged stack locals). Promotion to src/libc is a follow-up.
+- Verification: `tests/t07farheap.js` (new; auto-discovered by rebuild.sh)
+  builds the image on-target and checks R=42 with offset-separated
+  char/word store+read checks (a word-sized char access would corrupt the
+  neighbouring word and fail), the string initializer, the MEM_FREAD/WRITE
+  bounce, patch-list artifact shape (count 5 = 4 TEXT + 1 DATA), and a
+  direct-boot exit_sweep check (MEMBIT returns to post-reset baseline).
+  t07farlibc, t06ed, t06capp, t09fmt, t05cpp, t05cc (990 console bytes
+  byte-exact) all PASS. cc816 headroom 10,723 B free at $C000 (D220:
+  11,021 B) — above the 8,192 B gate.
+- Known limitation (documented in doc/cc816.MD): `.dword` initializer bank
+  rebasing is collected only for far-call-tagged objects (`saw_far` gate in
+  ld816 D215), so `__far` initializers in `-n` near-call images keep bank
+  byte 0; runtime assignment (DBR-based) works in any image.
+- Remaining: default 24-bit pointer flip (Handoff 15 step 4), `*(expr) = v`
+  store forms, promotion of the far-heap helper into libc.
