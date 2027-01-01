@@ -220,3 +220,72 @@ accepted AND the standard suite stays green with `cppc` installed as
 `/bin/cpp`. Until then both ship: oracle as `/bin/cpp`, port built on
 demand by `node tools/host/diffcpp.js` (~15-20 min emulated; not a CI
 test).
+
+## 8. ld816.c scoping (D225, for the next handoff)
+
+**Oracle facts** (src/applets/ld816.asm; tlen 9,562 B, 39,590 B free at
+`$C000`):
+
+- Role: on-target o65 linker — links `.o65` modules + indexed `.a65`
+  libraries into a `.x65` executable written to **fd 1 (stdout)** (the
+  shell redirects: `ld816 ... > /bin/x.x65`). Usage:
+  `ld816 [@N] <input.o65|library.a65> [...]`; `@N` (decimal 0-15) assigns
+  all following module/library arguments to hardware bank N (default 0).
+- Hard limits: `MAX_MOD=8` modules (more → fatal_fmt); `MAX_SYM=64`
+  exported symbols (symtab 64×16 B = 1,024 B, entry = [len][12 name]
+  [value u16][bank][spare]; duplicate or overflow → "ld816: duplicate
+  symbol or table full"); `NAME_CAP=12` (names truncated); 16 banks with
+  bT/bD per-bank text/data u16 totals; D214 patch list 1,024 u16 site
+  offsets (2,048 B; overflow → fatal_patchovf); `IO_CHUNK=512` stream
+  buffer; `o65_tlvx` 128 B multi-bank TLV buffer; ~20 per-module u16
+  arrays (~320 B).
+- Reloc types (o65 dialect, tools/host/mkldobj.py): `RT_WORD_EXT=$80`,
+  `RT_WORD_TXT=$82`, `RT_WORD_DAT=$83`; `RT_LONG_EXT=$84`,
+  `RT_LONG_TXT=$86`, `RT_LONG_DAT=$87` (LONG = WORD+4: 16-bit word +
+  bank byte = 24-bit operand); `RT_LONG_MIN=$84`. Cross-bank WORD relocs
+  are rejected (fatal_xbank); LONG relocs patch word+bank byte so
+  cross-bank `a:`/JSL references resolve.
+- Output format (emit_x65): 26-byte header, mode `$8A00` (+ mode bit 10
+  when any module is far-tagged, saw_far). Legacy single-bank (only
+  bank 0 non-empty): 7-byte type-1 TLV, byte-identical to pre-4.1.
+  Multi-bank: TLV type-2 bank map (`[len][02][count]` + `[bank][off u16]
+  [len u16][flags]` per non-empty bank, ascending) BEFORE the type-1
+  record; bank numbers are ABSOLUTE hardware banks, primary = lowest
+  non-empty, bank 0 rejected for multi-bank (fatal_bank0 — it is the
+  kernel). Single-bank `@N` with N≠0 emits a count=1 type-2 map.
+  D214 runtime-relocated single-bank far images: type-3 marker
+  (`01 03 00`) + patch list appended after the blob (kernel `li_patch`
+  rebases JSL/data bank bytes at load).
+- Ceilings: every bank's text+data ≤ 64 KB (u16 offsets; add carry →
+  fatal_bank_size); bank-0 C images (c_image) additionally ≤ `$C000`
+  (fatal_c_size).
+- Structure: pass1 (module header parse) → pass2 (export collection via
+  find_sym, per-bank ceilings, bank loop) → select_libraries (undefined
+  symbol → archive member pull via find_library_member/reload_cur_mod) →
+  emit_segment/es_copy_loop with resolve_reloc → emit_x65 (header+TLV) /
+  emit_patchlist; ~12 fatal paths (usage, open, mixed JSR/JSL, fmt, dup,
+  c_size, bank_size, xbank, bank0, patchovf, undef, io); 338 column-0
+  labels, ~25-35 logical routines.
+- Syscalls (D223 inventory): IO_OPEN/CLOSE/READ/SEEK/WRITE + PROC_EXIT +
+  PROC_YIELD. All wrappers exist far-tagged in syscallfar.a65 — the same
+  21-export member set cpp uses (sysio 8 + syspath 8 + sysproc 5;
+  `__sseek` rides the sysio member, `__syield` the sysproc member, so no
+  new archive members are pulled).
+
+**C-port feasibility:**
+
+- Function budget: 64 MAX_SYM − 21 syscallfar exports − helpers ≈ 40
+  functions; ld816's ~25-35 logical routines fit with the same
+  single-call-site inlining cpp.c needed (38 functions).
+- Memory: tables ≈ 4.5 KB BSS (symtab 1 KB + patch_entries 2 KB + stream
+  512 B + module arrays ~0.5 KB + misc) — fits near DATA; the oracle's
+  39,590 B headroom means even a 2-3x C expansion (cpp precedent:
+  22.5→33.5 KB) fits bank 0. No far-heap offload expected.
+- Output contract: x65 bytes on **fd 1 (stdout)**, diagnostics on fd 2 —
+  the C port must keep both (the shell redirects stdout; the D225 stderr
+  audit pattern applies).
+- Differential harness: extend the diffcpp.js pattern (e.g.
+  tools/host/diffld.js) over tests/input/t05ld1.o65, t05ld2.o65,
+  t05ld1.asm, t05ld2.asm + library archives + `@N` multi-bank cases +
+  error cases (dup, undef, xbank, bank0, patchovf, mixed far/near,
+  ceiling overflows), comparing output bytes + exit codes + stderr.
