@@ -4188,7 +4188,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tests/input/t07farsingle.c, tests/t07farlibc.js (boot C second run +
   R2 check).
 
-## D218 — Default call ABI flipped to far (JSL/RTL, _fp+6); build system and test pipelines moved with it (2027-01-01)
+## D218 — Default call ABI flipped to far (JSL/RTL, _fp+6); build system and test pipelines moved with it (2027-01-01, PR #134)
 
 - Symptom: the Phase 4.4b default far-call flip was gated on golden policy,
   ed size, the far-branch label bug and the argv loader clobber; D216/D217
