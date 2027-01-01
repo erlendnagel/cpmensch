@@ -62,7 +62,7 @@ done
 # All of them plus lib/syscall.a65 are content-hash cached in build/cache
 # and produced in ONE emulator boot by build-c-applets.js; a fully warm
 # cache needs no emulator at all. make/grep stay on build-make.js below.
-SKIP_C_WIP=" cpp "
+SKIP_C_WIP=" cpp ld816 "
 CAPPS=""
 for a in src/applets/*.c; do
   [ -f "$a" ] || continue

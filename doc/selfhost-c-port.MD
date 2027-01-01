@@ -289,3 +289,64 @@ test).
   t05ld1.asm, t05ld2.asm + library archives + `@N` multi-bank cases +
   error cases (dup, undef, xbank, bank0, patchovf, mixed far/near,
   ceiling overflows), comparing output bytes + exit codes + stderr.
+
+## 9. Milestone 2 result (D226): ld816.c port at byte-parity with the oracle
+
+**Deliverables:** src/applets/ld816.c (31 functions), tools/host/diffld.js
+(differential harness, 19 cases), tools/host/build.sh (`SKIP_C_WIP`
+now ` cpp ld816 ` so the C file coexists with the .asm oracle; the
+oracle stays /bin/ld816 until parity is accepted).
+
+**Build:** on-target pipeline (oracle cpp -> cc816 -> asm816 -> oracle
+ld816 + crt0 + /lib/syscallfar.a65) produces build/ld816c.x65:
+**tlen 38,270 B, dlen 0, blen 0, 10,882 B free at $C000** (above the
+8,192 B offload gate; no far-heap offload needed). The oracle ld816
+links its own C replacement — first self-hosting dogfood of the
+linker. Export budget: 31 functions + crt0 + 21 syscallfar exports
+fit MAX_SYM=64.
+
+**Differential result (tools/host/diffld.js):** 19/19 byte-exact vs
+the .asm oracle — output bytes, exit codes and stderr on: single-bank
+two-module link (tests/input/t05ld1.o65 + t05ld2.o65), multi-bank
+`@1/@2` with cross-bank LONG_EXT, ar archive member pull, no-pull,
+`@N` bank inheritance through the archive, far legacy single-bank
+with TLV type-3 + patch list for TEXT and DATA LONG sites, medium
+tlen/dlen with high bytes set (0x1234/0x0120) with WORD_TXT/WORD_DAT
+relocs, and every fatal path (dup, undef with partial output, xbank,
+mixed JSR/JSL, bank0 multi-bank, bad mode, bad magic, missing file,
+usage, $C000 C-image ceiling, 64 KB bank ceiling).
+
+**cc816 subset constraints discovered while porting** (all probed on
+target; recorded here so the cc816 port follows them too):
+
+- `MAX_VARS=64` counts globals plus the current function's locals;
+  scalar state is packed into one `int st[80]` array with `#define`
+  indices (cpp expands them before cc816 runs).
+- Identifiers reaching cc816 must be all lowercase (`bT` fails,
+  `bt` works); `#define` names are fine (expanded away).
+- No `++`/`--` operators (no existing applet uses them):
+  `x = x + 1` instead.
+- Array-element stores take their width from the RHS expression
+  type, not the array's element type (runtime-probed): an int array
+  element assigned from a char-derived expression is truncated to
+  its low byte — word assembly from byte buffers must go through an
+  int local first (`t = (buf[i] & 255) | ((buf[i+1] & 255) << 8);
+  st[K] = t;`). Char array elements always store single bytes
+  (safe, no overflow).
+- `long` and unsigned ordering operators miscompile
+  context-dependently (D226 probes): all unsigned 16/32-bit math
+  goes through `ult`/`uadd`/`uadd32`/`ult32` on signed-int bit
+  patterns; byte loads are masked with `& 255` before assembly.
+
+**Internal representation differences (invisible on the wire):** the
+symbol table uses parallel arrays (sy_len/sy_name/sy_bank/sy_val)
+instead of packed 16-byte entries; the patch list uses a contiguous
+`patch_bytes[2050]` with the count in its first two bytes (the asm
+relies on patch_buf immediately preceding patch_entries); the dead
+T/D/total_sz stores are dropped. Wire formats (o65 header, TLV
+type-1/2/3, patch list, streamed segments) are byte-identical — that
+is what the 19/19 differential proves.
+
+**Not done (by design):** the .asm oracle is NOT replaced and
+SKIP_C_WIP still lists ld816; ld816c.x65 ships as a separate binary
+until the parity gate is accepted (same policy as cpp.c in D224).
