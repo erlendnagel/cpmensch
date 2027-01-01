@@ -13,5 +13,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # Transport cache only: build-c-applets.js validates content hashes
+      # itself, so a stale restore can never produce a wrong artifact.
+      # cc65 is cloned/built by tools/host/build.sh on a miss.
+      - name: cache cc65 + on-target build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/cc65
+            build/cache
+          key: ${{ runner.os }}-cpmensch-${{ hashFiles('src/**', 'tools/host/**') }}
+          restore-keys: |
+            ${{ runner.os }}-cpmensch-
       - name: rebuild + acceptance tests (canvas 26a/26c)
         run: ./rebuild.sh
