@@ -4330,7 +4330,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   fragments), tests/input/t07farsingle.c, doc/cc816.MD,
   doc/phase4-jsl-24bit-abi.MD, src/LEDGER.md.
 
-## D221 — opt-in `__far` ergonomics: `*p = v` far stores, string-literal far initializers, C-side far-heap producer (2027-01-01)
+## D221 — opt-in `__far` ergonomics: `*p = v` far stores, string-literal far initializers, C-side far-heap producer (2027-01-01, PR #139)
 
 - Symptom: the D220 defer list — no `*p = v` writes through `__far`
   pointers, no string-literal `__far` initializers, no C-level producer
