@@ -4235,3 +4235,52 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tools/host/build.sh, tests/t05cc-strings.js, tests/t06stackptr.js,
   tests/t06stat.js, doc/cc816.MD, doc/make.MD, doc/ld816.MD,
   tools/host/README.md, README.md.
+
+## D219 — 24-bit pointer default audit: invasive ABI break, NOT staged; near initializer guard landed; Handoff 15 plan priced (2027-01-01)
+
+- Scope decision: default 24-bit pointer codegen is an invasive ABI break
+  (type-size cascade through frames/structs/libc/crt0/fleet DATA layouts,
+  plus a required near-pointer escape flag to protect pinned goldens), so it
+  is NOT staged in this handoff. Full audit with exact file/line touchpoints
+  and the priced Handoff 15 entry plan is in
+  `doc/phase4-jsl-24bit-abi.MD` (addendum "D218/D219").
+- Audit highlights: the bit-15 tag scheme lives in `emit_addr_local_ptr` +
+  `as_ora_stack_tag` (`ora #$8000`) and the `hlp_text_ptr` helpers'
+  `cpx #$C000`/`and #$7FFF` pairs (8 sites), mirrored in `sysio.asm`
+  `__sread`/`__swrite` (`cmp #$c000`) and crt0's 16-bit `_argvt`; the type
+  cascade runs through `get_var_size`/`is32ty` -> `ppv_offsets`/
+  `slot_off16`/struct sizes. cc816 headroom is 12,041 B free at $C000
+  (D218); carrying both pointer codegen paths is estimated +2-4 KB and may
+  trip the 8,192 B func_names/src_buf offload gate.
+- Empirical `__far` (D210 opt-in) parity probe (scratch driver, on-target):
+  global `__far` declarations compile but `.dword` emission does not set
+  asm816 `rr_long` (ds_dot_dword line ~1058), so `.dword _sym` bank bytes
+  are never LONG-relocated/collected for `li_patch`; near->far assignment
+  (`fp = &g;`) emits wrong bank logic (`cmp #$8000` -> $FFFF/$0000 instead
+  of the runtime image bank); `__far` has zero test coverage and no
+  documented value-materialization construct. Reserved-name hazard
+  reproduced: a C global named `fp` collides with the runtime `_fp` global
+  ("duplicate label _FP") — pre-existing, near mode included.
+- Landed prerequisite (low-risk): near global address initializers
+  (`egd_address`/`egd_string_ptr`) were only `-n`-pinned-tested (t05ck.c);
+  a probe proved they compile/link/run correctly under the D218 far-call
+  default (R=42, far crt0, freestanding DATA WORD relocs), and
+  `tests/input/t07farsingle.c` now guards them in CI
+  (`int sentinel = 42; int *ref = &sentinel; char *msg = "Q";` with
+  `*ref`/`msg[0]` checks, t07farlibc boot C far single-bank + type-3).
+- Handoff 15 entry plan (priced, in doc addendum): (1) asm816
+  `ds_dot_dword` sets `rr_long` so `.dword _sym` emits RT_LONG_DAT
+  (record format already matches ld816 es_reloc LONG reads; D215 DATA
+  collection + li_patch need no change); (2) cc816 `egd_address` accepts
+  TY_FARPTR emitting `.dword _name` + a t07farlibc boot proving li_patch
+  rebases the DATA bank byte; (3) far-pointer value materialization design
+  (near->far conversion with runtime bank; fix the broken assignment bank
+  logic); (4) only then the default flip itself (escape flag, type cascade,
+  helpers, libc/crt0, fleet, headroom gate).
+- Verification: t07farlibc (4 boots, incl. the new initializer guard
+  R=42/R2=42), t06ed, t06capp, t09fmt, t05cc (990 console bytes
+  byte-exact, golden unchanged), t05cpp (+stream) all PASS. No source
+  codegen changed in this handoff; MEM_FREAD/MEM_FWRITE, P_FBASE/P_FLEN,
+  exit_sweep and D214/D215 li_patch untouched.
+- Files: tests/input/t07farsingle.c, doc/phase4-jsl-24bit-abi.MD,
+  src/LEDGER.md.
