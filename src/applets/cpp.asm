@@ -75,6 +75,17 @@ start:
         stz rtc_secs
         stz rtc_secs+2
 
+        ; Far heap for macro bodies (D205): one 64 KiB bank via MEM_SBRK.
+        ; 24-bit descriptor: base = far_bank << 16 | (macro index*VAL_CAP),
+        ; length = P_FLEN banks in the kernel PCB. Bank+offset form, no
+        ; bit-15 tag, so it survives the Phase 4 far-pointer migration.
+        lda #1
+        cop #MEM_SBRK
+        bcc fh_alloc_ok
+        jmp fatal_far
+fh_alloc_ok:
+        sta far_bank
+
         lda #1
         sta arg_idx
         sta line_lo
@@ -308,6 +319,17 @@ fd_path_done:
         ldx #1
         jsr write_err
         lda #1
+        cop #PROC_EXIT
+
+fatal_far:
+        jsr flush_outbuf
+        bcc ff_flushed
+        jmp fatal_io
+ff_flushed:
+        lda #(msg_far & $ffff)
+        ldx #msg_far_len
+        jsr write_err
+        lda #2
         cop #PROC_EXIT
 
 write_error_number:
@@ -690,8 +712,7 @@ ada_cp_n:
 ada_cp_n_done_8:
         rep #$30
 
-        lda mac_count
-        jsr mac_body_addr
+        lda #(mac_body_tmp & $ffff)   ; stage body in bounce buffer (D205)
         sta dst_ptr
 
         lda has_eq
@@ -735,6 +756,8 @@ ada_default_one:
         rep #$30
 
 ada_inc:
+        lda mac_count
+        jsr mac_body_store          ; flush staged body to far heap (D205)
         inc mac_count
         clc
         rts
@@ -1465,8 +1488,7 @@ spm_cn:
         bra spm_cn
 spm_cnd:
         rep #$30
-        lda mac_idx
-        jsr mac_body_addr
+        lda #(mac_body_tmp & $ffff)   ; stage body in bounce buffer (D205)
         sta dst_ptr
         lda val_ptr
         sta scan_ptr
@@ -1494,6 +1516,8 @@ spm_cb:
         sta a:$0000,x
 spm_cbd:
         rep #$30
+        lda mac_idx
+        jsr mac_body_store          ; flush staged body to far heap (D205)
         rts
 
 ; -------------------------------------------------------------------
@@ -2356,22 +2380,7 @@ smtn_n:
 smtn_nd:
         rep #$30
         lda mac_idx
-        jsr mac_body_addr
-        sta dst_ptr
-        ldy #0
-smtn_b:
-        sep #$20
-        rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
-        lda mac_body_tmp,y
-        pha
-        ldx dst_ptr
-        pla
-        sta a:$0000,x
-        beq smtn_bd
-        rep #$30
-        inc dst_ptr
-        iny
-        bra smtn_b
+        jsr mac_body_store          ; mac_body_tmp -> far heap (D205)
 smtn_bd:
         rep #$30
         sec
@@ -2675,11 +2684,50 @@ mac_name_addr:
         adc #(mac_names & $ffff)
         rts
 
-mac_body_addr:
-        rep #$30                ; 16-bit index math (D147)
+; mac_body_load: A = macro index -> body copied from the far heap into the
+; per-depth bounce slot mac_exp_buf+(exp_depth-1)*VAL_CAP, so nested
+; expansion (exp_depth) cannot clobber an outer body (D205).
+; Returns A = bounce address; X/Y preserved (COP preserves user X/Y).
+mac_body_load:
+        rep #$30
+        phx
+        phy
+        pha                     ; save macro index
+        lda exp_depth
+        dec a
         jsr mul_val_cap
         clc
-        adc #(mac_bodies & $ffff)
+        adc #(mac_exp_buf & $ffff)
+        tax                     ; X = bounce destination
+        pla                     ; A = macro index
+        jsr mul_val_cap         ; A = far offset (index * VAL_CAP)
+        ldy #VAL_CAP
+        cop #MEM_FREAD
+        bcc mb_l_ok
+        jmp fatal_far
+mb_l_ok:
+        txa                     ; A = bounce address (X preserved by COP)
+        ply
+        plx
+        rep #$30
+        rts
+
+; mac_body_store: A = macro index -> mac_body_tmp copied to the far heap
+; at index * VAL_CAP (D205). X/Y preserved.
+mac_body_store:
+        rep #$30
+        phx
+        phy
+        jsr mul_val_cap         ; A = far offset
+        ldx #(mac_body_tmp & $ffff)
+        ldy #VAL_CAP
+        cop #MEM_FWRITE
+        bcc mb_s_ok
+        jmp fatal_far
+mb_s_ok:
+        ply
+        plx
+        rep #$30
         rts
 
 mul_name_cap:
@@ -2807,9 +2855,9 @@ tei_cd:
         jsr find_macro_index
         bcs tei_no
 
-        jsr mac_body_addr
+        inc exp_depth              ; slot = exp_depth (1-based), nested-safe
+        jsr mac_body_load          ; far heap -> per-depth bounce (D205)
         sta scan_ptr
-        inc exp_depth
 tei_bl:
         sep #$20
         rep #$10        ; keep X 16-bit for image-bank (DBR-relative) pointers
@@ -3050,6 +3098,10 @@ msg_usage:
         .byte "usage: cpp [-x c|asm|gen] [-o file|-] [-D name[=val]] [-U name] [-I dir] [-i] [-m] <file>", $0A
 msg_usage_len = * - msg_usage
 
+msg_far:
+        .byte "cpp: far heap error", $0A
+msg_far_len = * - msg_far
+
 msg_clobber:
         .byte "cpp: input and output paths match", $0A
 msg_clobber_len = * - msg_clobber
@@ -3175,6 +3227,8 @@ inc_path_buf:   .res PATH_CAP
 tok_name:       .res NAME_CAP
 kw_buf:         .res NAME_CAP
 mac_body_tmp:   .res VAL_CAP
+mac_exp_buf:    .res VAL_CAP * MAX_DEPTH   ; per-depth read bounce (D205)
+far_bank:       .res 2                     ; far-heap base bank (24-bit descriptor)
 dec_buf:        .res 8
 linebuf:        .res LINE_CAP
 inbuf:          .res IN_CAP
@@ -3186,4 +3240,5 @@ inc_stack:      .res MAX_INC * INC_STRIDE
 cond_stack:     .res MAX_COND * COND_STRIDE
 inc_dirs:       .res MAX_INC_DIRS * PATH_CAP
 mac_names:      .res MAX_MAC * NAME_CAP
-mac_bodies:     .res MAX_MAC * VAL_CAP
+                                ; mac_bodies (MAX_MAC*VAL_CAP) offloaded to
+                                ; the far heap via MEM_FREAD/MEM_FWRITE (D205)

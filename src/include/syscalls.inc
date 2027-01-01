@@ -33,6 +33,12 @@ MEM_INFO     = 44
 PROC_STAT    = 48
 MEM_SBRKB    = 50
 MEM_SHRINKB  = 52
+; Far-heap access (D205): A = offset in far heap, X = image (DBR) buffer,
+; Y = length. Far address = P_FBASE << 16 | A (24-bit bank+offset, no
+; bit-15 tag); heap length = P_FLEN banks (MEM_SBRK). FREAD: far->image,
+; FWRITE: image->far. Errors: ENOMEM (no heap), EINVAL (out of bounds).
+MEM_FREAD    = 54
+MEM_FWRITE   = 56
 
 ; I/O
 IO_OPEN      = 60
