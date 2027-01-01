@@ -4236,7 +4236,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tests/t06stat.js, doc/cc816.MD, doc/make.MD, doc/ld816.MD,
   tools/host/README.md, README.md.
 
-## D219 — 24-bit pointer default audit: invasive ABI break, NOT staged; near initializer guard landed; Handoff 15 plan priced (2027-01-01)
+## D219 — 24-bit pointer default audit: invasive ABI break, NOT staged; near initializer guard landed; Handoff 15 plan priced (2027-01-01, PR #137)
 
 - Scope decision: default 24-bit pointer codegen is an invasive ABI break
   (type-size cascade through frames/structs/libc/crt0/fleet DATA layouts,
