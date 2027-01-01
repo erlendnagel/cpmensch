@@ -4484,7 +4484,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Files: src/applets/cpp.asm (do_include/fatal_diag/msg_inc_noent/
   inc_noent), doc/selfhost-c-port.MD (new), src/LEDGER.md.
 
-## D224 — C self-hosting milestone 1: cpp.c port at byte-parity + oracle -U hang fix (2027-01-01)
+## D224 — C self-hosting milestone 1: cpp.c port at byte-parity + oracle -U hang fix (2027-01-01, PR #144)
 
 - Symptom: (a) no C port of cpp existed; (b) differential case 16 hung
   the .asm oracle on any `-U` flag (machine parked in a kernel `BRA *`
