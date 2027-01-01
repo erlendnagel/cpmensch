@@ -233,6 +233,14 @@ LI_CURFLAGS = $0D30             ; u16 current entry zero-fill units (256 B each)
 LI_ZOFF     = $0D32             ; u16 zero-fill destination offset cursor
 LI_FIRSTBLK = $0D34             ; u16 first block of the allocated bank run
 LI_INO      = $0D36             ; u16 inode of the image being loaded
+; D214 loader state: TLV type-3 bank patch list (legacy single-bank far links)
+LI_HASP3    = $0D38             ; u16 1 = TLV type-3 patch list present
+LI_P3OFF    = $0D3A             ; u16 patch list file offset low word
+LI_P3OFFH   = $0D3C             ; u16 patch list file offset high word
+LI_P3COUNT  = $0D3E             ; u16 total patch entries
+LI_P3DONE   = $0D40             ; u16 entries applied so far
+LI_P3CURB   = $0D42             ; u16 bytes in the current STAGE chunk
+LI_P3BANK   = $0D44             ; u16 primary/load bank (saved at brfix0_18)
 ; NB: $40-$9F of KDP doubles as a task DP page (the shell runs with DP=$0200),
 ; and the kernel owns task-DP $40+ (FDTBL $40, cwd $60). SD/IO working cells
 ; therefore live at $A8+ so they can never alias a task's fd table or cwd
@@ -2022,6 +2030,124 @@ li_bl_next:
 li_bl_done:
         rts
 
+; li_patch: apply the TLV type-3 bank patch list (D214). Legacy single-bank
+; far-call images carry same-bank LONG relocation bank bytes emitted as 0
+; (link-time bank 0); the list follows the primary blob at file offset
+; LI_TEXTOFF+LI_TLEN as [count u16][off u16 * count], offsets bank-relative.
+; Each site byte is rebased read-modify-write (+= load bank, preserving any
+; bank addend). Chunks are read into STAGE (unused here: type-3 images have
+; no bank map). All loop state lives in LI_* statics (fs_read clobbers K_L*,
+; ledger D12). Input: LI_P3BANK = primary bank (saved at brfix0_18).
+; Clobbers K_P*/K_L*/K_PTR, A/X/Y.
+li_patch:
+        rep #$30
+        stz a:LI_P3DONE
+        ; list file offset (17-bit) = LI_TEXTOFF + LI_TLEN
+        lda a:LI_TEXTOFF
+        clc
+        adc a:LI_TLEN
+        sta a:LI_P3OFF
+        lda #0
+        adc #0
+        sta a:LI_P3OFFH
+        ; read the count u16
+        lda a:LI_INO
+        sta K_P3
+        lda a:LI_P3OFF
+        sta K_P4
+        lda a:LI_P3OFFH
+        sta K_P11
+        lda #2
+        sta K_P5
+        lda #0
+        sta K_P6
+        lda #STAGE
+        sta K_P7
+        jsr fs_read
+        rep #$30
+        lda K_L2
+        cmp #2
+        jcc li_pdone            ; short read: no list
+        lda a:STAGE
+        sta a:LI_P3COUNT
+        jeq li_pdone
+        ; advance the list offset past the count word
+        lda a:LI_P3OFF
+        clc
+        adc #2
+        sta a:LI_P3OFF
+        lda a:LI_P3OFFH
+        adc #0
+        sta a:LI_P3OFFH
+li_ploop:
+        lda a:LI_P3DONE
+        cmp a:LI_P3COUNT
+        jcs li_pdone
+        ; chunk entries = min(COUNT-DONE, 64)
+        lda a:LI_P3COUNT
+        sec
+        sbc a:LI_P3DONE
+        cmp #65
+        bcc li_pchunk
+        lda #64
+li_pchunk:
+        asl a
+        sta a:LI_P3CURB         ; bytes this chunk (entries * 2)
+        ; read the chunk into STAGE
+        lda a:LI_INO
+        sta K_P3
+        lda a:LI_P3OFF
+        sta K_P4
+        lda a:LI_P3OFFH
+        sta K_P11
+        lda a:LI_P3CURB
+        sta K_P5
+        lda #0
+        sta K_P6
+        lda #STAGE
+        sta K_P7
+        jsr fs_read
+        rep #$30
+        lda K_L2
+        cmp a:LI_P3CURB
+        jcc li_pdone            ; short read: truncated list, stop
+        ; apply: RMW each site byte += load bank
+        ldx #0
+li_papply:
+        cpx a:LI_P3CURB
+        bcs li_pchunk_done
+        lda a:STAGE,x           ; site offset u16 (bank-relative)
+        sta K_PTR
+        sep #$20
+        lda a:LI_P3BANK
+        sta K_PTR+2
+        lda [K_PTR]
+        clc
+        adc a:LI_P3BANK
+        sta [K_PTR]
+        rep #$30
+        inx
+        inx
+        bra li_papply
+li_pchunk_done:
+        ; DONE += chunk entries; OFF += chunk bytes
+        lda a:LI_P3CURB
+        lsr a
+        clc
+        adc a:LI_P3DONE
+        sta a:LI_P3DONE
+        lda a:LI_P3OFF
+        clc
+        adc a:LI_P3CURB
+        sta a:LI_P3OFF
+        lda a:LI_P3OFFH
+        adc #0
+        sta a:LI_P3OFFH
+        jmp li_ploop
+li_pdone:
+        rep #$30
+        rts
+
 ; blk2addr: A = 1 KB block number -> K_P1 = bank, K_P2 = 16-bit offset
 blk2addr:
         pha
@@ -2668,6 +2794,7 @@ bf0_0:
         stz a:LI_ENTRY
         stz a:LI_TEXTOFF
         stz a:LI_HASBM
+        stz a:LI_HASP3
         stz a:LI_BCOUNT
         stz a:LI_BPAY
         stz a:LI_RECLEN
@@ -2695,6 +2822,8 @@ li_tlv:  cpy #143
         beq li_t1
         cmp #2
         beq li_t2
+        cmp #3
+        beq li_t3
         bra li_next             ; unknown type: skip payload
 li_t1:   ; payload at Y+1: heap u16, entry u16 (record fit checked above)
         tya
@@ -2721,13 +2850,18 @@ li_t2:   ; payload at Y+1: count u8, then count 6-byte bank entries
         lda #1
         sta a:LI_HASBM
         bra li_next
+li_t3:   ; D214: payload at Y+1: version byte (0). The patch list itself
+        ; follows the primary bank blob at file offset LI_TEXTOFF+LI_TLEN.
+        lda #1
+        sta a:LI_HASP3
+        bra li_next
 li_next: ; Y at type byte; next record len byte at Y+1+len
         tya
         clc
         adc a:LI_RECLEN
         inc a
         tay
-        bra li_tlv
+        jmp li_tlv
 li_tlv_done:
         ; first bank blob file offset = terminator position + 1
         tya
@@ -2766,6 +2900,7 @@ brfix0_18:
         sta K_P9                ; base block
         lda K_P7
         sta K_P8                ; primary bank
+        sta a:LI_P3BANK         ; D214: preserve for the patch pass
         ; --- blob load (Phase 4.2) ---
         lda a:LI_HASBM
         bne li_bmload
@@ -2791,6 +2926,16 @@ brfix0_18:
 li_bmload:
         jsr li_bm_load          ; per-entry blobs + zero-fill (routine)
 brfix0_19:
+        ; D214: rebase same-bank LONG-reloc bank bytes for legacy single-bank
+        ; far-call images (TLV type-3 patch list); no-op otherwise
+        lda a:LI_HASP3
+        beq li_nopatch
+        lda a:LI_HASBM
+        bne li_nopatch
+        jsr li_patch
+        lda a:LI_P3BANK
+        sta K_P8                ; restore (fs_read may clobber K_P8)
+li_nopatch:
         ; zero heap tail [tlen, tlen+heap) in the PRIMARY bank from ZEROBUF;
         ; tlen/heap come from the walk-captured cells (Phase 4.2: the old
         ; hardcoded STAGE+27/+28 reads are gone)

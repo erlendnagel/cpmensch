@@ -328,9 +328,30 @@ stream_bank_done:
         lda cur_bank & $ffff
         cmp #16
         jcc stream_bank
+        ; D214: append the load-time patch list for legacy far links; it
+        ; lands immediately after the primary bank blob (kernel reads it at
+        ; LI_TEXTOFF+LI_TLEN)
+        lda eo_rtrel & $ffff
+        beq stream_done
+        lda saw_far & $ffff
+        beq stream_done
+        jsr emit_patchlist
 stream_done:
         lda #0
         cop #PROC_EXIT
+
+; emit_patchlist: append [count u16][off u16 * count] to stdout (D214).
+emit_patchlist:
+        lda patch_buf & $ffff
+        asl a
+        clc
+        adc #2
+        tay                     ; Y = 2 + 2*count bytes
+        lda #1
+        ldx #(patch_buf & $ffff)
+        jsr write_all
+        jcs fatal_io
+        rts
 
 ; ---- helpers -------------------------------------------------------
 ; Build the initial module list from object arguments and remember libraries.
@@ -1339,6 +1360,33 @@ es_no_baddend:
         lda ar_type             ; Phase 4.1: LONG sites also stream the bank byte
         cmp #RT_LONG_MIN
         jcc es_reloc
+        ; D214: collect same-bank LONG sites (text segments) for the load-time
+        ; patch list. Legacy single-bank output is runtime-relocated, so the
+        ; link-time bank byte 0 must be rebased to the allocated bank by the
+        ; kernel (TLV type-3). Cross-bank sites already carry their bank.
+        lda eo_rtrel & $ffff
+        beq es_nopatch
+        lda saw_far & $ffff
+        beq es_nopatch
+        lda segment_kind
+        bne es_nopatch
+        lda ar_bank & $ffff
+        bne es_nopatch
+        lda patch_buf & $ffff
+        cmp #1024
+        jcs fatal_patchovf
+        asl a
+        clc
+        adc #(patch_entries & $ffff)
+        tax
+        lda mb_t
+        clc
+        adc roff
+        clc
+        adc #2                  ; bank byte sits at word site + 2
+        sta a:$0000,x
+        inc patch_buf & $ffff
+es_nopatch:
         lda ar_bank & $ffff
         clc
         adc ar_baddend & $ffff
@@ -1499,6 +1547,8 @@ ar_ve_long:
 ; entry offset 0 within it), and bank 0 is rejected for multi-bank images
 ; (it is the kernel). Pre-4.2 kernels could not boot these; 4.2 can.
 emit_x65:
+        stz eo_rtrel & $ffff    ; D214: legacy runtime-relocated output flag
+        stz patch_buf & $ffff   ; D214: patch list entry count
         ldx #0
 eo_z:   stz o65_hdr & $ffff,x
         inx
@@ -1585,16 +1635,22 @@ eo_have_banks:
         bne eo_multi
         lda eo_prim & $ffff
         bne eo_multi
-        lda saw_far & $ffff     ; D213: JSL operands encode ABSOLUTE target
-        beq eo_legacy           ; banks, but a legacy single-bank image is
-        jmp fatal_farsingle     ; loaded into a runtime-ALLOCATED bank, so
-eo_legacy:                     ; every far call would jump into kernel bank 0.
-        lda #1                  ; single-bank: legacy 7-byte TLV write
+        lda #1
+        sta eo_rtrel & $ffff    ; D214: runtime-relocated legacy output
+        lda #1                  ; header first
         ldx #(o65_hdr & $ffff)
         ldy #26
         jsr write_all
         jcs eo_err
-        lda #1
+        lda saw_far & $ffff     ; D214: far-tagged legacy links carry a
+        beq eo_legacy          ; load-time patch list: TLV type-3 marker
+        lda #1                  ; between the header and the type-1 record;
+        ldx #(o65_tlv3 & $ffff) ; the list itself is appended after the blob
+        ldy #3                  ; by emit_patchlist
+        jsr write_all
+        jcs eo_err
+eo_legacy:
+        lda #1                  ; single-bank: legacy 7-byte TLV write
         ldx #(o65_tlv & $ffff)
         ldy #7
         jsr write_all
@@ -1805,9 +1861,9 @@ fatal_bank0:                      ; Phase 4.2
         jsr write_err
         lda #2
         cop #PROC_EXIT
-fatal_farsingle:                  ; D213
-        lda #(msg_farsingle & $ffff)
-        ldx #msg_farsingle_len
+fatal_patchovf:                 ; D214
+        lda #(msg_patchovf & $ffff)
+        ldx #msg_patchovf_len
         jsr write_err
         lda #2
         cop #PROC_EXIT
@@ -1888,6 +1944,9 @@ di_bank:     .res 2               ; Phase 4.1: @N parse accumulator
 di_digit:    .res 2               ; Phase 4.1: @N parse digit
 di_argdp:    .res 2               ; Phase 4.1: saved arg DP offset
 c_image:     .res 2
+eo_rtrel:    .res 2               ; D214: 1 = legacy runtime-relocated output
+patch_buf:   .res 2               ; D214: u16 patch list entry count
+patch_entries: .res 2048          ; D214: 1024 u16 bank-relative site offsets
 cur:         .res 4
 roff:        .res 2
 segment_kind: .res 2
@@ -1964,6 +2023,7 @@ stream_buf:  .res IO_CHUNK
 symtab:      .res MAX_SYM*16
 o65_hdr:     .res 32
 o65_tlv:     .res 8
+o65_tlv3:    .byte 1, 3, 0        ; D214: TLV type-3 marker (patch list follows blob)
 o65_tlvx:    .res 128             ; Phase 4.1: multi-bank TLV (type 2 + type 1)
 eo_nbanks:   .res 2               ; Phase 4.1: non-empty banks >= 1
 eo_prim:     .res 2               ; Phase 4.2: lowest non-empty bank (16 = none)
@@ -1992,8 +2052,8 @@ msg_xbank:  .byte "ld816: cross-bank word reloc (use a: operand or JSL)",13,10
 msg_xbank_len = *-msg_xbank
 msg_bank0:  .byte "ld816: bank 0 is reserved for the kernel",13,10
 msg_bank0_len = *-msg_bank0
-msg_farsingle: .byte "ld816: JSL-call objects need a position-fixed multi-bank (@bank) link",13,10
-msg_farsingle_len = *-msg_farsingle
+msg_patchovf: .byte "ld816: too many same-bank LONG sites (patch list full)",13,10
+msg_patchovf_len = *-msg_patchovf
 msg_undef:  .byte "ld816: undefined symbol",13,10
 msg_undef_len = *-msg_undef
 msg_io:     .byte "ld816: i/o error",13,10
