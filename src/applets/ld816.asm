@@ -4,7 +4,15 @@
 ; Cross-module references resolve at link time to within-bank 16-bit offsets
 ; (the PROC_NEW loader re-bases the whole region, so the output has no relocs).
 ;
-; Usage: ld816 <input.o65|library.a65> [...]  (output on stdout)
+; Phase 4.1 multi-bank extension: an "@N" argument (N decimal 0-15) assigns
+; all following module/library arguments to bank N (default 0). Each bank
+; gets its own text-then-data layout; LONG reloc types ($84/$86/$87 = WORD+4)
+; patch 24-bit operands (word + bank byte) so cross-bank a:/JSL references
+; resolve, while cross-bank WORD relocs are rejected. Multi-bank output
+; prepends a TLV type-2 bank map before the type-1 OS header; single-bank
+; output is byte-identical to the pre-4.1 linker.
+;
+; Usage: ld816 [@N] <input.o65|library.a65> [...]  (output on stdout)
 ; Entry ABI: DP+$10 = argc, DP+$12 = argv table offset ($E0), strings at DP $70.
 
         .setcpu "65816"
@@ -28,6 +36,10 @@ NAME_CAP   = 12
 RT_WORD_EXT = $80       ; reloc types (our dialect, tools/host/mkldobj.py)
 RT_WORD_TXT = $82
 RT_WORD_DAT = $83
+RT_LONG_EXT = $84       ; Phase 4.1: LONG = WORD + 4; patches word+bank byte
+RT_LONG_TXT = $86
+RT_LONG_DAT = $87
+RT_LONG_MIN = $84       ; types >= $84 are 24-bit (LONG) relocs
 
 SEG_TXT = 2
 SEG_DAT = 3
@@ -59,6 +71,17 @@ check_max_mods:
         jmp fatal_fmt
 have_args:
         stz c_image & $ffff
+        ; Phase 4.1: clear per-bank totals (select_libraries reads bT before
+        ; pass 1 fills them) and the input bank directive state
+        ldx #0
+zbanks:
+        stz bT & $ffff,x
+        stz bD & $ffff,x
+        inx
+        inx
+        cpx #32
+        bcc zbanks
+        stz in_bank & $ffff
         jsr discover_inputs
         jsr select_libraries
         lda #0
@@ -113,30 +136,25 @@ p1_parsed:
         lda p_exp+2
         sta m_exp_hi,x
 
-        ; record running text/data bases for this module
-        lda T
+        ; Phase 4.1: record running text/data bases within the module's bank
+        ; and accumulate the per-bank totals (X = mod_idx*2 preserved)
+        lda m_bank,x
+        asl a
+        tay                    ; Y = bank * 2
+        lda bT & $ffff,y
         sta m_tbase,x
-        lda D
+        lda bD & $ffff,y
         sta m_dbase,x
-
-        ; accumulate T (total text size) and D (total data size)
-        lda T
+        lda bT & $ffff,y
         clc
         adc m_tlen,x
         bcs p1_ovf
-        sta T
-
-        lda D
+        sta bT & $ffff,y
+        lda bD & $ffff,y
         clc
         adc m_dlen,x
         bcs p1_ovf
-        sta D
-
-        lda T
-        clc
-        adc D
-        bcs p1_ovf
-        sta total_sz
+        sta bD & $ffff,y
         bra p1_next
 p1_ovf:
         jmp fatal_fmt
@@ -167,6 +185,8 @@ p2_exp_loaded:
         sta mb_t
         lda m_dbase,x
         sta mb_d
+        lda m_bank,x            ; Phase 4.1: export values are per-bank
+        sta mb_bank & $ffff
         lda m_exp,x
         sta cur
         lda m_exp_hi,x
@@ -181,15 +201,40 @@ p2_exp_ok:
 
 ; ---- Pass 3: emit relocated text, then relocated data ----
 pass2_copy_init:
+        ; Phase 4.1: per-bank ceilings. Bank 0 C images stay <= $C000 (stack
+        ; window, pre-4.1 semantics); every bank must fit 64 KB (u16 offsets).
+        lda #0
+        sta ceil_bank & $ffff
+ceil_loop:
+        lda ceil_bank & $ffff
+        asl a
+        tay
+        lda bT & $ffff,y
+        clc
+        adc bD & $ffff,y
+        bcs ceil_overflow
+        sta ceil_total & $ffff
+        lda ceil_bank & $ffff
+        bne ceil_next
         lda c_image & $ffff
-        beq pass2_size_ok
-        lda total_sz & $ffff
+        beq ceil_next
+        lda ceil_total & $ffff
         cmp #$C000
-        beq pass2_size_ok
+        beq ceil_next
         jcs fatal_c_size
+ceil_next:
+        inc ceil_bank & $ffff
+        lda ceil_bank & $ffff
+        cmp #16
+        bcc ceil_loop
+        bra pass2_size_ok
+ceil_overflow:
+        jmp fatal_bank_size
 pass2_size_ok:
         jsr emit_x65
         jcs fatal_io
+        stz cur_bank & $ffff    ; Phase 4.1: outer loop over banks
+stream_bank:
         lda #0
         sta segment_kind
 stream_pass:
@@ -199,7 +244,14 @@ stream_modules:
         lda mod_idx
         cmp mod_count
         jcs stream_pass_done
-
+        jsr idx_x2              ; Phase 4.1: skip modules outside this bank
+        tax
+        lda m_bank,x
+        cmp cur_bank & $ffff
+        beq stream_do
+        inc mod_idx
+        jmp stream_modules
+stream_do:
         jsr reload_cur_mod
         jcs fatal_open
         jsr idx_x2
@@ -251,9 +303,14 @@ stream_segment_ready:
         jmp stream_modules
 stream_pass_done:
         lda segment_kind
-        bne stream_done
+        bne stream_bank_done
         inc segment_kind
         jmp stream_pass
+stream_bank_done:
+        inc cur_bank & $ffff    ; Phase 4.1: advance to the next bank
+        lda cur_bank & $ffff
+        cmp #16
+        jcc stream_bank
 stream_done:
         lda #0
         cop #PROC_EXIT
@@ -265,6 +322,7 @@ discover_inputs:
         sta mod_count
         sta lib_count
         sta lm_fd
+        sta in_bank & $ffff
         lda #1
         sta arg_idx
 di_loop:
@@ -272,6 +330,55 @@ di_loop:
         cmp argc_save
         jcs di_done
         jsr get_arg_dp
+        sta di_argdp & $ffff
+        ; Phase 4.1: "@N" argument assigns following modules to bank N (0-15).
+        ; Argv strings live in the bank-0 DP page while the applet DBR is the
+        ; image bank, so read them through a 24-bit DP pointer at $02-$04.
+        clc
+        adc dpbase              ; A = bank-0 absolute string address
+        sta $02                 ; DP scratch pointer: offset lo/hi (16-bit store)
+        sep #$20
+        lda #0
+        sta $04                 ; pointer bank byte = 0
+        rep #$30
+        ldy #0
+        lda [$02],y
+        and #$00FF
+        cmp #'@'
+        bne di_notbank
+        stz di_bank & $ffff
+di_digits:
+        iny
+        lda [$02],y
+        and #$00FF
+        cmp #'0'
+        bcc di_bankdone
+        cmp #'9'+1
+        bcs di_bankdone
+        sec
+        sbc #'0'
+        sta di_digit & $ffff
+        lda di_bank & $ffff
+        asl a
+        asl a
+        clc
+        adc di_bank & $ffff
+        asl a
+        clc
+        adc di_digit & $ffff
+        sta di_bank & $ffff
+        cmp #16
+        bcs di_badbank
+        bra di_digits
+di_bankdone:
+        lda di_bank & $ffff
+        sta in_bank & $ffff
+        inc arg_idx
+        jmp di_loop
+di_badbank:
+        jmp fatal_usage
+di_notbank:
+        lda di_argdp & $ffff
         jsr open_dp_path
         jcs fatal_open
         sta di_fd
@@ -301,6 +408,8 @@ di_loop:
         lda #$FFFF
         sta m_size_lo,x
         sta m_size_hi,x
+        lda in_bank & $ffff     ; Phase 4.1: module's bank from @N directive
+        sta m_bank,x
         inc mod_count
         bra di_next
 di_library:
@@ -314,6 +423,8 @@ di_library:
         tax
         lda arg_idx
         sta lib_arg,x
+        lda in_bank & $ffff     ; Phase 4.1: library members inherit @N bank
+        sta lib_bank,x
         inc lib_count
 di_next:
         inc arg_idx
@@ -331,6 +442,7 @@ sl_restart:
         sta T
         sta mb_t
         sta mb_d
+        sta mb_bank & $ffff     ; Phase 4.1: values unused here; keep bT index safe
 sl_exports:
         lda mod_idx
         cmp mod_count
@@ -560,6 +672,11 @@ fl_end_ok:
         sta m_size_lo,x
         lda fl_size+2
         sta m_size_hi,x
+        lda fl_lib & $ffff      ; Phase 4.1: member inherits its library's bank
+        asl a
+        tay
+        lda lib_bank & $ffff,y
+        sta m_bank,x
         inc mod_count
         lda fl_fd
         cop #IO_CLOSE
@@ -985,11 +1102,15 @@ re_main_done:
         sec
         rts
 re_unique:
-        ; value = (seg==TXT ? mb_t : T + mb_d) + off
+        ; Phase 4.1: value = (seg==TXT ? mb_t : bT[mb_bank] + mb_d) + off,
+        ; bank = mb_bank (stored in the symtab entry's spare byte +13)
         lda re_seg
         cmp #SEG_TXT
         beq re_vt
-        lda T
+        lda mb_bank & $ffff
+        asl a
+        tax
+        lda bT & $ffff,x
         clc
         adc mb_d
         bra re_v
@@ -1034,6 +1155,18 @@ re_sd:  rep #$30
         tax
         lda re_val
         sta a:$0000,x
+        lda sym_count           ; Phase 4.1: bank byte in the spare entry byte
+        asl a
+        asl a
+        asl a
+        asl a
+        clc
+        adc #(symtab & $ffff)+13
+        tax
+        lda mb_bank & $ffff
+        sep #$20
+        sta a:$0000,x
+        rep #$30
         inc sym_count
         jmp re_l
 re_d:   clc
@@ -1074,6 +1207,16 @@ fs_y:   rep #$30
         asl a
         asl a
         asl a
+        sta fs_base & $ffff     ; Phase 4.1: entry base (value at +14, bank +13)
+        clc
+        adc #(symtab & $ffff)+13
+        tax
+        sep #$20
+        lda a:$0000,x
+        rep #$30
+        and #$00FF
+        sta sym_bank & $ffff
+        lda fs_base & $ffff
         clc
         adc #(symtab & $ffff)+14
         tax
@@ -1116,6 +1259,23 @@ es_reloc:
         sta roff
         lda ar_type
         beq es_reloc            ; delta-splitting gap
+        cmp #RT_LONG_MIN        ; Phase 4.1: LONG relocs patch 3 bytes
+        bcc es_word_bounds
+        lda roff
+        sec
+        sbc segment_bias
+        jcc fatal_fmt
+        sta patch_off
+        cmp segment_pos
+        jcc fatal_fmt
+        inc a                   ; bounds: patch_off+2 must fit the segment
+        jeq fatal_fmt
+        inc a
+        jeq fatal_fmt
+        cmp segment_len
+        jcs fatal_fmt
+        bra es_patch_ok
+es_word_bounds:
         lda roff
         sec
         sbc segment_bias
@@ -1127,6 +1287,7 @@ es_reloc:
         jeq fatal_fmt
         cmp segment_len
         jcs fatal_fmt
+es_patch_ok:
         lda patch_off
         sec
         sbc segment_pos
@@ -1134,6 +1295,13 @@ es_reloc:
         jsr es_copy
         jsr rd16                ; existing word is the relocation addend
         sta ar_addend
+        lda ar_type
+        cmp #RT_LONG_MIN
+        bcc es_no_baddend
+        jsr rd8                 ; Phase 4.1: LONG sites carry a bank addend byte
+        sta ar_baddend
+        inc segment_pos
+es_no_baddend:
         lda cur
         sta source_cur
         lda cur+2
@@ -1147,6 +1315,13 @@ es_reloc:
         jsr stream_byte
         lda ar_val
         xba
+        jsr stream_byte
+        lda ar_type             ; Phase 4.1: LONG sites also stream the bank byte
+        cmp #RT_LONG_MIN
+        jcc es_reloc
+        lda ar_bank & $ffff
+        clc
+        adc ar_baddend & $ffff
         jsr stream_byte
         jmp es_reloc
 es_rest:
@@ -1202,8 +1377,22 @@ stream_byte_done:
         rts
 
 ; Resolve the relocation value; its existing word is added by emit_segment.
+; Phase 4.1: LONG types (>= $84) resolve like their WORD counterpart
+; (type - 4) and additionally set ar_bank to the target bank; WORD external
+; references that resolve to another bank are rejected (use a 24-bit a:
+; operand / JSL so the reloc is LONG).
 resolve_reloc:
         lda ar_type
+        cmp #RT_LONG_MIN
+        bcc rr_isword
+        sec
+        sbc #$04                ; LONG -> matching WORD type
+        sta ar_wtype & $ffff
+        bra rr_disp
+rr_isword:
+        sta ar_wtype & $ffff
+rr_disp:
+        lda ar_wtype & $ffff
         cmp #RT_WORD_TXT
         beq ar_vt
         cmp #RT_WORD_DAT
@@ -1211,11 +1400,17 @@ resolve_reloc:
         cmp #RT_WORD_EXT
         beq ar_ve
         jmp fatal_fmt
-ar_vt:  lda mb_t
+ar_vt:  lda cur_bank & $ffff    ; text-local: intra-module, same bank
+        sta ar_bank & $ffff
+        lda mb_t
         clc
         adc ar_sym
         rts
-ar_vd:  lda T
+ar_vd:  lda cur_bank & $ffff    ; data-local: bank's text total + module base
+        sta ar_bank & $ffff
+        asl a
+        tax
+        lda bT & $ffff,x
         clc
         adc mb_d
         clc
@@ -1258,9 +1453,27 @@ un_cp:  cpy symname_len
         bra un_cp
 un_cd:  jsr find_sym
         jcs fatal_undef
+        sta ar_word & $ffff     ; Phase 4.1: find_sym also returns sym_bank
+        lda ar_type
+        cmp #RT_LONG_MIN
+        bcs ar_ve_long
+        lda sym_bank & $ffff    ; WORD external must stay within the bank
+        cmp cur_bank & $ffff
+        jne fatal_xbank
+        lda cur_bank & $ffff
+        sta ar_bank & $ffff
+        lda ar_word & $ffff
+        rts
+ar_ve_long:
+        lda sym_bank & $ffff
+        sta ar_bank & $ffff
+        lda ar_word & $ffff
         rts
 
-; emit_x65: 26-byte header (mode $8A00 exec) and 7-byte TLV.
+; emit_x65: 26-byte header (mode $8A00 exec) and TLV. Single-bank output is
+; byte-identical to pre-4.1 (7-byte type-1 TLV); multi-bank output prepends
+; a TLV type-2 bank map ([len][02][count][bank][off][len][flags]...) before
+; the type-1 record (Phase 4.1; pre-4.2 kernels cannot boot these yet).
 emit_x65:
         ldx #0
 eo_z:   stz o65_hdr & $ffff,x
@@ -1282,10 +1495,10 @@ eo_z:   stz o65_hdr & $ffff,x
         lda #$8A                ; CPU65816 | simple | bsszero, obj=0
         sta o65_hdr+7 & $ffff
         rep #$30
-        lda T
+        lda bT & $ffff          ; Phase 4.1: tlen = bank-0 flat size
         clc
-        adc D
-        sta o65_hdr+$0A & $ffff ; tlen = total flat size
+        adc bD & $ffff
+        sta o65_hdr+$0A & $ffff
         sep #$20
         lda #$04
         sta o65_tlv+0 & $ffff
@@ -1300,14 +1513,134 @@ eo_z:   stz o65_hdr & $ffff,x
         lda #$00
         sta o65_tlv+6 & $ffff
         rep #$30
+        ; Phase 4.1: count non-empty banks >= 1
+        stz eo_nbanks & $ffff
+        lda #1
+        sta eo_b & $ffff
+eo_scan:
+        lda eo_b & $ffff
+        cmp #16
+        bcs eo_scan_done
+        asl a
+        tay
+        lda bT & $ffff,y
+        clc
+        adc bD & $ffff,y
+        beq eo_scan_next
+        inc eo_nbanks & $ffff
+eo_scan_next:
+        inc eo_b & $ffff
+        bra eo_scan
+eo_scan_done:
+        lda eo_nbanks & $ffff
+        bne eo_multi
+        lda #1                  ; single-bank: legacy 7-byte TLV write
+        ldx #(o65_hdr & $ffff)
+        ldy #26
+        jsr write_all
+        jcs eo_err
+        lda #1
+        ldx #(o65_tlv & $ffff)
+        ldy #7
+        jsr write_all
+        jcs eo_err
+        clc
+        rts
+eo_multi:
+        ; count = 1 + extra banks; record len = 1 + 6*count
+        lda eo_nbanks & $ffff
+        inc a
+        sta eo_count & $ffff
+        asl a
+        sta eo_tmp & $ffff
+        asl a
+        clc
+        adc eo_tmp & $ffff      ; A = 6*count
+        inc a                   ; A = 1 + 6*count
+        sep #$20
+        sta o65_tlvx+0 & $ffff
+        lda #$02
+        sta o65_tlvx+1 & $ffff
+        lda eo_count & $ffff
+        sta o65_tlvx+2 & $ffff
+        rep #$30
+        lda #3
+        sta eo_p & $ffff
+        stz eo_b & $ffff
+eo_ent:
+        lda eo_b & $ffff
+        cmp #16
+        bcs eo_ent_done
+        asl a
+        tay
+        lda bT & $ffff,y
+        clc
+        adc bD & $ffff,y
+        sta eo_len & $ffff
+        lda eo_b & $ffff
+        beq eo_ent_emit         ; bank 0 entry is always emitted
+        lda eo_len & $ffff
+        beq eo_ent_skip
+eo_ent_emit:
+        lda eo_p & $ffff
+        clc
+        adc #(o65_tlvx & $ffff)
+        tax
+        sep #$20
+        lda eo_b & $ffff
+        sta a:$0000,x           ; bank
+        inx
+        lda #0
+        sta a:$0000,x           ; off lo
+        inx
+        sta a:$0000,x           ; off hi
+        inx
+        lda eo_len & $ffff
+        sta a:$0000,x           ; len lo
+        inx
+        lda eo_len+1 & $ffff
+        sta a:$0000,x           ; len hi
+        inx
+        lda #0
+        sta a:$0000,x           ; flags
+        rep #$30
+        lda eo_p & $ffff
+        clc
+        adc #6
+        sta eo_p & $ffff
+eo_ent_skip:
+        inc eo_b & $ffff
+        bra eo_ent
+eo_ent_done:
+        ; append the 7-byte type-1 record + terminator from o65_tlv
+        lda eo_p & $ffff
+        clc
+        adc #(o65_tlvx & $ffff)
+        tax
+        ldy #0
+eo_copy1:
+        cpy #7
+        bcs eo_copy1_done
+        sep #$20
+        lda o65_tlv & $ffff,y
+        sta a:$0000,x
+        rep #$30
+        inx
+        iny
+        bra eo_copy1
+eo_copy1_done:
+        lda eo_p & $ffff
+        clc
+        adc #7
+        sta eo_tlvlen & $ffff   ; total TLV length (type-2 + type-1 + term)
         lda #1
         ldx #(o65_hdr & $ffff)
         ldy #26
         jsr write_all
         bcs eo_err
         lda #1
-        ldx #(o65_tlv & $ffff)
-        ldy #7
+        ldx #(o65_tlvx & $ffff)
+        ldy eo_tlvlen & $ffff
         jsr write_all
         bcs eo_err
         clc
@@ -1391,6 +1724,18 @@ fatal_c_size:
         jsr write_err
         lda #2
         cop #PROC_EXIT
+fatal_bank_size:                  ; Phase 4.1
+        lda #(msg_bank_size & $ffff)
+        ldx #msg_bank_size_len
+        jsr write_err
+        lda #2
+        cop #PROC_EXIT
+fatal_xbank:                      ; Phase 4.1
+        lda #(msg_xbank & $ffff)
+        ldx #msg_xbank_len
+        jsr write_err
+        lda #2
+        cop #PROC_EXIT
 fatal_undef:
         lda #(msg_undef & $ffff)
         ldx #msg_undef_len
@@ -1425,7 +1770,9 @@ m_off_lo:    .res MAX_MOD * 2
 m_off_hi:    .res MAX_MOD * 2
 m_size_lo:   .res MAX_MOD * 2
 m_size_hi:   .res MAX_MOD * 2
+m_bank:      .res MAX_MOD * 2     ; Phase 4.1: module bank (from @N)
 lib_arg:     .res MAX_MOD * 2
+lib_bank:    .res MAX_MOD * 2     ; Phase 4.1: library bank (from @N)
 lib_count:   .res 2
 di_fd:       .res 2
 sl_n:        .res 2
@@ -1459,10 +1806,19 @@ m_exp_hi:    .res MAX_MOD * 2
 T:           .res 2
 D:           .res 2
 total_sz:    .res 2
+bT:          .res 32              ; Phase 4.1: per-bank text totals (16 banks)
+bD:          .res 32              ; Phase 4.1: per-bank data totals
+in_bank:     .res 2               ; Phase 4.1: current @N input bank
+di_bank:     .res 2               ; Phase 4.1: @N parse accumulator
+di_digit:    .res 2               ; Phase 4.1: @N parse digit
+di_argdp:    .res 2               ; Phase 4.1: saved arg DP offset
 c_image:     .res 2
 cur:         .res 4
 roff:        .res 2
 segment_kind: .res 2
+cur_bank:    .res 2               ; Phase 4.1: pass-3 bank loop variable
+ceil_bank:   .res 2               ; Phase 4.1: ceiling check bank
+ceil_total:  .res 2               ; Phase 4.1: ceiling check bank total
 segment_len: .res 2
 segment_pos: .res 2
 segment_bias: .res 2
@@ -1473,6 +1829,7 @@ es_count:    .res 2
 stream_used: .res 2
 mb_t:        .res 2
 mb_d:        .res 2
+mb_bank:     .res 2               ; Phase 4.1: module bank for export values
 m_undef_cur: .res 4
 dlen_cur:    .res 2
 p_undef:     .res 4
@@ -1506,9 +1863,15 @@ ar_type:     .res 2
 ar_sym:      .res 2
 ar_val:      .res 2
 ar_addend:   .res 2
+ar_wtype:    .res 2               ; Phase 4.1: LONG type mapped back to WORD
+ar_bank:     .res 2               ; Phase 4.1: resolved target bank
+ar_baddend:  .res 2               ; Phase 4.1: bank addend byte at LONG sites
+ar_word:     .res 2               ; Phase 4.1: saved resolved word
 un_n:        .res 2
 un_l:        .res 2
 fs_i:        .res 2
+fs_base:     .res 2               ; Phase 4.1: symtab entry base
+sym_bank:    .res 2               ; Phase 4.1: bank of the found symbol
 sym_count:   .res 2
 symname_len: .res 2
 t1:          .res 2
@@ -1523,8 +1886,16 @@ stream_buf:  .res IO_CHUNK
 symtab:      .res MAX_SYM*16
 o65_hdr:     .res 32
 o65_tlv:     .res 8
+o65_tlvx:    .res 128             ; Phase 4.1: multi-bank TLV (type 2 + type 1)
+eo_nbanks:   .res 2               ; Phase 4.1: non-empty banks >= 1
+eo_b:        .res 2               ; Phase 4.1: bank scan/emit index
+eo_count:    .res 2               ; Phase 4.1: bank-map entry count
+eo_tmp:      .res 2               ; Phase 4.1: scratch
+eo_p:        .res 2               ; Phase 4.1: TLV write offset
+eo_len:      .res 2               ; Phase 4.1: current bank blob length
+eo_tlvlen:   .res 2               ; Phase 4.1: combined TLV length
 
-msg_usage:  .byte "ld816: usage: ld816 <input.o65|library.a65> [...]",13,10
+msg_usage:  .byte "ld816: usage: ld816 [@N] <input.o65|library.a65> [...]",13,10
 msg_usage_len = *-msg_usage
 msg_open:   .byte "ld816: cannot open module",13,10
 msg_open_len = *-msg_open
@@ -1534,6 +1905,10 @@ msg_dup:    .byte "ld816: duplicate symbol or table full",13,10
 msg_dup_len = *-msg_dup
 msg_c_size: .byte "ld816: C image exceeds $BFFF",13,10
 msg_c_size_len = *-msg_c_size
+msg_bank_size: .byte "ld816: bank exceeds 64 KB",13,10
+msg_bank_size_len = *-msg_bank_size
+msg_xbank:  .byte "ld816: cross-bank word reloc (use a: operand or JSL)",13,10
+msg_xbank_len = *-msg_xbank
 msg_undef:  .byte "ld816: undefined symbol",13,10
 msg_undef_len = *-msg_undef
 msg_io:     .byte "ld816: i/o error",13,10

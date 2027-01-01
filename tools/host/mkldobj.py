@@ -16,6 +16,12 @@ single-bank 'simple' layout the PROC_NEW loader uses):
                   type $80 = WORD external (symref = undef index),
                        $82 = WORD text-local (symref = text offset),
                        $83 = WORD data-local (symref = data offset)
+                  Phase 4.1 LONG types = WORD type + 4 (ld816 patches 3 bytes:
+                  word addend u16 + bank addend u8 at the site; resolved value
+                  is base+symref+addend for the word and the target segment's
+                  bank + bank addend for the bank byte):
+                       $84 = LONG external, $86 = LONG text-local,
+                       $87 = LONG data-local
   data reloc table: same encoding, but offsets are module-FLAT (tlen+dataoff),
                   matching asm816's record_rel (avoids delta-0 at dataoff 0);
                   this script adds tlen to the csv offsets itself

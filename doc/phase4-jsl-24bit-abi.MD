@@ -134,3 +134,38 @@ far pointers needs far-base + constant-offset helpers; 5) returns need no ABI ch
 **Compatibility promise during migration:** COPs 54/56, `P_FBASE/P_FLEN`,
 `far_check` errors, mode `$8A00` single-bank images, the JSR/RTS ABI, and the
 bit-15 tag all remain valid until their respective 4.3/4.4 retirement steps.
+
+---
+
+## Addendum 2027-01-01 — Phase 4.1 implemented (format extensions)
+
+Shipped in the 4.1 change (see `src/LEDGER.md` D208):
+
+- **Reloc types:** LONG = WORD + 4 — `RT_LONG_EXT=$84`, `RT_LONG_TXT=$86`,
+  `RT_LONG_DAT=$87`. `asm816` emits them for 24-bit operands (`a:` long
+  addresses, `JSL`, `JMPL`) in object mode; the operand site carries a word
+  addend u16 + bank addend u8 (both 0 from the assembler). `ld816` patches
+  word + bank byte; cross-bank WORD relocs are rejected
+  (`ld816: cross-bank word reloc (use a: operand or JSL)`).
+- **Bank assignment:** `ld816 @N <modules>` directive (N decimal 0-15,
+  default 0); library members inherit their archive's bank. Per-bank
+  text-then-data layout; per-bank ceilings (bank 0 C images <= `$C000`,
+  every bank <= 64 KB). Symbol table entries carry the bank in the spare
+  byte at entry+13 (stride unchanged at 16 bytes).
+- **Image format:** TLV type-2 bank map `[len][02][count][bank][off][len][flags]...`
+  emitted BEFORE the type-1 record by both `ld816` (on-target) and
+  `mko65.py` (host, optional `bank=file` args). Entries are in file order;
+  bank 0's blob is the text segment, extra blobs follow immediately; `off`
+  is the destination offset within the target bank (0 = whole-bank blob).
+  Single-bank output is byte-identical to pre-4.1 (verified old-vs-new
+  differential on-target and host-side in `tests/t09fmt.js`).
+- **New kernel constraint discovered (for 4.2):** beyond the TLV walk
+  stopping after a type-1 record (`kmain.asm:2362-2387`), the loader reads
+  the type-1 payload at **hardcoded absolute offsets** — type byte at
+  `STAGE+27`, heap u16 at `STAGE+28`, entry u16 at `STAGE+30`
+  (`kmain.asm:2438-2443, 2513, 2768-2771`) — and computes the text file
+  offset as "position after the type-1 payload + 1". Type-2-first images
+  therefore cannot boot on pre-4.2 kernels at all; the 4.2 loader must
+  parse the TLV walk result (terminator position) instead of fixed offsets.
+  This is acceptable because multi-bank loading does not exist before 4.2
+  anyway; count=1 images are byte-identical and boot everywhere.
