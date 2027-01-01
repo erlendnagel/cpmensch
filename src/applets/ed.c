@@ -378,7 +378,6 @@ int main(int ac, char **av) {
     int n;
     int warn;
     int i;
-    int flags;
     char *arg;
     crlf[0] = 13;
     crlf[1] = 10;
@@ -388,8 +387,6 @@ int main(int ac, char **av) {
     dirty = 0;
     pool_used = 0;
     warn = 0;
-    flags = _snonblock(NB_STDIN);
-    _snonblock(flags | NB_STDIN);
 
     if (ac >= 2) {
         i = 0;
