@@ -9,6 +9,7 @@
         .setcpu "65816"
         .p816
         .smart  on
+        .macpack longbranch
 
         .include "w65c265s.inc"
         .include "ch376.inc"
@@ -38,8 +39,11 @@ SBUF      = $1080               ; mounted superblock copy, 64 B
 SDQ       = $1100               ; SD request queue, 8 entries x 8 B
 PIPETAB   = $1400               ; 4 pipes x 4 B (head/tail into PIPERINGS)
 PATHBUF   = $1700               ; 128 B kernel path buffer
-NAMEBUF   = $1840               ; 32 B saved name (fs_lookup_path clobbers COMPBUF, D43)
-STAGE     = $1800               ; 64 B loader staging
+NAMEBUF   = $1890               ; 32 B saved name (fs_lookup_path clobbers COMPBUF, D43);
+                                ; moved from $1840 in Phase 4.2 so the loader staging
+                                ; read (STAGE, 144 B) cannot clobber it
+STAGE     = $1800               ; 144 B loader staging (was 64 B; Phase 4.2 reads the
+                                ; full header+TLV so bank maps up to 16 entries fit)
 INOBUF    = $1900               ; 64 B inode buffer
 ZEROBUF   = $1A00               ; 512 B zeros (MVN source)
 CONRING   = $1C00               ; 64 B console RX ring
@@ -207,6 +211,28 @@ K_SECS       = $0D00             ; u32 wall seconds (canvas 24: tick-seeded, rtc
 K_T100       = $0D04             ; ticks mod 100 for the K_SECS increment
 K_BOOT_TIME  = $0D08             ; optional emulator boot time, u32
 K_BOOT_MAGIC = $0D0C             ; emulator boot time present when $6D74
+; Phase 4.2 loader state (bank-0 absolute, in the unused $0D10-$0DFF fragment;
+; accessed with a: forcing like K_SECS). Cleared/rewritten on every load_image.
+LI_HEAP     = $0D10             ; u16 heap bytes (TLV type-1 payload)
+LI_ENTRY    = $0D12             ; u16 entry offset within the primary bank
+LI_TEXTOFF  = $0D14             ; u16 file offset of the first bank blob
+LI_TLEN     = $0D16             ; u16 header tlen (primary bank flat size)
+LI_HASBM    = $0D18             ; u16 1 = TLV type-2 bank map present
+LI_BCOUNT   = $0D1A             ; u16 bank-map entry count
+LI_BPAY     = $0D1C             ; u16 STAGE offset of bank-map entry[0]
+LI_RECLEN   = $0D1E             ; u16 current TLV record payload length
+LI_CUR      = $0D20             ; u16 bank-map entry index while loading
+LI_FIRST    = $0D22             ; u16 first (primary) bank number
+LI_PRIM     = $0D24             ; u16 primary bank (DBR/PBR, entry bank)
+LI_FOFF     = $0D26             ; u16 cumulative blob file offset lo
+LI_FOFFH    = $0D28             ; u16 cumulative blob file offset hi
+LI_CURBANK  = $0D2A             ; u16 current entry bank
+LI_CUROFF   = $0D2C             ; u16 current entry destination offset
+LI_CURLEN   = $0D2E             ; u16 current entry blob length
+LI_CURFLAGS = $0D30             ; u16 current entry zero-fill units (256 B each)
+LI_ZOFF     = $0D32             ; u16 zero-fill destination offset cursor
+LI_FIRSTBLK = $0D34             ; u16 first block of the allocated bank run
+LI_INO      = $0D36             ; u16 inode of the image being loaded
 ; NB: $40-$9F of KDP doubles as a task DP page (the shell runs with DP=$0200),
 ; and the kernel owns task-DP $40+ (FDTBL $40, cwd $60). SD/IO working cells
 ; therefore live at $A8+ so they can never alias a task's fd table or cwd
@@ -1736,6 +1762,266 @@ bm_test:
 bt_free:clc
         rts
 
+; region_alloc_at: K_P4 = first block, K_P5 = block count. Marks the run in
+; MEMBIT if every block is free (Phase 4.2 fixed-bank allocation for type-2
+; images). -> C=1 if any block is already used (nothing marked); K_P7 = first
+; bank on success.
+region_alloc_at:
+        lda K_P4
+        sta K_TMP
+        stz K_TMP2
+raa_c:  lda K_TMP
+        jsr bm_test
+        bcs raa_fail
+        inc K_TMP
+        inc K_TMP2
+        lda K_TMP2
+        cmp K_P5
+        bne raa_c
+        lda K_P4
+        sta K_TMP
+        stz K_TMP2
+raa_m:  lda K_TMP
+        jsr bm_set
+        inc K_TMP
+        inc K_TMP2
+        lda K_TMP2
+        cmp K_P5
+        bne raa_m
+        lda K_P4
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        sta K_P7
+        clc
+        rts
+raa_fail:
+        sec
+        rts
+
+; li_bm_validate: validate the TLV type-2 bank map before any slot/region is
+; allocated (Phase 4.2). Entries [bank u8][off u16][len u16][flags u8] live at
+; STAGE+LI_BPAY+6*i; bank numbers are ABSOLUTE hardware banks and must form an
+; ascending contiguous run (so P_RBASE/P_RLEN and exit_sweep cover the whole
+; image without a PCB change). Bank 0 is the kernel; the run must fit the
+; 1008-block MEMBIT window (last bank <= 14). Per entry, off+len+flags*256
+; must not exceed 64 KB (flags = zero-fill units of 256 B). Bad image ->
+; li_enoexec. Clobbers K_TMP/K_TMP2/K_TMP5, X, Y; preserves K_TMP3/K_TMP4.
+li_bm_validate:
+        lda a:LI_BCOUNT
+        jeq li_enoexec          ; count 0 -> corrupt
+        ; entry[0] bank -> LI_FIRST/LI_PRIM
+        lda a:LI_BPAY
+        clc
+        adc #STAGE
+        tax
+        lda a:$0000,x
+        and #$00FF
+        sta a:LI_FIRST
+        sta a:LI_PRIM
+        cmp #1
+        jcc li_enoexec          ; bank 0 is the kernel
+        lda #1
+        sta a:LI_CUR
+li_vloop:
+        lda a:LI_CUR
+        cmp a:LI_BCOUNT
+        bcs li_vdone
+        ; X = entry address = STAGE + LI_BPAY + 6*LI_CUR
+        lda a:LI_CUR
+        asl a
+        sta K_TMP2
+        asl a
+        clc
+        adc K_TMP2              ; 6*i
+        clc
+        adc a:LI_BPAY
+        clc
+        adc #STAGE
+        tax
+        lda a:$0000,x           ; bank byte (16-bit read, masked)
+        and #$00FF
+        sta K_TMP
+        lda a:LI_FIRST
+        clc
+        adc a:LI_CUR
+        cmp K_TMP
+        jne li_enoexec          ; banks must be ascending contiguous
+        inx                     ; X -> off lo (+1)
+        lda a:$0000,x           ; off u16 (+1,+2)
+        sta K_TMP2
+        inx
+        inx                     ; X -> len lo (+3)
+        lda a:$0000,x           ; len u16 (+3,+4)
+        clc
+        adc K_TMP2
+        sta K_TMP               ; lo of off+len
+        lda #0
+        adc #0
+        sta K_TMP5              ; hi of off+len (0 or 1)
+        inx
+        inx                     ; X -> flags (+5)
+        lda a:$0000,x
+        and #$00FF              ; flags = zero-fill units of 256 B
+        xba                     ; flags << 8 = flags*256
+        and #$FF00
+        clc
+        adc K_TMP
+        sta K_TMP               ; lo of off+len+flags*256
+        lda #0
+        adc K_TMP5
+        sta K_TMP5              ; hi of the 17-bit sum
+        ; legal iff sum <= $10000: hi==0, or hi==1 with lo==0
+        lda K_TMP5
+        beq li_vok
+        cmp #1
+        jne li_enoexec
+        lda K_TMP
+        jne li_enoexec
+li_vok: inc a:LI_CUR
+        bra li_vloop
+li_vdone:
+        ; last bank = first + count - 1 must be <= 14 (run fits MEMBIT)
+        lda a:LI_FIRST
+        clc
+        adc a:LI_BCOUNT
+        dec a
+        cmp #15
+        jcs li_enoexec
+        rts
+
+; li_bm_alloc: allocate the fixed contiguous bank run named by the validated
+; bank map (Phase 4.2). -> K_P4 = first block, K_P7 = primary bank,
+; C=1 if any named bank is busy (nothing marked).
+li_bm_alloc:
+        lda a:LI_FIRST
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                  ; first bank * 64 blocks
+        sta a:LI_FIRSTBLK
+        sta K_P4               ; region_alloc_at input: first block
+        lda a:LI_BCOUNT
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                  ; count * 64 blocks
+        sta K_P5               ; region_alloc_at input: block count
+        jsr region_alloc_at
+        bcs li_ba_busy
+        lda a:LI_FIRSTBLK
+        sta K_P4               ; out: base block
+        lda a:LI_PRIM
+        sta K_P7               ; out: primary bank
+        clc
+        rts
+li_ba_busy:
+        sec
+        rts
+
+; li_bm_load: load each type-2 entry blob from the file into its absolute
+; bank via fs_read (u32 file offset: multi-bank files exceed 64 KB), then
+; zero-fill flags*256 bytes at (bank, off+len) from ZEROBUF via copy24
+; (Phase 4.2). Entries at STAGE+LI_BPAY+6*i, in file order. Inputs:
+; LI_INO = ino, LI_* statics. Clobbers K_P*/K_L* scratch.
+li_bm_load:
+        stz a:LI_CUR
+        stz a:LI_FOFF
+        stz a:LI_FOFFH
+li_bl_loop:
+        lda a:LI_CUR
+        cmp a:LI_BCOUNT
+        jcs li_bl_done
+        ; X = entry address = STAGE + LI_BPAY + 6*LI_CUR
+        lda a:LI_CUR
+        asl a
+        sta K_TMP2
+        asl a
+        clc
+        adc K_TMP2
+        clc
+        adc a:LI_BPAY
+        clc
+        adc #STAGE
+        tax
+        lda a:$0000,x           ; bank byte (16-bit read, masked)
+        and #$00FF
+        sta a:LI_CURBANK
+        inx                     ; X -> off lo (+1)
+        lda a:$0000,x           ; off u16 (+1,+2)
+        sta a:LI_CUROFF
+        inx
+        inx                     ; X -> len lo (+3)
+        lda a:$0000,x           ; len u16 (+3,+4)
+        sta a:LI_CURLEN
+        inx
+        inx                     ; X -> flags (+5)
+        lda a:$0000,x
+        and #$00FF
+        sta a:LI_CURFLAGS
+        ; fs_read: K_P3=ino, K_P11:K_P4=u32 off, K_P5=len, K_P6=dst bank,
+        ; K_P7=dst off
+        lda a:LI_INO
+        sta K_P3
+        lda a:LI_TEXTOFF
+        clc
+        adc a:LI_FOFF
+        sta K_P4
+        lda #0
+        adc a:LI_FOFFH
+        sta K_P11
+        lda a:LI_CURLEN
+        sta K_P5
+        lda a:LI_CURBANK
+        sta K_P6
+        lda a:LI_CUROFF
+        sta K_P7
+        jsr fs_read
+        ; zero-fill flags*256 bytes at (bank, off+len)
+        lda a:LI_CURFLAGS
+        beq li_bl_next
+        lda a:LI_CUROFF
+        clc
+        adc a:LI_CURLEN
+        sta a:LI_ZOFF
+li_zf:   lda #0
+        sta K_P1                ; src bank 0
+        lda #ZEROBUF
+        sta K_P2                ; src off
+        lda a:LI_CURBANK
+        sta K_P3                ; dst bank
+        lda a:LI_ZOFF
+        sta K_P4                ; dst off
+        lda #256
+        sta K_P0                ; count = one 256 B unit
+        jsr copy24
+        lda a:LI_ZOFF
+        clc
+        adc #256
+        sta a:LI_ZOFF
+        dec a:LI_CURFLAGS
+        bne li_zf
+li_bl_next:
+        ; cumulative blob file offset += len (17-bit into LI_FOFF/LI_FOFFH)
+        lda a:LI_FOFF
+        clc
+        adc a:LI_CURLEN
+        sta a:LI_FOFF
+        lda a:LI_FOFFH
+        adc #0
+        sta a:LI_FOFFH
+        inc a:LI_CUR
+        jmp li_bl_loop
+li_bl_done:
+        rts
+
 ; blk2addr: A = 1 KB block number -> K_P1 = bank, K_P2 = 16-bit offset
 blk2addr:
         pha
@@ -1852,6 +2138,13 @@ rf_ni:  ; cwd + dp
         lda K_L0
         and #RFMEM
         bne rf_share
+        ; Phase 4.2: multi-bank images are position-fixed and own a contiguous
+        ; run; the copy-fork path allocates a single 64 KB region, so refuse
+        ; to copy-fork them (shared RFMEM forks are unaffected).
+        ldx K_CUR
+        lda a:PCB_POOL+P_RLEN,x
+        cmp #64
+        jne rf_again
         jsr region_alloc64      ; K_P4 = base block, K_P7 = bank
         bcc brfix0_4
         jmp rf_again
@@ -2280,10 +2573,20 @@ ba_z:   ldy #0
 load_image:
         lda K_P3
         sta K_L8                ; ino (fs_read clobbers K_L0, ledger D12)
-        ; read 32-byte header into STAGE
+        sta a:LI_INO            ; Phase 4.2: static copy, immune to fs clobbers
+        rep #$30
+        ; zero the staging window so a short read leaves $00 terminators and
+        ; the TLV walk always terminates inside it (Phase 4.2)
+        ldx #0
+li_zst: stz a:STAGE,x
+        inx
+        inx
+        cpx #144
+        bcc li_zst
+        ; read header + full TLV into STAGE (144 B; was 32 B in Phase 4.2)
         lda #0
         sta K_P4
-        lda #32
+        lda #144
         sta K_P5
         lda #0
         sta K_P6
@@ -2350,49 +2653,92 @@ brfix0_15:
         jmp li_enoexec
 bf0_0:
         rep #$30
-        ; tlen -> K_L1 (16-bit load/store: K_L cells are 2 B apart, ledger D13)
+        ; tlen -> K_L1 and LI_TLEN (16-bit load/store: K_L cells are 2 B apart,
+        ; ledger D13); LI_TLEN survives the fs_read clobbers (ledger D12)
         lda a:STAGE+$0A
         sta K_L1
-        sep #$20
-        ; TLV at STAGE+26: type 1 = OS header (heap u16, entry u16)
-        lda #0
-        sta K_L2
-        sta K_L3
+        sta a:LI_TLEN
+        ; ---- TLV walk (Phase 4.2): dynamic [len][type][payload] records,
+        ; skipping unknown types, capturing type-1 heap/entry and the type-2
+        ; bank map, and deriving the text offset from the terminator position
+        ; (replaces the hardcoded STAGE+27..+31 reads and the stop-after-
+        ; type-1 behavior). Runs in 16-bit mode; byte fields are extracted
+        ; with and #$00FF because a 16-bit read also touches the next byte.
+        stz a:LI_HEAP
+        stz a:LI_ENTRY
+        stz a:LI_TEXTOFF
+        stz a:LI_HASBM
+        stz a:LI_BCOUNT
+        stz a:LI_BPAY
+        stz a:LI_RECLEN
         ldy #26
-li_tlv: lda a:STAGE,y
-        beq li_tlv_done
-        tax
-        iny
+li_tlv:  cpy #143
+        jcs li_enoexec          ; len byte must stay inside the staging window
         lda a:STAGE,y
+        and #$00FF
+        beq li_tlv_done         ; len 0 = terminator; Y = terminator position
+        sta a:LI_RECLEN
+        ; the whole record (len+type+payload) must fit the staging window so
+        ; no capture read can touch past STAGE+143
+        tya
+        clc
+        adc a:LI_RECLEN
+        inc a                   ; A = last payload byte index + 1
+        cmp #144
+        jcs li_enoexec
+        iny                     ; Y -> type byte
+        cpy #143
+        jcs li_enoexec          ; type byte read must not touch STAGE+144
+        lda a:STAGE,y
+        and #$00FF
         cmp #1
-        bne li_tlv_skip
-        iny
-        lda a:STAGE,y
-        sta K_L2
-        iny
-        iny
-        lda a:STAGE,y
-        sta K_L3
-        iny
-        iny                     ; land on the $00 terminator like the beq path
-        bra li_tlv_done
-li_tlv_skip:
-        stx K_TMP2              ; K_TMP2 = payload length (scratch cell)
-        tya                     ; A = y (at the type byte); next record at y+1+len
+        beq li_t1
+        cmp #2
+        beq li_t2
+        bra li_next             ; unknown type: skip payload
+li_t1:   ; payload at Y+1: heap u16, entry u16 (record fit checked above)
+        tya
+        inc a
+        tax                     ; X = payload offset
+        lda a:STAGE,x           ; heap u16
+        sta a:LI_HEAP
+        inx
+        inx
+        lda a:STAGE,x           ; entry u16
+        sta a:LI_ENTRY
+        bra li_next
+li_t2:   ; payload at Y+1: count u8, then count 6-byte bank entries
+        tya
+        inc a
+        tax
+        lda a:STAGE,x
+        and #$00FF              ; count byte
+        sta a:LI_BCOUNT
+        cmp #17
+        jcs li_enoexec          ; more than 16 banks -> corrupt
+        inx
+        stx a:LI_BPAY           ; STAGE offset of entry[0]
+        lda #1
+        sta a:LI_HASBM
+        bra li_next
+li_next: ; Y at type byte; next record len byte at Y+1+len
+        tya
         clc
-        adc K_TMP2
-        clc
-        adc #1
+        adc a:LI_RECLEN
+        inc a
         tay
         bra li_tlv
 li_tlv_done:
-        rep #$30
-        ; text segment file offset = TLV terminator position + 1 (header is 26 B)
-        ; K_TMP5: K_TMP2 is clobbered by slot_off inside slot_alloc
+        ; first bank blob file offset = terminator position + 1
         tya
-        clc
-        adc #1
-        sta K_TMP5              ; 16-bit cell $F0 (ledger D70)
+        inc a
+        sta a:LI_TEXTOFF
+        ; validate the bank map before any slot/region is allocated, so a
+        ; corrupt image cannot leak them (Phase 4.2)
+        lda a:LI_HASBM
+        beq li_novm
+        jsr li_bm_validate
+li_novm:
         ; allocate slot / dp / region
         jsr slot_alloc
         bcc brfix0_16
@@ -2405,43 +2751,53 @@ brfix0_16:
 brfix0_17:
         lda K_P3
         sta K_TMP4              ; dp page
-        jsr region_alloc64
+        ; --- region allocation (Phase 4.2) ---
+        lda a:LI_HASBM
+        bne li_bmregion
+        jsr region_alloc64      ; legacy: any free 64 KB region
         bcc brfix0_18
         jmp li_enomem
+li_bmregion:
+        jsr li_bm_alloc         ; fixed contiguous run named by the bank map
+        bcc brfix0_18
+        jmp li_enomem           ; named banks busy
 brfix0_18:
         lda K_P4
         sta K_P9                ; base block
         lda K_P7
-        sta K_P8                ; bank
-        ; read the text segment (not the o65 header/TLV) into region base
-        lda K_L8
+        sta K_P8                ; primary bank
+        ; --- blob load (Phase 4.2) ---
+        lda a:LI_HASBM
+        bne li_bmload
+        ; legacy single-blob load (unchanged semantics; offsets from the
+        ; walk-captured cells instead of hardcoded STAGE reads)
+        lda a:LI_INO
         sta K_P3
-        lda a:STAGE+$0A
+        lda a:LI_TLEN
         sta K_P5                ; len = tlen (u16)
-        lda K_TMP5
-        sta K_P4                ; off lo = text segment file offset
+        lda a:LI_TEXTOFF
+        sta K_P4                ; off lo = first blob file offset
         lda K_P8
-        sta K_P6                ; dst bank
+        sta K_P6                ; dst bank = primary
         lda #0
         sta K_P7                ; dst off = 0 (u16)
         sep #$20
         stz K_P4+1              ; off hi = 0 (8-bit store: 16-bit sta would hit K_P5 lo)
         rep #$30
-        lda K_L8
+        lda a:LI_INO
         sta K_P3
         jsr fs_read16           ; no carry signaling
+        bra brfix0_19
+li_bmload:
+        jsr li_bm_load          ; per-entry blobs + zero-fill (routine)
 brfix0_19:
-        ; zero heap tail [tlen, tlen+heap) from ZEROBUF; re-read tlen/heap from
-        ; STAGE because fs_read clobbered K_L1/K_L2 (ledger D12)
-        lda a:STAGE+$0A
-        sta K_L6                ; cur off in region = tlen
-        lda a:STAGE+27
-        cmp #1
-        bne li_zh0
-        lda a:STAGE+28
-        bra li_zh1
-li_zh0: lda #0
-li_zh1: sta K_L7                ; remaining = heap
+        ; zero heap tail [tlen, tlen+heap) in the PRIMARY bank from ZEROBUF;
+        ; tlen/heap come from the walk-captured cells (Phase 4.2: the old
+        ; hardcoded STAGE+27/+28 reads are gone)
+        lda a:LI_TLEN
+        sta K_L6                ; cur off in primary bank = tlen
+        lda a:LI_HEAP
+        sta K_L7                ; remaining = heap
 li_zl:  lda K_L7
         beq li_pcbfill
         lda #512
@@ -2506,11 +2862,24 @@ li_cwd_set:
         sta a:PCB_POOL+P_FBASE,y
         lda K_L4
         sta a:PCB_POOL+P_RBASE,y
+        ; Phase 4.2: multi-bank images own a contiguous run of 64*count blocks
+        lda a:LI_HASBM
+        beq li_rlen64
+        lda a:LI_BCOUNT
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a                  ; 64 * count blocks
+        bra li_rlen_set
+li_rlen64:
         lda #64
+li_rlen_set:
         sta a:PCB_POOL+P_RLEN,y
-        lda a:STAGE+$0A
+        lda a:LI_TLEN
         clc
-        adc a:STAGE+28
+        adc a:LI_HEAP
         sta a:PCB_POOL+P_NBREAK,y
         sta a:PCB_POOL+P_IMGEND,y
         lda K_L6
@@ -2764,12 +3133,10 @@ li_avn: tya                     ; y = NUL index; next word starts after it
 li_av_d:
         ; --- start frame: entry PC, bank, X=argv, Y=argc, A=0 ---
         ; K_L7 is the heap-zero counter here; the slot lives in K_TMP3 (brfix0_16).
-        ; K_L3 (entry) was clobbered by fs_read (ledger D12): reload from STAGE
-        ; (TLV type-1 payload: heap u16 at +28, entry u16 at +30)
-        lda a:STAGE+30
+        ; Entry offset comes from the walk-captured LI_ENTRY cell (Phase 4.2:
+        ; the old STAGE+30/+31 reload is gone; K_L5 = primary bank).
+        lda a:LI_ENTRY
         sta K_L3
-        lda a:STAGE+31
-        sta K_L3+1
         lda K_TMP3
         sta K_SLOT
         lda K_L5

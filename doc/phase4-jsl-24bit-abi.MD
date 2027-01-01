@@ -159,13 +159,45 @@ Shipped in the 4.1 change (see `src/LEDGER.md` D208):
   is the destination offset within the target bank (0 = whole-bank blob).
   Single-bank output is byte-identical to pre-4.1 (verified old-vs-new
   differential on-target and host-side in `tests/t09fmt.js`).
-- **New kernel constraint discovered (for 4.2):** beyond the TLV walk
-  stopping after a type-1 record (`kmain.asm:2362-2387`), the loader reads
-  the type-1 payload at **hardcoded absolute offsets** — type byte at
-  `STAGE+27`, heap u16 at `STAGE+28`, entry u16 at `STAGE+30`
-  (`kmain.asm:2438-2443, 2513, 2768-2771`) — and computes the text file
-  offset as "position after the type-1 payload + 1". Type-2-first images
-  therefore cannot boot on pre-4.2 kernels at all; the 4.2 loader must
-  parse the TLV walk result (terminator position) instead of fixed offsets.
-  This is acceptable because multi-bank loading does not exist before 4.2
-  anyway; count=1 images are byte-identical and boot everywhere.
+- **Kernel constraint (resolved in 4.2):** pre-4.2 loaders read the type-1
+  payload at hardcoded `STAGE+27..+31` offsets and stopped the TLV walk
+  after a type-1 record, so type-2-first images could not boot. The 4.2
+  loader (below) walks TLV records dynamically and derives the text offset
+  from the terminator position; count=1 images remain byte-identical.
+
+## Addendum: Phase 4.2 implemented (multi-bank image loading)
+
+- **Dynamic TLV walk** in `load_image` (16-bit mode, byte fields extracted
+  with `and #$00FF`): unknown record types are skipped, type-1 captures
+  heap/entry, type-2 captures the bank map (count <= 16), and the text
+  payload offset is derived from the terminator position — no hardcoded
+  `STAGE+27..+31` reads remain. The staging window grew from 64 B to 144 B
+  (`STAGE` $1800-$188F; `NAMEBUF` moved $1840 -> $1890) so a header plus up
+  to 16 bank entries fits; every record is fit-checked against the window.
+- **Absolute-bank semantics:** type-2 entry bank bytes are absolute hardware
+  banks (matching the bank bytes `ld816` patches into `a:`/JSL operands).
+  The primary bank is the first (lowest) entry: header `tlen` describes its
+  flat size, the type-1 entry offset is within it, DBR/PBR = primary bank.
+  Bank 0 (kernel) is rejected; banks must be ascending contiguous and the
+  run must fit the 1008-block MEMBIT window (last bank <= 14).
+- **Allocation:** the loader validates the whole bank map BEFORE allocating
+  (corrupt images leak nothing), then allocates one fixed contiguous run
+  via `region_alloc_at` (new; first-fit `region_alloc64` unchanged for
+  legacy images). Because the run is contiguous, `P_RBASE`/`P_RLEN`
+  (RLEN = 64*count blocks) plus the existing `exit_sweep` free the whole
+  image with no PCB-stride change (still 32 x 48 B) and no teardown change.
+- **Blob load:** per-entry `fs_read` with a 32-bit file offset (K_P11:K_P4)
+  — multi-bank files exceed 64 KB, so the 16-bit `fs_read16` wrapper is not
+  used — plus BSS zero-fill: the entry `flags` byte is a zero-fill length in
+  256-byte units; the loader zero-fills `[off+len, off+len+flags*256)` from
+  `ZEROBUF` via `copy24` (bounded: off+len+flags*256 <= 65536, 17-bit check).
+- **Limitations:** multi-bank images are position-fixed (exactly the named
+  banks are allocated, so one instance at a time); `rfork` copy-fork of a
+  multi-bank image fails with EAGAIN (RFMEM shared forks unaffected);
+  single-bank `@N` != 0 links emit a count=1 type-2 fixed-bank image.
+- **Compatibility:** single-bank / no-type-2 images behave byte-identically
+  (old-vs-new kernel differential: cpp/cc816/asm816/ld816 outputs and
+  console transcript identical; t05cpp, t06ed, t06lswc, t09fmt pass).
+  Phase 3.x far-heap (MEM_FREAD/MEM_FWRITE, P_FBASE/P_FLEN, exit_sweep)
+  is untouched; cc816 pointer ABI and the `_fp+5` frame base are unchanged
+  (4.3/4.4 work).

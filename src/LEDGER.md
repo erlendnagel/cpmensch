@@ -3832,3 +3832,36 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   word+bank), cross-bank WORD rejection (exit 2 + diagnostic), exec-mode
   jsl unchanged, and single-bank old==new output. rebuild.sh not run
   locally (standing AI-credit limit); CI runs the full suite.
+
+## D209 — Phase 4.2 multi-bank image loading: dynamic TLV walk + type-2 bank map (2027-01-01, PR #116)
+
+- Symptom: none (feature work from `doc/phase4-jsl-24bit-abi.MD`); type-2-first
+  multi-bank images from 4.1 could not boot — the loader read the type-1
+  payload at hardcoded `STAGE+27..+31` and stopped the TLV walk after type 1.
+- Fix: `load_image` walks TLV records dynamically (16-bit mode, `and #$00FF`
+  byte extracts, per-record fit checks; unknown types skipped), captures
+  type-1 heap/entry and the type-2 bank map (count <= 16), and derives the
+  text offset from the terminator position. `STAGE` grows 64 B -> 144 B
+  (`NAMEBUF` $1840 -> $1890). Type-2 images are validated before allocation
+  (no leaks on corrupt images), allocated as one fixed contiguous run via new
+  `region_alloc_at`, loaded per bank with 32-bit-offset `fs_read`, and BSS
+  zero-filled per entry `flags` (256-byte units, bounded) via `copy24`.
+  Contiguous run => `P_RBASE`/`P_RLEN` (RLEN = 64*count) + existing
+  `exit_sweep` free the whole image: PCB stride (32x48 B) and teardown
+  unchanged; Phase 3.x far-heap untouched. `rfork` copy-fork of multi-bank
+  images returns EAGAIN. Absolute-bank semantics: primary = lowest entry,
+  bank 0 rejected, banks ascending contiguous, last bank <= 14 (MEMBIT
+  window); multi-bank images are position-fixed (one instance).
+- Toolchain alignment: `ld816` emit_x65 reworked (primary = lowest non-empty
+  bank, bank-0-only legacy path byte-identical, single-bank @N!=0 emits
+  count=1 type-2 fixed-bank image); `mko65.py` gains `primary=N` +
+  contiguous `bank=M=file`; `tests/t09fmt.js` updated; docs updated
+  (phase4 addendum, ld816.MD); `src/kernel/boot.bin` regenerated.
+- Verification: targeted emulator driver — A1 mko65 2-bank boot (JSL/RTL/far
+  read/heap zero/MEMBIT run), A2 flags=1 bounded zero-fill, A3 exit frees the
+  run, B1/B2 toolchain script old-vs-new kernel byte-identical outputs +
+  console; all PASS. `tools/host/build.sh` once (on-target single boot
+  rebuilds applets + self-hosted make/grep, fsck clean); t05cpp, t06ed,
+  t06lswc, t09fmt, t08host PASS. Debug note: the mid-development A3 failure
+  was a mode-width bug in the scratch test program (`lda #0` 8-bit encoding
+  after `rep #$30` desyncs into BRK), not a kernel bug (D11-class).

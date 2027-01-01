@@ -57,13 +57,13 @@ try {
   const expected = Buffer.concat([hdr, tlv1, text, Buffer.from([0, 0, 0, 0])]);
   assert.deepStrictEqual(o, expected, "single-bank image must be byte-identical");
 
-  // ---- mko65.py two-bank image ------------------------------------------
+  // ---- mko65.py two-bank image (absolute banks: primary=2, extra bank 3) --
   const far1 = Buffer.alloc(100);
   for (let i = 0; i < far1.length; i++) far1[i] = 0xA0 + (i & 0x0F);
   const far1Path = path.join(work, "far1.bin");
   const x652 = path.join(work, "t2.x65");
   fs.writeFileSync(far1Path, far1);
-  run([MKO65, bin, x652, "0x0000", "4096", "0", `1=${far1Path}`]);
+  run([MKO65, bin, x652, "0x0000", "4096", "0", "primary=2", `bank=3=${far1Path}`]);
   const o2 = fs.readFileSync(x652);
   // header identical to single-bank
   assert.deepStrictEqual(o2.subarray(0, 26), hdr, "2-bank header unchanged");
@@ -73,50 +73,63 @@ try {
   assert.strictEqual(o2[26], len2, "type-2 record length");
   assert.strictEqual(o2[27], 2, "type-2 record type");
   assert.strictEqual(o2[28], 2, "bank count");
-  assert.strictEqual(o2[29], 0, "entry0 bank");
+  assert.strictEqual(o2[29], 2, "entry0 bank = primary 2");
   assert.strictEqual(o2.readUInt16LE(30), 0, "entry0 off");
   assert.strictEqual(o2.readUInt16LE(32), text.length, "entry0 len = tlen");
   assert.strictEqual(o2[34], 0, "entry0 flags");
-  assert.strictEqual(o2[35], 1, "entry1 bank");
+  assert.strictEqual(o2[35], 3, "entry1 bank = 3");
   assert.strictEqual(o2.readUInt16LE(36), 0, "entry1 off");
   assert.strictEqual(o2.readUInt16LE(38), far1.length, "entry1 len");
   assert.strictEqual(o2[40], 0, "entry1 flags");
   // then type 1 record + terminator, exactly as single-bank
   const t1at = 26 + 2 + len2;
   assert.deepStrictEqual(o2.subarray(t1at, t1at + 7), tlv1, "type-1 record after type-2");
-  // blobs in file order: text, then bank-1 blob, then 4 reloc terminators
+  // blobs in file order: primary text, then the extra blob, then reloc terminators
   const blobAt = t1at + 7;
-  assert.deepStrictEqual(o2.subarray(blobAt, blobAt + text.length), text, "bank-0 blob");
+  assert.deepStrictEqual(o2.subarray(blobAt, blobAt + text.length), text, "primary blob");
   assert.deepStrictEqual(o2.subarray(blobAt + text.length, blobAt + text.length + far1.length),
-    far1, "bank-1 blob follows bank-0 blob");
+    far1, "extra blob follows primary blob");
   assert.deepStrictEqual([...o2.subarray(blobAt + text.length + far1.length)], [0, 0, 0, 0],
     "reloc terminators trail the last blob");
   assert.strictEqual(o2.length, blobAt + text.length + far1.length + 4, "2-bank total size");
 
-  // ---- mko65.py non-contiguous banks are sorted --------------------------
+  // ---- mko65.py extra banks are sorted; contiguous runs accepted ----------
   const far3 = Buffer.from([1, 2, 3]);
+  const far4 = Buffer.from([4, 5]);
   const far3Path = path.join(work, "far3.bin");
+  const far4Path = path.join(work, "far4.bin");
   const x653 = path.join(work, "t3.x65");
   fs.writeFileSync(far3Path, far3);
-  run([MKO65, bin, x653, "0x0000", "4096", "0", `3=${far3Path}`, `1=${far1Path}`]);
+  fs.writeFileSync(far4Path, far4);
+  run([MKO65, bin, x653, "0x0000", "4096", "0", "primary=2",
+    `bank=4=${far4Path}`, `bank=3=${far3Path}`]); // given out of order
   const o3 = fs.readFileSync(x653);
   assert.strictEqual(o3[28], 3, "3-bank count");
-  assert.strictEqual(o3[35], 1, "entry1 bank sorted first");
-  assert.strictEqual(o3[41], 3, "entry2 bank sorted second");
-  assert.strictEqual(o3.readUInt16LE(44), far3.length, "entry2 len");
+  assert.strictEqual(o3[29], 2, "entry0 bank = primary");
+  assert.strictEqual(o3[35], 3, "entry1 bank sorted first");
+  assert.strictEqual(o3.readUInt16LE(38), far3.length, "entry1 len");
+  assert.strictEqual(o3[41], 4, "entry2 bank sorted second");
+  assert.strictEqual(o3.readUInt16LE(44), far4.length, "entry2 len");
 
   // ---- mko65.py rejects bad bank specs -----------------------------------
-  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", `0=${far1Path}`]),
-    "bank 0 must be rejected");
-  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", `16=${far1Path}`]),
-    "bank 16 must be rejected");
-  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", `1=${far1Path}`, `1=${far1Path}`]),
+  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", `bank=3=${far1Path}`]),
+    "bank= without primary must be rejected");
+  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", "primary=2"]),
+    "primary without bank= must be rejected");
+  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", "primary=0", `bank=3=${far1Path}`]),
+    "primary bank 0 (kernel) must be rejected");
+  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", "primary=16", `bank=3=${far1Path}`]),
+    "primary bank 16 must be rejected");
+  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", "primary=2", `bank=4=${far1Path}`]),
+    "non-contiguous banks must be rejected");
+  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", "primary=2",
+    `bank=3=${far1Path}`, `bank=3=${far1Path}`]),
     "duplicate bank must be rejected");
   assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", "noequals"]),
     "spec without = must be rejected");
   const big = path.join(work, "big.bin");
   fs.writeFileSync(big, Buffer.alloc(0x10001));
-  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", `1=${big}`]),
+  assert.ok(runFails([MKO65, bin, x65, "0x0000", "4096", "0", "primary=2", `bank=3=${big}`]),
     "blob over 64 KB must be rejected");
 
   // ---- mkldobj.py: LONG reloc records on the wire ------------------------
