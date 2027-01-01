@@ -375,3 +375,105 @@ Shipped in the 4.1 change (see `src/LEDGER.md` D208):
   RESOLVED by this fix; (3) ed far-image size vs $C000 — not re-measured
   (near ed.x65 is ~29 KB, far growth is ~1 B/call site, likely fits but
   unverified); (4) 24-bit pointer codegen default — unchanged, large.
+
+## Addendum: D218/D219 — default call ABI flipped (D218); 24-bit pointer default audit + Handoff 15 plan (D219)
+
+**D218 (shipped):** the default C call ABI is now far (`jsl`/`rtl`, `_fp+6`,
+mode bit 10). `-F` is an alias of the default; `-n` pins the legacy near
+call convention byte-identically; `-f` = near calls + far branches. Build
+scripts link the far crt0 + `/lib/syscallfar.a65` by default; all byte-exact
+golden pipelines are pinned `-n`. Fleet: all 7 C applets far-tagged, 16-44 KB
+free at `$C000`.
+
+**D219 audit — default 24-bit pointer codegen is an invasive ABI break, not a
+self-contained change.** Exact touchpoints mapped:
+
+1. **Bit-15 tag scheme (near pointers, 16-bit)** — the scheme to retire:
+   - `cc816.asm` `emit_addr_local_ptr` (was line ~5465) appends `as_ora_stack_tag`
+     (`" ora #$8000"`, line ~8890) when materializing a local/stack address.
+   - `hlp_text_ptr` (line ~9048) emits `_deref_word`/`_deref_char`/
+     `_store_word`/`_store_char`, each with `cpx #$C000` + `and #$7FFF`
+     (8 tag-instruction sites, lines ~9051-9105): pointers < $C000 are
+     DBR-relative image addresses, >= $C000 are bank-0 stack addresses with
+     bit 15 masked off.
+   - `emit_deref_word_b0`/`emit_deref_char_b0`/`emit_sta_at_word_b0`
+     (line ~5635) are the bank-0 direct variants.
+   - `libc/sysio.asm` `__sread`/`__swrite` repeat the tag check on the buffer
+     argument (`cmp #$c000` / `and #$7fff`, DBR switch via `phb`/`plb`).
+   - `libc/crt0.asm` builds `_argvt` as 16-bit DBR-relative word pointers.
+   - Reserved-name hazard: runtime globals `_fp`, `_tmp_rhs`, `_tmp_rem`,
+     `_sw_val`, `_fpa`, `_mul16`... collide with same-named C globals
+     (empirically reproduced: a global named `fp` yields "duplicate label
+     _FP" from asm816). Pre-existing, near mode included.
+2. **Type-size cascade** — making every pointer 4-byte changes
+   `get_var_size`/`is32ty` (line ~5346/6122) results for TY_PCHAR/PINT/PVOID/
+   PPCHAR/PPVOID/PSTRUCT and array decay; that cascades into struct layouts
+   (`struct_sizes`), array element sizes, parameter sizes (`ppv_offsets`
+   line ~670 sums later-param sizes), local frame offsets (`slot_off16`),
+   and every fleet applet's DATA layout. Pointer arrays become 4-byte
+   elements. This is the core invasiveness: it cannot be opt-in per
+   expression, only per compile (a `-n`-style near-pointer escape flag would
+   be required to keep pinned goldens, doubling the pointer codegen paths).
+3. **Address materialization** — `emit_addr_global` (line ~5448) emits
+   `lda #(_name & $ffff)` (16-bit DBR offset); a 24-bit default needs the
+   bank byte too (an `a:` LONG operand -> RT_LONG reloc, which asm816 already
+   supports for code operands via `rr_long`, line ~2143). `&local` must
+   produce bank 0 + fp offset instead of the `ora #$8000` tag.
+4. **Deref/store helpers** — the `cpx #$C000` tag decode is replaced by
+   bank-aware long-indirect access; the D210 `hlp_text_far` helpers
+   (`_fderef_word` etc., A=offset X=bank, `[dp]`) are the pattern, but they
+   are currently only emitted for explicit `__far` types (`used_far`).
+5. **libc/crt0** — every wrapper's pointer args become two words
+   (`farcalls.inc` SA* macros double for pointer args); `__sread`/`__swrite`
+   tag checks become bank-word checks; `crt0` `_argvt` becomes 4-byte
+   entries and `build_argv` stores bank words. Kernel COP ABI can stay
+   unchanged (wrappers set DBR from the bank word before the COP).
+6. **Headroom** — cc816 has 12,041 B free at `$C000` (D218). Carrying both
+   pointer codegen paths (default far + `-n` near escape) plus 32-bit
+   materialization is estimated +2-4 KB; the 8,192 B gate may trigger the
+   `func_names` (2 KB) / `src_buf` (4 KB) MEM_FREAD/MEM_FWRITE offload.
+   Must be measured on the first flip draft.
+
+**Empirical `__far` (D210 opt-in) parity findings (D219 probe):**
+- Global `__far` declarations compile but the emitted DATA cell uses
+  `.dword 0`; asm816 `ds_dot_dword` (line ~1058) does NOT set `rr_long`, so
+  `.dword _sym` records a WORD-typed reloc while writing 4 bytes — the bank
+  bytes stay literal zeros and are never collected for `li_patch` rebasing.
+  **Prerequisite (small):** set `rr_long` around `record_rel` in
+  `ds_dot_dword` (mirroring the JSL/JMPL sites at lines ~4669/4697); the
+  reloc record format ([off u16][ref u16][type u8], addends read from the
+  site stream) already matches what ld816 `es_reloc` reads for LONG types
+  (rd16 addend + rd8 bank addend), and ld816's D215 DATA LONG collection +
+  kernel `li_patch` then rebase the bank byte with no further changes.
+- Near-to-far assignment (`fp = &g;`) compiles but emits wrong bank logic
+  (`cmp #$8000` -> bank $FFFF/$0000; image pointers need the runtime image
+  bank, e.g. DBR/PHB, not 0). Far-pointer value materialization is
+  otherwise undocumented — no C construct currently yields a usable `__far`
+  pointer, which is why the opt-in path has zero test coverage.
+- `__far` has no test input anywhere (grep-verified); struct definitions
+  spanning multiple lines fail to parse (single-line form untested here).
+- Near global address initializers (`int *ref = &sentinel;`,
+  `char *msg = "Q";` — `egd_address`/`egd_string_ptr`, lines ~1707/1752)
+  **already work under the D218 far-call default**: probe compiled,
+  assembled, linked (far crt0, freestanding) and ran R=42; t05ck.c coverage
+  was previously `-n`-pinned only. D219 lands a committed guard for this in
+  `tests/input/t07farsingle.c` (t07farlibc boot C, far single-bank +
+  type-3 patch list).
+
+**Handoff 15 entry plan (priced prerequisites, in order):**
+1. asm816: set `rr_long` in `ds_dot_dword` so `.dword _sym` emits an
+   RT_LONG_DAT reloc (bank addend byte read from the site). Verify JSL
+   patching (D214) is untouched; re-run t07farlibc boots C/D.
+2. cc816: `egd_address` accepts TY_FARPTR and emits `.dword _name` for
+   `__far T *p = &g;` global initializers; add a t07farlibc boot verifying
+   the DATA bank byte is collected (D215) and rebased by `li_patch` at load
+   (boot D pattern). This creates the first producer for the D215 DATA LONG
+   path and the first usable `__far` value materialization.
+3. Design + implement far-pointer value materialization for expressions
+   (near->far conversion with runtime bank from DBR/PHB; far-heap descriptor
+   loads via MEM_FREAD), with tests; fix or remove the broken near->far
+   assignment bank logic found in D219.
+4. Only then scope the default flip itself: per-compile near-pointer escape
+   flag (goldens), type-size cascade, materialization, helpers, libc/crt0
+   wrapper args, fleet DATA layouts, headroom measurement against the
+   8,192 B gate (func_names/src_buf offload if triggered).

@@ -2,6 +2,10 @@ int helper(int x) {
     return x + 1;
 }
 
+int sentinel = 42;
+int *ref = &sentinel;
+char *msg = "Q";
+
 int main(int ac, char **av) {
     char *p;
     int i;
@@ -13,6 +17,8 @@ int main(int ac, char **av) {
         p = av[1];
         if (p[0] != 120) return 6;      /* 'x' */
     }
+    if (*ref != 42) return 7;           /* D219: global address initializers */
+    if (msg[0] != 81) return 8;         /* 'Q' — far-default DATA relocs */
     i = 0;
     do {
         i = i + 1;
