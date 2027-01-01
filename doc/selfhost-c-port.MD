@@ -1,11 +1,13 @@
 # C Self-Hosting Bridge — layout, diagnosis, and differential harness (D223)
 
-Status: **bridge verified ready for the first port (cpp)**. This note records
+Status: **milestone 1 done — cpp.c port at byte-parity with the oracle
+(D224, section 7)**; promotion gate not yet passed (`SKIP_C_WIP` still
+reserves ` cpp `, the .asm oracle remains `/bin/cpp`). This note records
 the Phase 4 close-out follow-up diagnosis (PR #140 / D222 context), the
-smallest cpp fix applied, the syscall needs analysis, and the exact
-source-layout + differential-harness plan for porting cpp first, then
-ld816, then cc816. Default pointers stay near/tagged; nothing here flips
-the 24-bit default (shelved per D222).
+smallest cpp fix applied, the syscall needs analysis, the exact
+source-layout + differential-harness plan, and the milestone-1 result
+for porting cpp first, then ld816, then cc816. Default pointers stay
+near/tagged; nothing here flips the 24-bit default (shelved per D222).
 
 ## 1. Diagnosis: "cpp rejects unistd.h" — not reproducible; one real defect fixed
 
@@ -155,3 +157,66 @@ Changed: `src/applets/cpp.asm` (D223 diagnostic only), this document,
 console bytes byte-exact), t05cpp (+stream), t07farheap, t07farlibc.
 Not changed: default pointer ABI, MEM_FREAD/MEM_FWRITE, P_FBASE/P_FLEN,
 exit_sweep, ld816/cc816 sources.
+
+## 7. Milestone 1 result (D224): cpp.c at byte-parity with the oracle
+
+Delivered: `src/applets/cpp.c` (the port), `src/applets/cpp_far.asm`
+(`far_init`/`far_read`/`far_write` COP wrappers, the t07farheap.asm
+pattern), and `tools/host/diffcpp.js` (self-contained harness: builds
+`build/cppc.x65` on-target, then runs a 21-case differential against
+`build/cpp.x65`). `SKIP_C_WIP` still reserves ` cpp ` — the .asm oracle
+remains `/bin/cpp`; nothing is promoted yet.
+
+**Result:** `build/cppc.x65` tlen 33,541 B (15,611 B free at `$C000`;
+macro bodies in the far heap at `index*256`, include-frame saves at
+24576 + level*1024 — one MEM_SBRK bank holds both). All 21 differential
+cases byte-exact (output files, exit codes, stderr): C/ASM/GEN dialects,
+`-I`/`-D`/`-U` (attached and separate), `"..."`/`<...>` includes,
+nested includes, missing-include diagnostic, nesting-depth diagnostic
+with path:line, line-too-long diagnostic with line number, `#error`,
+unknown/uppercase directives, redefinition/`#undef`/empty-body/`#pragma`
+quirks, CRLF input, default output name + extension dialect inference,
+input==output clobber, missing input, usage, the t05cpp fixture, and
+**self-processing** (both cpps on `src/applets/cpp.c` itself, and on
+`cpp_far.asm` in ASM dialect with `-D__FAR_CALLS`).
+
+**Oracle bug found and fixed (D224, `src/applets/cpp.asm`):** any `-U`
+flag hung the oracle — `apply_undef_arg`'s `aua_done_8` is reached with
+M=1 (8-bit A) on both loop-exit paths, but the assembler's static state
+there is M=0 (the loop body's `rep #$30`), so `lda #0` assembled as a
+3-byte immediate that executes as 2 bytes + `BRK` (00), vectoring into
+the kernel and parking in a `BRA *` loop. One-line fix: `sep #$20` at
+`aua_done_8` (the sibling `crt_empty` already carries its own). cpp tlen
+22,515 -> 22,516 B. Latent forever because nothing used `-U`; found by
+the differential (case 16) and fixed with the owner's okay. t05cpp
+(+stream) re-verified byte-exact after the fix.
+
+**Constraints discovered (future porters, all confirmed on-target):**
+- `ld816` MAX_SYM=64 exported symbols per link, and cc816 `.global`-exports
+  every function definition: with `cpp_far.asm` (3) and the pulled
+  syscallfar members (21 exports) a single C file must stay at <= 40
+  functions — cpp.c is 38, with single-call-site helpers inlined.
+- cc816 MAX_SRC=4096: each function definition's *source text* must stay
+  under ~4 KB (declaration replay buffer) — `parse_args` is split out of
+  `main` for this reason.
+- char arrays are byte-packed (`.res N`), int arrays word-packed; string
+  literals can be long (the 90-char usage message compiles fine, despite
+  cc816(1)'s 30-char note).
+- `src/applets/cpp_far.asm` must stay out of build.sh's host ca65 applet
+  loop (`SKIP_WIP` now lists it): its `farcalls.inc` `%ifdef` directives
+  exist only in the on-target cpp+asm816 pipeline.
+- Keep the oracle's RTC macro names out of cpp.c entirely (even comments):
+  the oracle defines them at startup and expands them everywhere, so
+  self-processing would diverge (deferred gap, below).
+
+**Deferred gaps (milestone 1, documented in cpp.c's header):** RTC
+predefined macros (date/time/timestamp) are not defined by the port; `-m`
+is parsed but line markers are not emitted. Both are visible only when
+the input uses them; the differential corpus avoids them by design.
+
+**Promotion gate (unchanged from section 5):** the C port may replace
+the .asm oracle only after the deferred gaps are closed or explicitly
+accepted AND the standard suite stays green with `cppc` installed as
+`/bin/cpp`. Until then both ship: oracle as `/bin/cpp`, port built on
+demand by `node tools/host/diffcpp.js` (~15-20 min emulated; not a CI
+test).

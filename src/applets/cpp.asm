@@ -789,6 +789,10 @@ aua_cp:
         iny
         bra aua_cp
 aua_done_8:
+        sep #$20                ; D224: both loop-exit paths arrive with M=1
+                                ; (sep #$20 at aua_cp top); without this the
+                                ; static assembly emits a 3-byte lda #0 that
+                                ; executes as 2 bytes + BRK (wild jump)
         lda #0
         sta tok_name,y
         rep #$30

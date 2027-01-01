@@ -4483,3 +4483,61 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   this path.
 - Files: src/applets/cpp.asm (do_include/fatal_diag/msg_inc_noent/
   inc_noent), doc/selfhost-c-port.MD (new), src/LEDGER.md.
+
+## D224 — C self-hosting milestone 1: cpp.c port at byte-parity + oracle -U hang fix (2027-01-01)
+
+- Symptom: (a) no C port of cpp existed; (b) differential case 16 hung
+  the .asm oracle on any `-U` flag (machine parked in a kernel `BRA *`
+  loop, no diagnostic).
+- Root cause (b): `apply_undef_arg`'s `aua_done_8` is reached with M=1
+  (8-bit A) on both loop-exit paths (`sep #$20` at `aua_cp` top), but the
+  assembler's static flag state at that label is M=0 (the loop body's
+  `rep #$30`), so `lda #0` assembled as a 3-byte immediate that executes
+  as a 2-byte load + `BRK` (the third byte 00) — a wild vector into
+  kernel data. Latent because nothing ever passed `-U`.
+- Fix (b): one `sep #$20` at `aua_done_8` (the sibling `crt_empty`
+  already carries its own), making static and runtime flag state agree.
+  cpp tlen 22,515 -> 22,516 B (26,636 B free at $C000). Fixed with the
+  owner's okay (nothing uses -U yet). Regression: differential case 16
+  plus t05cpp/t05cpp-stream byte-exact re-run.
+- Milestone 1 (a): `src/applets/cpp.c` — a function-for-function C port
+  of cpp.asm semantics (quirks included: verbatim macro-body emission
+  without re-scan, empty `#define` body -> "1", lowercase-only directive
+  keywords, `\r` skipped, unconditional extra newline after each consumed
+  directive in C dialect, `-D` always appending a fresh slot, include
+  frames saving the full 1 KiB input buffer, oracle diagnostics/exit
+  codes). Macro bodies live in the far heap (`index*256`) and include
+  frames at 24576+level*1024 via `src/applets/cpp_far.asm`
+  (`far_init`/`far_read`/`far_write`, the t07farheap.asm pattern); one
+  MEM_SBRK bank holds both. Builds on-target to `build/cppc.x65`:
+  tlen 33,541 B, 15,611 B free at $C000.
+- Differential: `tools/host/diffcpp.js` (self-contained; builds cppc.x65
+  then compares oracle vs port on 21 cases — outputs, exit codes,
+  stderr). ALL 21 byte-exact: C/ASM/GEN dialects, -I/-D/-U attached and
+  separate, quote/angle includes, nested includes, missing-include and
+  nesting-depth and line-too-long diagnostics (path:line / line number),
+  #error, unknown/uppercase directives, redefinition/#undef/empty-body/
+  #pragma quirks, CRLF, default output name + extension inference,
+  clobber, missing input, usage, t05cpp fixture, and self-processing of
+  cpp.c and cpp_far.asm. Not a CI test (~15-20 min emulated; lives in
+  tools/host).
+- Porter constraints confirmed on-target: ld816 MAX_SYM=64 exported
+  symbols/link and cc816 .global-exports every function (cpp.c stays at
+  38 functions with cpp_far's 3 + syscallfar's 21); cc816 MAX_SRC=4096
+  per-declaration source replay (parse_args split out of main); char
+  arrays byte-packed, long string literals OK; cpp_far.asm excluded from
+  build.sh's host ca65 applet loop via SKIP_WIP (its farcalls.inc
+  %ifdef directives are on-target-cpp only).
+- Deferred gaps (documented in cpp.c header + doc/selfhost-c-port.MD
+  section 7): RTC predefined macros not defined by the port (keep those
+  names out of cpp.c entirely — the oracle expands them everywhere,
+  including comments); `-m` parsed but markers not emitted. Promotion
+  gate unchanged: SKIP_C_WIP still reserves " cpp ", the .asm oracle
+  remains /bin/cpp.
+- Regression: tools/host/diffcpp.js 21/21; t05cpp (+stream) console
+  703 bytes byte-exact; t07farheap, t07farlibc, t06ed, t06capp, t09fmt,
+  t05cc all PASS with the fixed oracle.
+- Files: src/applets/cpp.c (new), src/applets/cpp_far.asm (new),
+  src/applets/cpp.asm (aua_done_8 sep #$20), tools/host/build.sh
+  (SKIP_WIP lists cpp_far), tools/host/diffcpp.js (new),
+  doc/selfhost-c-port.MD (section 7), src/LEDGER.md.
