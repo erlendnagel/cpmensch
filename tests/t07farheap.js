@@ -12,6 +12,10 @@
  *     (cc816 pa_star_look/pa_star_eq, D221)
  *   - __far char *msg = "Q" string-literal initializer: .dword _str0 ->
  *     asm816 LONG reloc -> ld816 D215 DATA collection -> kernel li_patch
+ *   - far struct member access fpt->x/fpt->y read+write through a
+ *     __far struct point * (D222 dogfood; guards the D221 packed-aux fix —
+ *     point is struct index 1, so a dropped aux would fail the member
+ *     lookup at compile time)
  *   - a C-side far-heap descriptor producer: far_heap() wraps MEM_SBRK and
  *     returns the P_FBASE/P_FLEN descriptor as a __far cell [off][bank];
  *     far_write/far_read wrap MEM_FWRITE/MEM_FREAD (image<->far-heap bounce)
@@ -158,4 +162,4 @@ if (failures) {
   console.log(`t07farheap: FAIL (${failures} checks)`);
   process.exit(1);
 }
-console.log("t07farheap: PASS (far *p = v stores, string-literal far initializer, MEM_FREAD/WRITE C producer, exit_sweep clean)");
+console.log("t07farheap: PASS (far *p = v stores, far struct p->m, string-literal far initializer, MEM_FREAD/WRITE C producer, exit_sweep clean)");
