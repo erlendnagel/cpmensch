@@ -148,6 +148,9 @@ result in `A`.
 * A `-F` image links `crt0` built with `cpp -D__FAR_CALLS` (it then calls
   `_main` via `jsl`), its `cc816 -F` objects, and `/lib/syscallfar.a65`;
   `ld816` refuses to mix far-call and near-call objects in one image.
+  **D213:** the link must be position-fixed multi-bank (`ld816 @N ...`);
+  far-tagged single-bank links are rejected because `JSL` encodes absolute
+  target banks while single-bank images are runtime-relocated.
 * Multi-bank `-F` images keep each module's DATA in its own bank: modules with
   static data (crt0, `string.asm`) must share the entry bank (DBR at entry =
   entry bank), while the data-less syscall wrappers may live in other banks.

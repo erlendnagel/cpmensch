@@ -3969,6 +3969,46 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   still cannot address other banks (4.4b flips the default ABI); shell
   external command lines are capped at 62 bytes (pre-existing).
 
+## D213 — Phase 4.4b: default far-call flip root-caused and DEFERRED; ld816 far single-bank guard (2027-01-01, PR #121)
+
+- Symptom: flipping `cc816`'s default to far calls (JSL/RTL, `_fp+6`) made
+  every single-bank C applet hang/crash at runtime (kernel fatal halt after
+  executing garbage), while 2-bank `@N` far images ran fine.
+- Root cause: `JSL` encodes an ABSOLUTE target bank (link-time bank 0 for a
+  legacy single-bank link), but the kernel loads single-bank images into a
+  runtime-ALLOCATED bank — each far call jumped into kernel bank 0. Proven
+  by patching the JSL bank bytes of a crashing binary to the actual load
+  bank (found by scanning memory for the image signature): the same binary
+  then ran correctly (t06capp printed "boot", returned 42). Multi-bank
+  images are unaffected because `ld816` patches operand bank bytes to
+  absolute hardware banks.
+- Decision: the default stays near calls (`jsr`/`rts`, `_fp+5`); `-F`
+  remains opt-in and valid only for position-fixed multi-bank `@N` links.
+  All default-flip edits (cc816.asm start/detect_far, build-c-applet*.js,
+  build-make.js, build.sh, src/MAKEFILE, t06stackptr.js pins) were reverted;
+  `cc816` rebuilds byte-identical to pre-4.4b (verified by cmp).
+- Fix shipped instead: `ld816` rejects far-tagged (mode bit 10) single-bank
+  links at emission with "ld816: JSL-call objects need a position-fixed
+  multi-bank (@bank) link" (exit 2) instead of silently emitting crashing
+  images, and sets mode-word bit 10 in the output `.x65` header when any
+  input module carries the far-call tag (kernel ignores the bit today).
+  Near single-bank output stays byte-identical (verified by cmp); ld816
+  tlen 7,285 -> 7,391 B (41,761 B free at $C000).
+- Headroom gate: cc816 tlen 37,082 B = 12,070 B free at $C000 (>= 8,192 B
+  threshold) — func_names/src_buf offload NOT triggered, stays deferred.
+- Verification: `tools/host/build.sh` once (fleet + self-hosted make/grep
+  rebuilt, sd.img fsck clean); t05cc, t05cpp(+stream), t06ed, t06lswc,
+  t09fmt, t08host, t06stackptr, t06arg, t06syscall all PASS; new
+  `tests/t07farlibc.js` PASS (boot A: on-target `cc816 -F` 2-bank libc
+  pipeline incl. cross-bank JSL _swrite/_sopen/_sgetwd, mode bit 10
+  advertised; boot B: direct boot + exit_sweep MEMBIT baseline equality =
+  zero leaked banks; boot C: far single-bank link rejected with the new
+  error + exit 2).
+- Unblock paths for the default flip (Phase 4.5 candidates, see
+  doc/phase4-jsl-24bit-abi.MD addendum): (a) fleet moves to position-fixed
+  multi-bank `@N` links, or (b) kernel load-time JSL bank-byte patching via
+  an ld816-emitted TLV patch list. The 24-bit pointer default (4.4c) is not
+  blocked (far pointers carry the bank in data, not in instructions).
 ## Shell command line capacity (follow-up to D212)
 
 - The shell's actual command limit is 61 bytes before and after expansion:
