@@ -3697,3 +3697,24 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   against the single-boot-produced build/ed.x65 (33,000,000 steps).
   `./rebuild.sh` and the remaining emulator acceptance suite were not
   run under the standing AI-credit limit.
+
+## D204 — Brief §4/§12/§16 calling convention corrected to shipped ABI (2027-01-01, PR #110)
+
+- Symptom: the design brief's ABI section contradicted the shipped
+  compiler and `doc/cc816.MD`: it specified right-to-left argument
+  push, 32-bit returns with the high word in A, and struct returns via
+  a hidden pointer argument.
+- Root cause: the brief was written before rev A codegen settled and
+  never reconciled with the implementation.
+- Fix: docs-only correction. §4 now states left-to-right evaluation
+  and push (`pha`, struct args word-by-word in reverse), caller
+  cleanup via `S`, 16-bit return in A, 32-bit return A = low word /
+  X = high word, struct-by-value returns unsupported, callee saves
+  `_fp` with parameters at `_fp+5` upward and locals negative, and
+  names `doc/cc816.MD` as the authoritative reference. §12 (asm
+  interop) and §16 (ABI contract tests) updated to match. Evidence:
+  `doc/cc816.MD` TARGET ABI, `cc816.asm:442`/`:4689`, `crt0.asm:8`,
+  `sysio.asm` S-relative argument loads.
+- Verification: grep shows no remaining "right-to-left" / "high word
+  in A" / "hidden pointer" in the brief; diff reviewed against
+  `doc/cc816.MD`. Docs-only; no tests run.

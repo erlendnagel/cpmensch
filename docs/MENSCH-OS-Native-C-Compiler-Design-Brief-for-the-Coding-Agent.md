@@ -91,20 +91,25 @@ single 64 KB bank, addressed via DBR/PBR within that bank. Therefore:
 | --- | --- | --- | --- |
 | char | 1 | 1 | signed by default (`-unsigned-char` toggles) |
 | short, int | 2 | 2 | int = 16 bits is the ABI (§10a) |
-| long | 2×2 | 2 | little-endian pairs, A:X style |
+| long | 2×2 | 2 | little-endian pairs; in registers A = low word, X = high word |
 | pointer | 2 | 2 | tagged near, per §3 |
 | struct/union | packed per member | max member align | arrays row-major; `sizeof` computed at compile time |
 
 **Calling convention** (keep it boring and uniform; the optimizer, not
 the compiler, may specialize later):
 
-- Args pushed right-to-left; caller cleans (K&R-style C89 semantics, so
-  old-style prototypes work without callee-scan logic).
-- Return: 16-bit in A, 32-bit in A:X (high word in A), struct returns
-  via hidden pointer arg (caller passes return slot), `void` returns
-  nothing.
-- Callee saves: none (X/Y/A are caller-saved); frame via a pushed
-  direct-page-resident frame pointer.
+- Args evaluated left-to-right and pushed (`pha`, 16-bit words; struct
+  arguments pushed word-by-word in reverse); caller cleans up after
+  `jsr` by adjusting `S` (K&R-style C89 semantics, so old-style
+  prototypes work without callee-scan logic).
+- Return: 16-bit in A, 32-bit in A (low word) and X (high word);
+  `void` returns nothing. Struct-by-value returns are not supported
+  (struct parameters pass by value on the stack).
+- Callee saves `_fp` (direct-page cell), sets `_fp = S` and allocates
+  the frame; parameters at positive offsets from `_fp` starting at
+  `+5` (last parameter at `+5`, earlier ones higher), locals at
+  negative offsets. Nothing else is callee-saved (X/Y/A caller-saved).
+  Authoritative reference: `doc/cc816.MD` (TARGET ABI & RUNTIME).
 - All functions entered in `REP #$30` state and leave it that way
   (§10c's hidden-B rule applies to compiler output too: if the compiler
   ever emits SEP, the function re-establishes REP #$30 before every
@@ -286,8 +291,9 @@ Not an afterthought: the §10a runtime, drivers, and the sheet's hot
 loops live in `.s` files linked beside C. The contract for `.s`
 functions callable from C:
 
-- Same calling convention as §4 verbatim (args right-to-left on stack,
-  A / A:X return, REP #$30 on entry and exit, Y may be clobbered).
+- Same calling convention as §4 verbatim (args left-to-right on stack,
+  A / A:X return with A = low word, REP #$30 on entry and exit,
+  Y may be clobbered).
 - Underscored label = extern-visible; plain labels stay local.
 - Header contract: each hand-written routine gets a C prototype in the
   matching header (`int16_t mul16(int16_t, int16_t);`) so the compiler
@@ -360,7 +366,8 @@ Write these down or the coding agent will pick differently per function:
    available on this machine).
 5. **ABI contract tests**: crt0 + link conventions validated by one
    mixed C/asm program per calling-convention fact (16-bit return,
-   32-bit A:X return, struct-return via hidden pointer, Y-clobber).
+   32-bit A(low)/X(high) return, left-to-right arg push with caller
+   cleanup, Y-clobber).
 
 ## 17. Build priorities
 
