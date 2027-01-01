@@ -4141,3 +4141,49 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Manual drivers left in /tmp/p45: repro.js (dup-label repro/analyzer),
   fleet.js, bootB.js (per-file -F compile+assemble with step budget),
   bootA.js (pre-fix near cmp), runext.js.
+
+## D217 — Kernel lost argc/argv for type-2/type-3 images (K_P10/K_P11 are fs_read scratch); far-ed runtime blocker cleared (2027-01-01, PR #126)
+
+- Symptom: far-call (`-F`) images booted and ran, but `main(argc, argv)`
+  always saw argc=0 and a garbage argv — every file-argument invocation of
+  a far applet failed (far ed: `file: (none)`, `?range`/`?file` errors)
+  while stdin-only sessions matched the near golden exactly. Minimal
+  repro: `int main(int ac, char **av) { return ac; }` compiled `-F`,
+  linked single-bank, run as `f x` returned 0 (near control: 2).
+- Root cause: `k_new` saved argv/argc in K_P10/K_P11 across load_image
+  (K_L8/K_L9 die inside it, ledger D18), but K_P10/K_P11 are fs_read
+  scratch: `li_patch` (TLV type-3) and the type-2 bank-blob reader both
+  set K_P11 = offset high word before `jsr fs_read`. Every type-2/type-3
+  image therefore reached the load epilogue with K_P11=0 → DP $10 argc=0,
+  start-frame Y=0, argv copy loop skipped. Plain single-bank near images
+  never executed those reads, which is why only far/multi-bank images
+  were affected. (cc816's far frame layout itself was verified correct:
+  argv at _fp+6, argc at _fp+8, matching crt0's push order.)
+- Fix: argv/argc now live in dedicated statics LI_SARGV ($0D46) /
+  LI_SARGC ($0D48) — the same pattern as all other LI_* load state —
+  saved at k_new entry, restored to K_L8/K_L9 in the load epilogue, and
+  zeroed in boot_spawn. li_patch / the type-2 reader keep using K_P11
+  per the fs_read interface; no caller-visible ABI change.
+- Verification: scratch diag (far + near, 0/1/2 args): far argc 1/2/3 and
+  argv[1][0]='x' (was 0/0/0 and 194=0xC2, crt0's first opcode byte read
+  through a null av[1]); near unchanged 1/2/3. Type-2 multi-bank link
+  (`ld816 @2 c.o @3 a.o`) with args: 1/2/3. t06ed with the far ed binary
+  (tlen 30,227 B, 18,925 B free at $C000; +970 B over near) PASS — the
+  runtime blocker for the default-flip is cleared and ed -F fits the
+  bank-0 cap. t07farlibc 4 boots PASS incl. the new guard:
+  tests/input/t07farsingle.c now takes `(int ac, char **av)`, requires
+  ac in {1,2} with av[0] non-empty (av[1]=='x' when ac==2), and boot C
+  runs both `f` and `f x` (R=42, R2=42). Regressions: t05cc, t05cpp
+  (+stream), t05asm, t05ld, t06arg, t06capp, t06ed, t06lswc, t06stackptr,
+  t06syscall, t02capacity, t08host, t09fmt PASS.
+- Flip status: blockers (2) far-branch duplicate labels and (3) ed far
+  size + argv runtime are now RESOLVED. Remaining before landing the
+  default JSL/RTL flip: (1) wire `-n` into the byte-exact golden tests
+  and build scripts (default builds need crt0 with `-D__FAR_CALLS` +
+  /lib/syscallfar.a65; test pipelines that drive their own cc816/crt0/
+  ld816 sequences must be updated or pinned `-n`), and (4) 24-bit
+  pointer codegen default — separate handoff.
+- Files: src/kernel/kmain.asm (LI_SARGV/LI_SARGC cells, k_new save, load
+  epilogue restore, boot_spawn zero), src/kernel/boot.bin (rebuilt),
+  tests/input/t07farsingle.c, tests/t07farlibc.js (boot C second run +
+  R2 check).
