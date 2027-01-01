@@ -127,6 +127,31 @@ All kernel routines are invoked using the 65816 `cop #SIG` instruction in 16-bit
 
 The kernel executes `COP` handlers with `DBR = 0` and `D = KDP ($0200)`, saving and restoring the caller's `DBR` and `DP` across the call.
 
+### C Wrapper Library (`/lib/syscall.a65` and `/lib/syscallfar.a65`)
+C programs call the kernel through the `__s*` wrappers in `src/libc/sysio.asm`,
+`syspath.asm`, `sysdir.asm`, `sysproc.asm` (plus `string.asm` for `_strlen`),
+archived as `/lib/syscall.a65`. Each wrapper reads its word arguments from the
+stack (`lda N,s`), passes them to the `cop` in registers/DP, and returns the
+result in `A`.
+
+* **Near build (default):** `cpp -x asm -I /include` + `asm816`; wrappers use
+  `jsr`/`rts` and read arguments at their JSR-frame offsets.
+* **Far-call build (`-F` images):** the same sources preprocessed with
+  `cpp -D__FAR_CALLS` produce `/lib/syscallfar.a65`. `src/include/farcalls.inc`
+  (D212) maps every macro to the far form: `FRET` becomes `rtl`, `FFAR` emits
+  `.farcalls` (o65 mode bit 10, so `ld816` rejects mixed images), and the
+  `SA3`/`SA5`/`SA7`/`SA8`/`SA131` offset macros shift each stack-argument read
+  up by one byte. `JSL` pushes a 3-byte return (`pcl,pch,pbr`) where `JSR`
+  pushes 2, so only the extra `pbr` byte moves the arguments; stack allocs,
+  boundary bytes and S-relative pointer arithmetic are unaffected and need no
+  prologue. Far objects are the same size as near objects.
+* A `-F` image links `crt0` built with `cpp -D__FAR_CALLS` (it then calls
+  `_main` via `jsl`), its `cc816 -F` objects, and `/lib/syscallfar.a65`;
+  `ld816` refuses to mix far-call and near-call objects in one image.
+* Multi-bank `-F` images keep each module's DATA in its own bank: modules with
+  static data (crt0, `string.asm`) must share the entry bank (DBR at entry =
+  entry bank), while the data-less syscall wrappers may live in other banks.
+
 ---
 
 ## KERNEL `COP` REFERENCE

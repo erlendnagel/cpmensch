@@ -4,28 +4,30 @@
         .smart on
         .segment "CODE"
         .include "syscalls.inc"
+        .include "farcalls.inc"
+        FFAR
         .global __sctl, __sreaddir, __sstat, __sgetwd
 
 __sctl:
-        lda 3,s
+        lda SA3,s
         tay
-        lda 5,s
+        lda SA5,s
         cop #IO_CTL
         bcs ctl_error
-        rts
+        FRET
 ctl_error:
         jmp dir_error
 
 ; A directory entry is 32 bytes; EOF leaves the destination unchanged.
 __sreaddir:
-        lda 5,s
+        lda SA5,s
         ldy #3
         cop #IO_CTL
         bcs sreaddir_error
         cmp #0
         beq dir_done
         sta $02
-        lda 3,s
+        lda SA3,s
         tay
         tdc
         clc
@@ -44,17 +46,17 @@ dir_copy:
         bne dir_copy
         lda $02
 dir_done:
-        rts
+        FRET
 sreaddir_error:
         jmp dir_error
 
 __sstat:
-        lda 5,s
+        lda SA5,s
         ldy #10
         cop #IO_CTL
         bcs sstat_error
         sta $02
-        lda 3,s
+        lda SA3,s
         tay
         tdc
         clc
@@ -72,7 +74,7 @@ stat_copy:
         dec $04
         bne stat_copy
         lda $02
-        rts
+        FRET
 sstat_error:
         jmp dir_error
 
@@ -95,7 +97,7 @@ __sgetwd:
         cop #IO_GETWD
         bcs cwd_error
         sta $02
-        lda 131,s
+        lda SA131,s
         tay
         tsc
         inc a
@@ -122,7 +124,7 @@ cwd_return:
         adc #128
         tcs
         txa
-        rts
+        FRET
 dir_error:
         lda #$ffff
-        rts
+        FRET

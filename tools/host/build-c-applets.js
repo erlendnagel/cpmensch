@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 "use strict";
 
-// Single-boot on-target builder for lib/syscall.a65 and the C applets.
+// Single-boot on-target builder for lib/syscall.a65, lib/syscallfar.a65 and
+// the C applets. syscallfar.a65 is the same four modules preprocessed with
+// -D__FAR_CALLS (farcalls.inc: rtl returns, .farcalls tag, +1 stack-argument
+// offsets) so cc816 -F images can link the C library; near applets keep
+// syscall.a65.
 //
 // Replaces the per-applet emulator boots of build-c-applet.js plus the
 // separate build-syscall.js boot: all stale artifacts are produced in ONE
@@ -76,6 +80,7 @@ for (const [name, number] of requiredSyscalls) {
 // ---- cache keys ----------------------------------------------------------
 const syscallInputs = ["src/libc/sysio.asm", "src/libc/syspath.asm",
   "src/libc/sysdir.asm", "src/libc/sysproc.asm", "src/include/syscalls.inc",
+  "src/include/farcalls.inc",
   "build/asm816.x65", "build/cpp.x65", "build/ar.x65"];
 for (const f of syscallInputs) {
   if (!fs.existsSync(path.join(root, f))) fail(`missing ${f}; run the host stage first`);
@@ -89,10 +94,11 @@ const appletCommon = ["src/libc/crt0.asm", "src/include/errno.h",
   "build/cpp.x65", "build/ld816.x65"];
 
 // ---- cache lookup --------------------------------------------------------
-let syscallData = cache.load(syscallKey, ["syscall.a65"]);
+let syscallData = cache.load(syscallKey, ["syscall.a65", "syscallfar.a65"]);
 const syscallBuilt = !syscallData;
 if (syscallData) {
   fs.writeFileSync(path.join(root, "build/syscall.a65"), syscallData["syscall.a65"]);
+  fs.writeFileSync(path.join(root, "build/syscallfar.a65"), syscallData["syscallfar.a65"]);
 }
 const todo = [];
 for (const a of applets) {
@@ -128,6 +134,7 @@ try {
     "include/buf.h=src/include/buf.h", "include/buf.c=src/include/buf.c",
     "include/syscalls.h=src/include/syscalls.h",
     "include/syscalls.inc=src/include/syscalls.inc",
+    "include/farcalls.inc=src/include/farcalls.inc",
   ];
 
   if (!syscallData) {
@@ -139,9 +146,19 @@ try {
       "if cpp -x asm -I /include -o p.i p.asm {asm816 < p.i > p.o;}", "echo P$?",
       "if cpp -x asm -I /include -o d.i d.asm {asm816 < d.i > d.o;}", "echo D$?",
       "if cpp -x asm -I /include -o r.i r.asm {asm816 < r.i > r.o;}", "echo R$?",
+      "cpp -x asm -D__FAR_CALLS -I /include -o i.f i.asm", "echo IF$?",
+      "asm816 < i.f > i.far", "echo IG$?",
+      "cpp -x asm -D__FAR_CALLS -I /include -o p.f p.asm", "echo PF$?",
+      "asm816 < p.f > p.far", "echo PG$?",
+      "cpp -x asm -D__FAR_CALLS -I /include -o d.f d.asm", "echo DF$?",
+      "asm816 < d.f > d.far", "echo DG$?",
+      "cpp -x asm -D__FAR_CALLS -I /include -o r.f r.asm", "echo RF$?",
+      "asm816 < r.f > r.far", "echo RG$?",
       "cd /tmp", "echo C$?",
-      "ar c /lib/syscall.a65 i.o p.o d.o r.o", "echo A$?");
-    expect.push("I0", "P0", "D0", "R0", "C0", "A0");
+      "ar c /lib/syscall.a65 i.o p.o d.o r.o", "echo A$?",
+      "ar c /lib/syscallfar.a65 i.far p.far d.far r.far", "echo AF$?");
+    expect.push("I0", "P0", "D0", "R0",
+      "IF0", "IG0", "PF0", "PG0", "DF0", "DG0", "RF0", "RG0", "C0", "A0", "AF0");
   } else {
     pack.push("lib/syscall.a65=build/syscall.a65");
   }
@@ -163,6 +180,11 @@ try {
 
   const cmd = path.join(work, "build.cmd");
   const image = path.join(work, "build.img");
+  for (const l of lines) {
+    if (l.length > 62) {
+      fail(`command line exceeds the shell's 62-byte limit (sh.asm expbuf cap): '${l}'`);
+    }
+  }
   fs.writeFileSync(cmd, lines.join("\n"));
   pack.push(`tmp/build.cmd=${cmd}`);
   execFileSync("python3", ["tools/host/mksd.py", image, "8192", ...pack],
@@ -189,9 +211,11 @@ try {
   }
 
   if (!syscallData) {
-    syscallData = { "syscall.a65": readFile(m.ch.sd, "/lib/syscall.a65") };
+    syscallData = { "syscall.a65": readFile(m.ch.sd, "/lib/syscall.a65"),
+      "syscallfar.a65": readFile(m.ch.sd, "/lib/syscallfar.a65") };
     cache.store(syscallKey, syscallData);
     fs.writeFileSync(path.join(root, "build/syscall.a65"), syscallData["syscall.a65"]);
+    fs.writeFileSync(path.join(root, "build/syscallfar.a65"), syscallData["syscallfar.a65"]);
   }
   for (const a of todo) {
     const data = readFile(m.ch.sd, `/tmp/${a.name}.x65`);
