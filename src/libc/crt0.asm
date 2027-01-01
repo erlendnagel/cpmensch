@@ -8,6 +8,10 @@
 ; DBR-relative, so crt0 relocates them into _argbuf (image bank) and builds
 ; _argvt (word pointers), then calls main(argc, argv) with the cc816 word-arg
 ; ABI (argc pushed first -> fp+7, argv -> fp+5).
+; D210 (Phase 4.3): build with -D __FAR_CALLS (cpp) for a far-call image:
+; main is then called with JSL and reads its params at _fp+6 base (argc ->
+; fp+8, argv -> fp+6); the .farcalls directive tags the object so ld816
+; accepts it only alongside other far-call modules.
 
         .setcpu "65816"
         .p816
@@ -28,7 +32,12 @@ crt0:
         pha                     ; arg1: argc
         lda #(_argvt & $ffff)
         pha                     ; arg2: argv (relocated table)
+%ifdef __FAR_CALLS
+        .farcalls               ; D210: tag object as far-call convention
+        jsl _main               ; A = main's return value (params at _fp+6)
+%else
         jsr _main               ; A = main's return value
+%endif
         tax
         tsc
         clc

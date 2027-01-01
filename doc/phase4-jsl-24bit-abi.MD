@@ -201,3 +201,20 @@ Shipped in the 4.1 change (see `src/LEDGER.md` D208):
   Phase 3.x far-heap (MEM_FREAD/MEM_FWRITE, P_FBASE/P_FLEN, exit_sweep)
   is untouched; cc816 pointer ABI and the `_fp+5` frame base are unchanged
   (4.3/4.4 work).
+
+## Addendum: Phase 4.3 implemented (opt-in `__far` + far-call mode)
+
+- `cc816 -F` emits uniform `jsl`/`rtl` C calls with the parameter frame base
+  at `_fp+6`; the default remains `jsr`/`rts` at `_fp+5` (4.4 flips it).
+  Objects are tagged via the `.farcalls` directive -> o65 mode-word bit 10
+  (`asm816`); `ld816` rejects images mixing tagged and untagged modules.
+- `cc816` accepts the `__far` qualifier -> `TY_FARPTR`, a 4-byte
+  `[offset u16][bank u16]` cell (the `P_FBASE<<16|offset` descriptor layout),
+  with `[dp]`-based deref/store helpers that never mutate `DBR`, `p->m`
+  read/write, and normalized byte-granular `p +/- n` (offset wrap carries
+  into the bank word). Near/tagged pointers are unchanged; with the flag off,
+  near-only output is byte-identical to pre-4.3 (verified differentially).
+- Verified on-target: a 2-bank image (crt0+main in bank 2, helper in bank 3)
+  boots under the 4.2 loader and exercises far reads/writes, `p->m`, a
+  bank-crossing `*(q+2)` wrap read, a cross-bank `jsl`/`rtl` call, and
+  `exit_sweep` teardown of the whole run.
