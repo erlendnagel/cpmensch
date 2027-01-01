@@ -4587,7 +4587,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Files: tools/host/diffcpp.js (additive cases 22-24),
   doc/selfhost-c-port.MD (section 8), src/LEDGER.md.
 
-## D226 — C self-hosting milestone 2: ld816.c port at byte-parity with the .asm oracle (2027-01-01)
+## D226 — C self-hosting milestone 2: ld816.c port at byte-parity with the .asm oracle (2027-01-01, PR #146)
 
 - Task: implement and differentially test src/applets/ld816.c against
   the .asm ld816 oracle (doc/selfhost-c-port.MD section 8 scope), per
