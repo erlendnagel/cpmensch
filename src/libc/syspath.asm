@@ -4,17 +4,19 @@
         .smart on
         .segment "CODE"
         .include "syscalls.inc"
+        .include "farcalls.inc"
+        FFAR
         .global __sopen, __sopenf, __schdir, __sunlink, __smkdir, __srmdir, __sspawn, __sspawnv
 
 __sopen:
         lda #1
         sta $06
-        lda 3,s
+        lda SA3,s
         bra path_open
 __sopenf:
-        lda 3,s
+        lda SA3,s
         sta $06
-        lda 5,s
+        lda SA5,s
 path_open:
         sta $04
         tsc
@@ -35,27 +37,27 @@ path_open:
 __schdir:
         lda #76
         sta $06
-        lda 3,s
+        lda SA3,s
         bra path_modify
 __sunlink:
         lda #4
         sta $06
-        lda 3,s
+        lda SA3,s
         bra path_modify
 __smkdir:
         lda #5
         sta $06
-        lda 3,s
+        lda SA3,s
         bra path_modify
 __srmdir:
         lda #6
         sta $06
-        lda 3,s
+        lda SA3,s
         bra path_modify
 __sspawn:
         lda #0
         sta $06
-        lda 3,s
+        lda SA3,s
 path_modify:
         sta $04
         tsc
@@ -101,7 +103,7 @@ path_return:
         adc #128
         tcs
         txa
-        rts
+        FRET
 
 ; A = image-bank source, stack contains a 128-byte bank-zero destination.
 path_copy:
@@ -137,7 +139,7 @@ path_done:
 ; The kernel expects a DP-relative table and strings, so save and restore
 ; the caller's cwd/argv area while the synchronous PROC_NEW runs.
 __sspawnv:
-        lda 3,s
+        lda SA3,s
         cmp #17
         bcc spawn_valid
         sep #$20
@@ -145,12 +147,12 @@ __sspawnv:
         sta $00
         rep #$30
         lda #$ffff
-        rts
+        FRET
 spawn_valid:
         sta $1c
-        lda 5,s
+        lda SA5,s
         sta $1a
-        lda 7,s
+        lda SA7,s
         sta $18
         tsc
         sec
@@ -247,7 +249,7 @@ spawn_load:
         adc #272
         tcs
         txa
-        rts
+        FRET
 spawn_backup_ptr:
         tsc
         clc

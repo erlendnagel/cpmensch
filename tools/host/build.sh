@@ -471,7 +471,8 @@ asm816 < /tmp/a.s > /tmp/a.o65
 echo A$?
 ar t /lib/syscall.a65 > /tmp/syslist
 echo S$?
-asm816 < /src/libc_string.asm > /tmp/t.o65
+cpp -x asm -I /include -o /tmp/ts.s /src/libc_string.asm
+asm816 < /tmp/ts.s > /tmp/t.o65
 echo T$?
 cpp -x asm -I /include -o /tmp/crt0.s /src/libc_crt0.asm
 asm816 < /tmp/crt0.s > /tmp/c.o65
@@ -561,7 +562,7 @@ for a in src/libc/*.asm; do
   [ -f "$a" ] || continue
   LIBC="$LIBC src/libc_$(basename "$a")=$a"
 done
-python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=build/syscall.a65" "include/errno.h=src/include/errno.h" "include/unistd.h=src/include/unistd.h" "include/fcntl.h=src/include/fcntl.h" "include/syscalls.h=src/include/syscalls.h" "include/syscalls.inc=src/include/syscalls.inc" "include/heap.h=src/include/heap.h" "include/heap.c=src/include/heap.c" "include/buf.h=src/include/buf.h" "include/buf.c=src/include/buf.c" "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
+python3 tools/host/mksd.py build/sd.img 16384 $APPLETS $SRCS "lib/syscall.a65=build/syscall.a65" "lib/syscallfar.a65=build/syscallfar.a65" "include/errno.h=src/include/errno.h" "include/unistd.h=src/include/unistd.h" "include/fcntl.h=src/include/fcntl.h" "include/syscalls.h=src/include/syscalls.h" "include/syscalls.inc=src/include/syscalls.inc" "include/farcalls.inc=src/include/farcalls.inc" "include/heap.h=src/include/heap.h" "include/heap.c=src/include/heap.c" "include/buf.h=src/include/buf.h" "include/buf.c=src/include/buf.c" "etc/rc.cmd=build/rc.cmd" "bin/t.rc=build/t.rc" "tmp/t05.asm=tests/input/t05asm.asm" \
   "tmp/t05err.asm=tests/input/t05err.asm" \
   "tmp/t05dup.asm=tests/input/t05dup.asm" \
   "tmp/t05rng.asm=tests/input/t05rng.asm" \
