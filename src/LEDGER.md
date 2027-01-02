@@ -4808,7 +4808,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   (26 cases, chunked boots), doc/selfhost-c-port.MD (D229 result
   section), src/LEDGER.md.
 
-## D230 — Host C shim for cc816.c/ld816.c + low-credit emulator failure distiller (2027-01-02, PR #NNN)
+## D230 — Host C shim for cc816.c/ld816.c + low-credit emulator failure distiller (2027-01-02, PR #150)
 
 - Task: add a fast host-side inner loop before Slice C, with ASan/UBSan
   runners for the real C applet sources and a compact failure-log protocol;
