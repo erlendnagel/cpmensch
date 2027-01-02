@@ -4689,3 +4689,66 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   golden refreshes needed; t05struct.c compiles/links cleanly.
 - Files: src/applets/cc816.asm, doc/cc816.MD (char type entry),
   doc/selfhost-c-port.MD (section 10), src/LEDGER.md.
+
+## D228 — C self-hosting milestone 3: cc816.c vertical slice + partition analysis + diffcc.js (2027-01-01, PR #148)
+
+- Task: scope and start the src/applets/cc816.c self-hosting port
+  (final tool in doc/selfhost-c-port.MD), keeping cc816.asm (D227 true
+  8-bit char) as the oracle; inventory/partition, vertical slice,
+  differential harness; no rebuild.sh loops; oracle and -n golden
+  parity preserved.
+- Inventory (doc/selfhost-c-port.MD section 11): cc816.asm is 9,788
+  lines / 249,813 B with 186 distinct JSR-target routines, 12,339 B of
+  .res tables (src_buf 4,096, func_names 2,048, memb_names 2,048,
+  var_names 1,024, ...) and ~5,410 B of emit/helper text constants
+  (as_* ~1,568, hlp_text 1,291, hlp_text32 2,551); oracle tlen 38,826 B
+  (10,326 B free at $C000). Partition tension: ld816 MAX_SYM=64 leaves
+  roughly 38-46 exported functions for the whole port (syscallfar
+  members + crt0 exports included) vs 186 oracle routines, while
+  MAX_SRC=4096 caps each function definition at ~4 KB source — so the
+  port is staged (A: slice, B: expressions/locals/calls, C: char/
+  arrays/pointers, D: globals/strings, E: structs/control flow, F:
+  32-bit long likely descoped) and the full port will need multi-bank
+  @N linking (C expansion 1.5x-4x observed on cpp.c/ld816.c puts it
+  over the $C000 bank-0 cap even after far-heap offload of the big
+  tables). MAX_MOD=8 allows <= 4-5 cc816.c modules; ld816 NAME_CAP=12
+  caps export names at 11 chars.
+- Vertical slice (src/applets/cc816.c, 21 functions): reads fd 0,
+  emits fd 1, diagnostics fd 2; grammar `int name(void) { return
+  <decimal 0..32767>; }` plus empty-body definitions, multiple
+  definitions per file, `-n` near flag vs default far mode (.farcalls +
+  rtl), syntax errors exit 1. Emitter mirrors the oracle's fragments
+  (header, .global/_name:, _fp prologue, lda #imm/tax/leave/txa/ret,
+  fall-off-end leave + lda #$0000 + ret, trailing _fp/_tmp_rhs/
+  _tmp_rem/_sw_val DATA cells); runtime helper routines are not yet
+  emitted (nothing in the slice references them).
+- Oracle bug found and worked around (oracle unchanged): a nested
+  subscript used as an index (`inbuf[st[S_POS]]`) miscompiles — the
+  inner subscript clobbers the shared sub_ty/expr_ty cell so the outer
+  load takes the INNER array's element type (scale-2 _deref_word
+  instead of scale-1 _deref_char for a char array). Same clobber class
+  as D227's pa_arr_as store-side fix, on the pp_sub load path. Found
+  by dumping the generated .s on-target (tok[i] with a local index
+  compiles correctly; inbuf[st[S_POS]] does not). Workaround: copy the
+  index to a plain local first. Pointer arithmetic is unscaled and
+  unaffected. Documented in cc816.c's header and doc section 11; the
+  full port must keep the pattern or fix pp_sub in a dedicated oracle
+  PR.
+- Build: `node tools/host/build-c-applets.js cc816c=src/applets/cc816.c`
+  (single on-target boot, content-hash cached) -> build/cc816c.x65
+  tlen 10,956 B, 38,196 B free at $C000 (8,192 B gate PASS), mode
+  0x8e00. SKIP_C_WIP unchanged — the .asm oracle stays /bin/cc816.
+- Harness: tools/host/diffcc.js — behavioral differential (compile +
+  assemble + link + run both compilers' outputs, compare compile/run
+  exit codes; NOT .s byte-parity, which a from-scratch port cannot
+  match). Initial matrix 8/8 PASS: returns 42/7/1000/32767 (shell $?
+  truncates to 8 bits identically for both), multiple definitions,
+  fall-off-end 0, -n near mode 255, two syntax-error programs (both
+  exit 1). Deferred: char trunc/zero-extend (stage C), struct members
+  (stage E), expressions/calls/locals (stage B).
+- Regressions: diffcpp.js 24/24, diffld.js 19/19, t07farheap,
+  t07farlibc, t05cpp, t05cpp-stream, t05cc (-n pinned) all PASS.
+- Files: src/applets/cc816.c (new), tools/host/diffcc.js (new),
+  tools/host/build.sh (SKIP_C_WIP += cc816: WIP C port ships as source
+  only, .asm oracle stays /bin/cc816 — same convention as cpp.c/ld816.c),
+  doc/selfhost-c-port.MD (section 11 + D228 result), src/LEDGER.md.
