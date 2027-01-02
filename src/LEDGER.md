@@ -4807,3 +4807,49 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Files: src/applets/cc816.c (Slice B rewrite), tools/host/diffcc.js
   (26 cases, chunked boots), doc/selfhost-c-port.MD (D229 result
   section), src/LEDGER.md.
+
+## D230 — Host C shim for cc816.c/ld816.c + low-credit emulator failure distiller (2027-01-02, PR #150)
+
+- Task: add a fast host-side inner loop before Slice C, with ASan/UBSan
+  runners for the real C applet sources and a compact failure-log protocol;
+  no Slice C features, target ABI changes, rebuild.sh loops, or emulator
+  runs. Rebased onto merged PR #149 (D229 Slice B) before verification.
+- `tools/host/shim/compat65816.h`: defines `cpm_int`/`cpm_uint` as 16-bit
+  and `cpm_long`/`cpm_ulong` as 32-bit, checks 8-bit char and type widths,
+  and records MAX_MOD=8, MAX_SYM=64, MAX_VARS=64, NAME_CAP=12, MAX_SRC=4096,
+  CPM_PATCH_CAP=1024, and bank ceilings. The applet sources are included
+  unchanged; runners rename only their entry points and supply Slice B
+  parser prototypes required by host C type checking.
+- `tools/host/shim/syscall_shim.c`: implements memory-backed fd 0/1/2,
+  host-file `_sopen`/`_sopenf`/`_sread`/`_swrite`/`_sseek`/`_sclose`,
+  `_serrno`/`_syield`/`_sexit`, far_init/far_read/far_write with bounds
+  checks, relocation-width stubs, fatal-exit capture, and open-fd/far-block
+  leak counters. EOF-after-seek and target flag mapping are handled without
+  changing target syscall code.
+- `tools/host/shim/shim_cc816_main.c`: nine checks covering Slice A-subset
+  tokens and buffer/MAX_VARS budgets, far and `-n` emission, syntax-error
+  exit, and leaks; also compiles and passes against merged Slice B.
+  `tools/host/shim/shim_ld816_main.c`: eleven checks covering bank-0 $C000
+  acceptance/overflow, MAX_SYM rejection and registration, patch-list cap,
+  far-heap/read/write and release counters, and reloc widths.
+- `tools/host/shim/run_tests.sh` builds both runners with
+  `-fsanitize=address,undefined -funsigned-char`; `tests/t08shim.js` exposes
+  the suite through the existing host-test glob. `node tests/t08shim.js`
+  passes all 20 checks plus the synthetic distiller check. CLI smoke tests
+  and the default `.artifacts/emu_fail/latest.summary` path also pass.
+- `tools/host/distill_emu_fail.py`: reads a raw log or stdin, writes the
+  default `latest.summary` atomically, caps output at 60 lines, extracts
+  failure/event/tail lines and optional cpu/pc/last-opcodes fields, and
+  recognizes unimplemented-opcode diagnostics. `.gitignore` excludes
+  `.artifacts/` and raw `*.emu_fail.raw`/`*.emu_fail.log` dumps.
+- Workflow documentation: `doc/selfhost-c-port.MD` section 12 records the
+  host-shim inner loop -> one targeted external emulator gate -> distilled
+  summary protocol. `AGENTS.md` records max one retry per hypothesis and no
+  blind re-runs. No target source, golden, MEM_FREAD/MEM_FWRITE, P_FBASE/
+  P_FLEN, li_patch, exit_sweep, or `-n` behavior changed.
+- Files: `.gitignore`, `AGENTS.md`, `doc/selfhost-c-port.MD`,
+  `tests/t08shim.js`, `tools/host/distill_emu_fail.py`,
+  `tools/host/shim/compat65816.h`, `tools/host/shim/syscall_shim.c`,
+  `tools/host/shim/shim_cc816_main.c`,
+  `tools/host/shim/shim_ld816_main.c`, `tools/host/shim/run_tests.sh`,
+  `src/LEDGER.md`.
