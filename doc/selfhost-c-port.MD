@@ -580,3 +580,68 @@ assignment-as-expression, signed-overflow-correct compares.
 **Files:** src/applets/cc816.c (Slice B rewrite), tools/host/
 diffcc.js (26 cases, chunked boots), doc/selfhost-c-port.MD (this
 section), src/LEDGER.md (D229).
+
+## 12. Host shim and low-credit failure protocol (D230)
+
+**Purpose:** give `cc816.c` and `ld816.c` a fast inner edit loop without
+spending emulator boots on every parser or bounds-check edit. This is test
+infrastructure only: it adds no Slice C language features and does not
+replace the `.asm` oracles, the differential harnesses, or the target build.
+
+**Host shim:** `tools/host/shim/compat65816.h` models target `int` as a
+16-bit type, checks 8-bit `char` and 32-bit `long` widths, and records the
+`MAX_MOD=8`, `MAX_SYM=64`, `MAX_VARS=64`, `NAME_CAP=12`, `MAX_SRC=4096`,
+and 1,024-entry patch-list caps. The runners include the real applet C
+sources without editing them; entry points are renamed, and the cc816 runner
+supplies the Slice B parser prototypes needed by host C's stricter type
+checking. `syscall_shim.c` supplies memory-backed standard I/O, host-file
+descriptors, far-heap read/write stubs, relocation-width instrumentation,
+fatal-exit capture, and descriptor / far-block leak counters. Host pointers
+are scaffolding, not a model of the target's tagged 16-bit pointer layout;
+target parity still requires the emulator gate.
+
+Run the complete fast suite with:
+
+```sh
+sh tools/host/shim/run_tests.sh
+# or, through the host-test discovery used by rebuild.sh:
+node tests/t08shim.js
+```
+
+The script compiles both runners with `-fsanitize=address,undefined` and
+`-funsigned-char`, then runs the cc816 Slice A-subset token/budget, far/near
+emission, syntax-error, ld816 bank-0 `$C000`, `MAX_SYM`, patch-list,
+far-heap, reloc-stub, and leak checks. The same suite passes against the
+merged Slice B source (PR #149). It also checks the distiller with a
+synthetic raw log. Generated runners and logs stay in ignored `.artifacts/`;
+no emulator is started.
+
+**Two-tier workflow:**
+
+1. **Inner loop:** edit one hypothesis, run `sh tools/host/shim/run_tests.sh`,
+   and fix the first sanitizer or boundary failure before considering an
+   emulator run.
+2. **External gate:** when target behavior is involved, run one targeted
+   existing harness, capture its raw output once, and distill a failure
+   instead of repeatedly rerunning the full emulator suite:
+
+```sh
+mkdir -p .artifacts/emu_fail
+if node tools/host/diffld.js --diff-only > .artifacts/emu_fail/latest.raw 2>&1; then
+    echo "diffld: PASS"
+else
+    python3 tools/host/distill_emu_fail.py .artifacts/emu_fail/latest.raw
+    cat .artifacts/emu_fail/latest.summary
+fi
+```
+
+`tools/host/distill_emu_fail.py` accepts a raw file or stdin and writes
+`.artifacts/emu_fail/latest.summary` by default. The summary is capped at
+60 lines and contains failure/event lines plus a short tail; when present,
+it also extracts `cpu:`, `pc:`, and `last-opcodes:` fields (including the
+emulator's `unimplemented opcode ... at ...` diagnostic). Use `--output` for
+another destination, `--stdout` to print the summary, and `--max-lines` to
+lower the cap. Raw logs, temporary summaries, and shim binaries are ignored
+by git. **Allow at most one retry per hypothesis: record the hypothesis and
+result, change one variable, and never blindly re-run an unchanged failing
+command.**

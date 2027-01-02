@@ -1,2 +1,5 @@
 build/
 __pycache__/
+.artifacts/
+*.emu_fail.raw
+*.emu_fail.log
