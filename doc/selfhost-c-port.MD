@@ -728,3 +728,82 @@ later slices and potentially multi-bank linking described in section 11.
 `tools/host/shim/cc816_protos.h`,
 `tools/host/shim/shim_cc816_main.c`, `tests/t08shim.js`, this document,
 and `src/LEDGER.md` D231.
+
+## 14. Slice D result (D232): literals, pooling, and initializers
+
+**Scope delivered in `src/applets/cc816.c`:** string and character
+literals; `\n`, `\t`, `\0`, `\"`, and `\\` escapes (unknown escapes decode
+to the escaped character, matching the oracle); a 32-entry deduplicating
+string pool; global and local scalar, pointer, and array initializers;
+constant global expressions with unary `+`/`-`, `+`, `-`, `*`, and
+parentheses; global address initializers; and char-array string
+initializers. The lexer accepts 127 decoded string bytes and rejects the
+128th. Pool comparison uses saved raw source positions and decoded bytes,
+including embedded NULs. Array initializers support trailing commas,
+zero-fill, exact-fit strings, odd-sized global char-array padding, and
+rejection of excess elements. Far and `-n` output modes are covered.
+
+The oracle emits a fresh record for every literal and does not deduplicate.
+Pool pointer-equality cases are therefore `sliceOnly` differential cases;
+common cases retain syntax accepted by both compilers. Existing oracle
+fixtures for strings and initializers were not changed.
+
+**Headroom first, then Slice D:** commit `23687f3` reclaimed shared scratch
+state, folded small paths, and packed token/reserved storage before the
+feature work. That checkpoint had 41 definitions + 13 syscall exports =
+**54/64 MAX_SYM**, 50 globals + 7 maximum local slots = **57/64 MAX_VARS**,
+and 39,748 B total image size with **9,404 B free**.
+
+The final Slice D image has 49 definitions + 13 syscall exports =
+**62/64 MAX_SYM**, and the same **57/64 MAX_VARS** estimate. `cc816c.x65`
+has mode **0x8a00**, tlen **40,694 B**, dlen/blen zero, and **8,458 B free
+at $C000**, passing the 8,192 B gate with **266 B margin**. Slice C was
+40,767 B / 8,385 B free, so the final Slice D image is 73 B smaller and
+has 73 B more free space. Relative to the headroom checkpoint, Slice D
+adds 946 B. The first top-level declaration is at byte **1,840**, the
+worst raw declaration gap is **3,068 B**, the tail is 1,483 B, and the
+maximum source line is 121 bytes.
+
+**Size and ABI controls:** direct truthiness/difference tests, branch
+inversion, sign-bit tests, shared scratch cells, and the shared `emit_num`
+path reduce oracle expansion without changing generated output. Non-zero
+`!(a-b)` was measured to be larger and was not used. The WIP `cc816c`
+executable itself is built with `-n`, near crt0, and `/lib/syscall.a65` to
+fit the gate; `-f` was also built but left the image over the gate. This
+changes only the compiler binary's own ABI. Its input programs still
+default to far `JSL`/`RTL`, and their own `-n` option still selects
+`JSR`/`RTS`. Other C applets retain the default far build. The
+`build-c-applets.js` cache key includes the per-applet mode.
+
+**Host verification:** `node tests/t08shim.js` passes static definition,
+global/local-slot, export, prototype, name-truncation, ASCII,
+forbidden-construct, nested-subscript, and source-window checks, followed
+by ASan/UBSan runners: **38 cc816 checks + 11 ld816 checks**. The focused
+Slice D checks cover escapes, empty and embedded-NUL dedup, string-array
+fill/padding and excess rejection, 127/128-byte bounds, and 32/33-entry
+pool bounds. `CC816_X65=build/cc816c.x65 node tests/t08shim.js` also
+validates the x65 header, required near mode, and image gate. A host-only
+byte comparison of the saved pre-optimization and final compilers was
+identical on all 54 differential inputs.
+
+**Target verification:** the final canonical build completed in
+1,695,000,000 steps and produced SHA-256
+`c1148a797d584277643e49e50ed63696104502b79b3cdeafdecfcd01c9aa1993`.
+`tools/host/diffcc.js --diff-only` passes **54/54** cases with `GROUP=5`
+and the 3,800-byte script guard. Regressions pass sequentially: diffld
+**19/19**, diffcpp **24/24**, t07farheap, t07farlibc, t05cpp, t05cpp-stream,
+and pinned t05cc (**990 console bytes byte-exact**). The final build's
+distilled status is `no-failure-marker`.
+
+`cc816.asm`, existing goldens, `MEM_FREAD`/`MEM_FWRITE`, `P_FBASE`/
+`P_FLEN`, `li_patch`, and `exit_sweep` were not changed. Deferred input
+features remain structs/typedef, 32-bit long, void functions,
+pointer-to-pointer/far-pointer types, bare `return;`, empty `for` parts,
+assignment-as-expression, and signed-overflow-correct compares. Full
+self-hosting still requires later slices and potentially multi-bank
+linking as described in section 11.
+
+**Files:** `src/applets/cc816.c`, `tools/host/build-c-applets.js`,
+`tools/host/diffcc.js`, `tools/host/shim/cc816_protos.h`,
+`tools/host/shim/shim_cc816_main.c`, `tests/t08shim.js`, this document,
+and `src/LEDGER.md` D232.

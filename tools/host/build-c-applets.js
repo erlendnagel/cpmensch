@@ -7,9 +7,11 @@
 // offsets) so far-call images can link the C library; near archives remain
 // for -n-pinned test pipelines.
 //
-// D218: cc816's default call ABI is far (JSL/RTL), so every applet here is
-// compiled with the default (far) convention and linked against the far crt0
-// (-D__FAR_CALLS) plus /lib/syscallfar.a65.
+// D218: cc816's default call ABI is far (JSL/RTL), so applets use the far
+// convention, far crt0 (-D__FAR_CALLS) and /lib/syscallfar.a65 by default.
+// D232: the cc816c WIP compiler binary itself uses -n and the near crt0 /
+// /lib/syscall.a65 to fit the $C000 gate. Its input programs still default
+// to far JSL/RTL unless their own command line selects -n.
 //
 // Replaces the per-applet emulator boots of build-c-applet.js plus the
 // separate build-syscall.js boot: all stale artifacts are produced in ONE
@@ -47,7 +49,7 @@ const applets = [];
 for (const arg of process.argv.slice(2)) {
   const m = arg.match(/^([a-z0-9]+)=(.+)$/);
   if (!m) fail(`bad argument '${arg}' (want name=src.c)`);
-  applets.push({ name: m[1], src: m[2] });
+  applets.push({ name: m[1], src: m[2], near: m[1] === "cc816c" });
 }
 if (!applets.length) fail("no applets given");
 
@@ -106,7 +108,7 @@ if (syscallData) {
 const todo = [];
 for (const a of applets) {
   a.key = cache.hashInputs([a.src, ...appletCommon],
-    [BUILD_VERSION, "far", syscallKey]);
+    [BUILD_VERSION, a.near ? "near" : "far", syscallKey]);
   const hit = cache.load(a.key, [`${a.name}.x65`]);
   if (hit) {
     fs.writeFileSync(path.join(root, `build/${a.name}.x65`), hit[`${a.name}.x65`]);
@@ -163,22 +165,28 @@ try {
     expect.push("I0", "P0", "D0", "R0",
       "IF0", "IG0", "PF0", "PG0", "DF0", "DG0", "RF0", "RG0", "C0", "A0", "AF0");
   } else {
-    pack.push("lib/syscallfar.a65=build/syscallfar.a65");
+    pack.push("lib/syscall.a65=build/syscall.a65",
+      "lib/syscallfar.a65=build/syscallfar.a65");
   }
 
-  // crt0 is shared by every applet link; assemble the far variant once per
-  // boot (D218: default far-call images need the -D__FAR_CALLS crt0).
+  // Assemble both crt0 variants once per boot for the per-applet call mode.
   lines.push("cd /tmp",
     "cpp -x asm -D__FAR_CALLS -I /include -o c.s /src/crt0.asm",
-    "asm816 < c.s > c.o", "echo Y$?");
-  expect.push("Y0");
+    "asm816 < c.s > c.o", "echo Y$?",
+    "cpp -x asm -I /include -o n.s /src/crt0.asm",
+    "asm816 < n.s > n.o", "echo N$?");
+  expect.push("Y0", "N0");
 
   for (const a of todo) {
+    const compile = a.near ? "cc816 -n < /tmp/i.i > /tmp/i.s"
+      : "cc816 < /tmp/i.i > /tmp/i.s";
+    const crt0 = a.near ? "/tmp/n.o" : "/tmp/c.o";
+    const library = a.near ? "/lib/syscall.a65" : "/lib/syscallfar.a65";
     pack.push(`src/${a.name}.c=${a.src}`);
     lines.push(`cpp -x c -I /include -o /tmp/i.i /src/${a.name}.c`, `echo P${a.name}$?`,
-      "cc816 < /tmp/i.i > /tmp/i.s", `echo C${a.name}$?`,
+      compile, `echo C${a.name}$?`,
       "asm816 < /tmp/i.s > /tmp/i.o", `echo A${a.name}$?`,
-      `ld816 /tmp/c.o /tmp/i.o /lib/syscallfar.a65 > /tmp/${a.name}.x65`, `echo L${a.name}$?`);
+      `ld816 ${crt0} /tmp/i.o ${library} > /tmp/${a.name}.x65`, `echo L${a.name}$?`);
     expect.push(`P${a.name}0`, `C${a.name}0`, `A${a.name}0`, `L${a.name}0`);
   }
   lines.push("echo CBUILDEND", "");
