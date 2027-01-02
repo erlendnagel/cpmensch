@@ -4908,7 +4908,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tools/host/shim/cc816_protos.h, tools/host/shim/shim_cc816_main.c,
   tests/t08shim.js, doc/selfhost-c-port.MD section 13, src/LEDGER.md.
 
-## D232 — cc816.c Slice D: string literals, pooling, and initializers (2027-01-02, PR #XXX)
+## D232 — cc816.c Slice D: string literals, pooling, and initializers (2027-01-02, PR #153)
 
 - Task: reclaim MAX_SYM/MAX_VARS/$C000 headroom first, then add Slice D
   without raising MAX_SYM=64, MAX_VARS=64, or MAX_SRC=4096. Kept the
