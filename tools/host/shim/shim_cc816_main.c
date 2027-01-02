@@ -42,13 +42,18 @@ static void cc816_reset_state(void)
     g_fnret = 0;
     g_frame = 0;
     g_useptr = 0;
+    g_ai_idx = 0;
+    g_ai_ty = 0;
+    g_ai_gl = 0;
+    g_ai_count = 0;
+    g_ai_pos = 0;
+    g_ai_run = 0;
     memset(inbuf, 0, sizeof(inbuf));
     memset(tok, 0, STR_CAP + 1);
     memset(numbuf, 0, sizeof(numbuf));
     memset(var_names, 0, sizeof(var_names));
     memset(var_offs, 0, sizeof(var_offs));
     memset(var_ty, 0, sizeof(var_ty));
-    memset(var_glob, 0, sizeof(var_glob));
     memset(pname, 0, sizeof(pname));
 }
 
@@ -145,7 +150,7 @@ static void cc816_self_test(void)
     cc816_check(rc == 0, "token stream");
     cc816_check(sizeof(inbuf) == 1024 && sizeof(tok) == 352 && STR_CAP == 127,
                 "input and string buffer caps");
-    cc816_check(sizeof(var_names) == 1024 && sizeof(var_offs) / sizeof(var_offs[0]) == 64,
+    cc816_check(sizeof(var_names) == 1024 && sizeof(var_offs) / sizeof(var_offs[0]) == 96,
                 "variable table caps");
     cc816_check(FRAME_CAP == 64, "frame cap");
 
@@ -204,6 +209,49 @@ static void cc816_self_test(void)
     cc816_check(rc == 0, "15-character variable name");
     rc = cc816_run("int abcdefghijklmnop; int main(void) { return 0; }\n", 0);
     cc816_check(rc != 0, "16-character variable name rejection");
+
+    rc = cc816_run("int main(void) { char *p; p = \"A\\n\\t\\\"\\\\\\0\"; return p[4]; }\n", 0);
+    cc816_check(rc == 0 && cc816_out("_str0:\n .byte 65,10,9,34,92,0,0\n"), "string escape decoding");
+    rc = cc816_run("int main(void) { char *p; char *q; p = \"\"; q = \"\"; return p == q; }\n", 0);
+    cc816_check(rc == 0 && cc816_out("_str0:\n .byte 0\n") && !cc816_out("_str1:\n"), "empty string pool dedup");
+    rc = cc816_run("int main(void) { char *p; char *q; p = \"a\\0b\"; q = \"a\\0c\"; return p == q; }\n", 0);
+    cc816_check(rc == 0 && cc816_out("_str0:\n .byte 97,0,98,0\n") && cc816_out("_str1:\n .byte 97,0,99,0\n"), "embedded NUL distinct strings");
+    rc = cc816_run("int main(void) { char *p; char *q; p = \"a\\0b\"; q = \"a\\0b\"; return p == q; }\n", 0);
+    cc816_check(rc == 0 && cc816_out("_str0:\n .byte 97,0,98,0\n") && !cc816_out("_str1:\n"), "embedded NUL pool dedup");
+    rc = cc816_run("char a[5] = \"Hi\"; int main(void) { return a[4]; }\n", 0);
+    cc816_check(rc == 0 && cc816_out("_a:\n .byte 72\n .byte 105\n .byte 0\n .byte 0\n .byte 0\n .byte 0\n"), "string array zero fill and padding");
+    rc = cc816_run("char a[2] = \"abc\"; int main(void) { return 0; }\n", 0);
+    cc816_check(rc != 0, "string array excess rejection");
+    source[0] = 0;
+    strcat(source, "int main(void) { char *p; p = \"");
+    for (i = 0; i < 127; i++) strcat(source, "x");
+    strcat(source, "\"; return p[126]; }\n");
+    rc = cc816_run(source, 0);
+    cc816_check(rc == 0, "127-byte string accepted");
+    source[0] = 0;
+    strcat(source, "int main(void) { char *p; p = \"");
+    for (i = 0; i < 128; i++) strcat(source, "x");
+    strcat(source, "\"; return 0; }\n");
+    rc = cc816_run(source, 0);
+    cc816_check(rc != 0, "128-byte string rejection");
+    source[0] = 0;
+    strcat(source, "int main(void) { char *p; ");
+    for (i = 0; i < 32; i++) {
+        sprintf(line, "p = \"s%d\"; ", i);
+        strcat(source, line);
+    }
+    strcat(source, "return 0; }\n");
+    rc = cc816_run(source, 0);
+    cc816_check(rc == 0 && cc816_out("_str31:\n"), "32-entry string pool accepted");
+    source[0] = 0;
+    strcat(source, "int main(void) { char *p; ");
+    for (i = 0; i < 33; i++) {
+        sprintf(line, "p = \"s%d\"; ", i);
+        strcat(source, line);
+    }
+    strcat(source, "return 0; }\n");
+    rc = cc816_run(source, 0);
+    cc816_check(rc != 0, "33-entry string pool rejection");
 
     source[0] = 0;
     for (i = 0; i < 65; i++) {

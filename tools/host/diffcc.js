@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* diffcc.js — D228-D231 behavioral differential harness: src/applets/cc816.c
+/* diffcc.js — D228-D232 behavioral differential harness: src/applets/cc816.c
  * (C port vertical slice, built on-target as build/cc816c.x65) vs the
  * src/applets/cc816.asm oracle (build/cc816.x65).
  *
@@ -11,11 +11,13 @@
  * codes. Syntax-error cases compare the compile exit codes only.
  *
  * Matrix: Slice A constants/errors, Slice B expressions/control flow/
- * calls, and Slice C globals, 8-bit char, arrays, and pointers. Most
+ * calls, Slice C globals/char/arrays/pointers, and Slice D literals,
+ * string pooling, and initializers. Most
  * cases compare both compilers. `sliceOnly` cases cover near `*p = v`,
  * which the oracle intentionally rejects; `cpp: true` routes both sides
  * through the real preprocessor first (including c-probeC-pipeline).
- * Structs, strings, and 32-bit long remain deferred.
+ * Structs and 32-bit long remain deferred. Pool dedup is intentional
+ * and therefore uses sliceOnly cases rather than changing oracle goldens.
  *
  * NOT auto-run by CI (lives in tools/host, not tests/). Run manually:
  *   node tools/host/diffcc.js              (build + diff)
@@ -83,6 +85,20 @@ const CASES = [
   { name: "c-probeC-pipeline", src: "/* pipeline comment */ int g; char c; int main(void) { int x; int *p; g = 2; c = 3; x = 4; p = &x; p[0] = *p + g; return *p + c; }\n", flag: "", cpp: true },
   { name: "c-star-assign-far", src: "int main(void) { int x; int *p; x = 4; p = &x; *p = *p + 3; return *p; }\n", flag: "", cpp: true, sliceOnly: 7 },
   { name: "c-star-assign-near", src: "int main(void) { int x; int *p; x = 4; p = &x; *p = *p + 3; return *p; }\n", flag: "-n", sliceOnly: 7 },
+  /* Slice D (D232): literals, pooling, and initializers. */
+  { name: "d-string-escapes", src: "int main(void) { char *p; char *q; char *r; p = \"A\\n\"; q = \"\\t\\\"\\\\\"; r = \"\"; return p[0] + p[1] + q[0] + q[1] + q[2] + r[0] + 'A'; }\n", flag: "" },
+  { name: "d-string-arrays", src: "char *m = \"A\\nB\"; char a[5] = \"Hi\"; char exact[3] = \"xyz\"; int main(void) { char text[3] = \"a\\t\"; return m[1] + a[1] + a[2] + exact[2] + text[1]; }\n", flag: "" },
+  { name: "d-global-array-init", src: "int g = (2 * 3) - 9; int a[3] = {2 * 2, 1 + 4,}; char r[3] = {65, 66, 67}; int main(void) { return g + a[0] + a[1] + a[2] + r[2]; }\n", flag: "" },
+  { name: "d-local-array-init", src: "int g = 2; int main(void) { int a[3] = {g + 4, 5,}; char b[3] = {1, 2, 3}; return a[0] + a[1] + a[2] + b[2]; }\n", flag: "" },
+  { name: "d-global-address", src: "int x = 42; int *p = &x; int main(void) { return *p; }\n", flag: "" },
+  { name: "d-pool-dedup", src: "int main(void) { char *p; char *q; p = \"same\"; q = \"same\"; if (p == q) return 7; return 9; }\n", flag: "", sliceOnly: 7 },
+  { name: "d-pool-dedup-near", src: "int main(void) { char *p; char *q; p = \"same\"; q = \"same\"; if (p == q) return 7; return 9; }\n", flag: "-n", sliceOnly: 7 },
+  { name: "d-pool-nul-distinct", src: "int main(void) { char *p; char *q; p = \"a\\0b\"; q = \"a\\0c\"; if (p == q) return 9; return 7; }\n", flag: "" },
+  { name: "d-bad-string128", src: "int main(void) { char *p; p = \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"; return 0; }\n", flag: "", expectFail: true },
+  { name: "d-bad-array-string", src: "char a[2] = \"abc\"; int main(void) { return 0; }\n", flag: "", expectFail: true },
+  { name: "d-bad-array-excess", src: "int a[2] = {1, 2, 3}; int main(void) { return 0; }\n", flag: "", expectFail: true },
+  { name: "d-bad-int-string", src: "int a[2] = \"x\"; int main(void) { return 0; }\n", flag: "", expectFail: true },
+  { name: "d-probeD-pipeline", src: "/* pipeline comment */ char *m = \"P\\n\"; int g = (2 * 3) - 9; int a[2] = {4, 5,}; int main(void) { char text[3] = \"o\\t\"; return m[0] + m[1] + g + a[0] + a[1] + text[0] + text[1]; }\n", flag: "", cpp: true },
 ];
 
 function boot(pack, scriptLines, doneMark, maxSteps) {

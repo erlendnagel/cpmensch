@@ -4907,3 +4907,45 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Files: src/applets/cc816.c, tools/host/diffcc.js,
   tools/host/shim/cc816_protos.h, tools/host/shim/shim_cc816_main.c,
   tests/t08shim.js, doc/selfhost-c-port.MD section 13, src/LEDGER.md.
+
+## D232 — cc816.c Slice D: string literals, pooling, and initializers (2027-01-02, PR #XXX)
+
+- Task: reclaim MAX_SYM/MAX_VARS/$C000 headroom first, then add Slice D
+  without raising MAX_SYM=64, MAX_VARS=64, or MAX_SRC=4096. Kept the
+  oracle, goldens, MEM_FREAD/MEM_FWRITE, P_FBASE/P_FLEN, li_patch,
+  exit_sweep, and input-program `-n` behavior unchanged.
+- Headroom checkpoint `23687f3`: 41 own + 13 syscall exports (54/64),
+  50 globals + 7 local slots (57/64), tlen 39,748 B and 9,404 B free.
+  Final Slice D: 49 own + 13 syscall exports (62/64), 57/64 MAX_VARS,
+  mode 0x8a00, tlen 40,694 B, **8,458 B free at $C000** (gate PASS, 266 B
+  margin). Slice C was 40,767 B / 8,385 B free: final delta -73 B image /
+  +73 B free. First declaration 1,840; worst gap 3,068; tail 1,483.
+- Language scope: string/char literals and escapes; 127-byte string cap;
+  32-entry decoded/deduplicating pool with embedded-NUL handling; global
+  and local scalar/pointer/array initializers; constant expressions and
+  global addresses; char-array string initialization, zero-fill, trailing
+  commas, exact fit, odd-size padding, and excess rejection. Oracle string
+  records are not deduplicated, so pool equality cases are sliceOnly.
+- New/extended compiler paths include `esc_ch`, `lex_lit`, `pool_str`,
+  `init_expr`, `emit_global_val`, `emit_local_store`, `parse_array_init`,
+  and shared `emit_num`, plus literal/declarator/global parsing in
+  `next_tok`, `parse_primary`, `decl_prefix`, `parse_decl`, `parse_global`,
+  and `main`. Direct branch tests, sign-bit tests, shared scratch state,
+  and numeric emit factoring reclaim the required image space.
+- `tools/host/build-c-applets.js`: only the WIP `cc816c` executable uses
+  `-n`, near crt0, and `/lib/syscall.a65`; its cache key records the mode.
+  Input programs still default to far JSL/RTL and retain their own `-n`.
+  Other applets remain far. `-f` was measured but did not meet the gate.
+- Host shim: prototypes synchronized; reset/state and string-pool bounds,
+  escape, dedup, array-init, MAX_SYM/MAX_VARS, and optional x65
+  mode/$C000 assertions added. `node tests/t08shim.js` passes 38 cc816 +
+  11 ld816 ASan/UBSan checks. Host byte comparison: 54/54 identical.
+- Target: canonical build passed in 1,695,000,000 steps; image SHA-256
+  c1148a797d584277643e49e50ed63696104502b79b3cdeafdecfcd01c9aa1993.
+  `diffcc.js` **54/54**, diffld **19/19**, diffcpp **24/24**, t07farheap,
+  t07farlibc, t05cpp, t05cpp-stream, and t05cc (**990 bytes byte-exact**)
+  all PASS sequentially. Distilled final build status: no-failure-marker.
+- Files: `src/applets/cc816.c`, `tools/host/build-c-applets.js`,
+  `tools/host/diffcc.js`, `tools/host/shim/cc816_protos.h`,
+  `tools/host/shim/shim_cc816_main.c`, `tests/t08shim.js`,
+  `doc/selfhost-c-port.MD` section 14, and `src/LEDGER.md`.

@@ -12,8 +12,12 @@ const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, 
 const fail = message => { throw new Error("t08shim static check: " + message); };
 const definitions = [...source.matchAll(/^(?:int|void)\s+([a-z_][a-z0-9_]*)\([^\n]*\)\s*\{/gm)];
 const globals = [...source.matchAll(/^(?:int|char)\s+([a-z_][a-z0-9_]*)(?:\[\d+\])?\s*(?:=|;)/gm)];
-if (definitions.length !== 41) fail(`expected 41 definitions, got ${definitions.length}`);
-if (definitions.length + 13 > 64) fail("MAX_SYM export ceiling exceeded");
+if (definitions.length !== 49) fail(`expected 49 definitions, got ${definitions.length}`);
+if (definitions.length + 13 > 62) fail("Slice D MAX_SYM headroom below two slots");
+if (!/^#define STR_CAP 127$/m.test(source) || !/^#define POOL_CAP 32$/m.test(source) ||
+    !/^int var_offs\[96\];$/m.test(source) || !/^char var_ty\[128\];$/m.test(source)) {
+  fail("string pool cap mismatch");
+}
 
 let maxLocals = 0;
 for (const match of definitions) {
@@ -28,7 +32,9 @@ for (const match of definitions) {
   const localCount = declarations.reduce((n, line) => n + 1 + (line.match(/,/g) || []).length, 0);
   maxLocals = Math.max(maxLocals, paramCount + localCount);
 }
-if (globals.length + maxLocals > 64) fail(`MAX_VARS estimate ${globals.length}+${maxLocals} exceeds 64`);
+if (globals.length + maxLocals > 58) {
+  fail(`Slice D MAX_VARS headroom below six slots: ${globals.length}+${maxLocals}`);
+}
 
 const topLevel = [...source.matchAll(/^(?:int|void|char)\s+[a-z_][a-z0-9_]*(?:\[\d+\])?(?:\([^\n]*\))?\s*(?:=|\{|;)/gm)];
 if (!topLevel.length) fail("no top-level declarations");
@@ -53,6 +59,21 @@ const protoPath = path.join(root, "tools/host/shim/cc816_protos.h");
 const protos = [...fs.readFileSync(protoPath, "latin1").matchAll(/^(?:int|void)\s+([a-z_][a-z0-9_]*)\(/gm)].map(m => m[1]);
 const defNames = definitions.map(m => m[1]);
 if (JSON.stringify(protos.sort()) !== JSON.stringify(defNames.sort())) fail("prototype/definition mismatch");
+
+if (process.env.CC816_X65) {
+  const image = fs.readFileSync(path.resolve(root, process.env.CC816_X65));
+  if (image.length < 26 || image[2] !== 0x6f || image[3] !== 0x36 || image[4] !== 0x35) {
+    fail("invalid cc816c x65 header");
+  }
+  const mode = image.readUInt16LE(6);
+  if ((mode & 0x0400) !== 0) fail("cc816c executable is not in its required near-call mode");
+  const tlen = image.readUInt16LE(10);
+  const dlen = image.readUInt16LE(14);
+  const blen = image.readUInt16LE(18);
+  const free = 49152 - tlen - dlen - blen;
+  if (free < 8192) fail(`$C000 headroom ${free} is below 8192`);
+  console.log(`t08shim: image budget PASS (mode=0x${mode.toString(16)}, tlen=${tlen}, free=${free}, margin=${free - 8192})`);
+}
 
 console.log(`t08shim: static caps PASS (defs=${definitions.length}, globals=${globals.length}, maxLocals=${maxLocals}, first=${firstDeclaration}, worstGap=${worstGap})`);
 execFileSync("sh", [path.join(root, "tools/host/shim/run_tests.sh")], {
