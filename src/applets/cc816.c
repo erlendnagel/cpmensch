@@ -1,66 +1,41 @@
-/* cc816.c - C port of src/applets/cc816.asm (D228, self-hosting milestone 3:
- * vertical slice). Differential oracle: the .asm cc816 installed as
- * /bin/cc816. This file builds through the on-target pipeline (oracle cpp ->
- * oracle cc816 -> asm816 -> oracle ld816 + far crt0 + syscallfar) into
- * /bin/cc816c.x65 via tools/host/build-c-applets.js; SKIP_C_WIP in
- * tools/host/build.sh keeps the .asm oracle as /bin/cc816 until differential
- * parity passes (tools/host/diffcc.js).
+/* cc816.c - C port of src/applets/cc816.asm (D228/D229, milestone 3:
+ * Slice A + Slice B). Oracle: /bin/cc816 (.asm, unchanged). Builds
+ * on-target via tools/host/build-c-applets.js into cc816c.x65;
+ * SKIP_C_WIP keeps the .asm oracle installed. Differential harness:
+ * tools/host/diffcc.js. Full scope, limits, and the pp_sub nested-
+ * subscript oracle bug + workaround are documented in
+ * doc/selfhost-c-port.MD sections 11-12 and src/LEDGER.md D228/D229.
  *
- * SLICE SCOPE (D228): this is the first vertical slice, not the full port.
- * Supported input grammar, per function definition:
- *   int name(void) { return <decimal 0..32767>; }
- *   int name(void) { }                    (falls off the end: returns 0)
- * Multiple definitions per file are accepted. Anything else is a syntax
- * error (exit 1, diagnostic on fd 2), matching the oracle's fail_syntax
- * exit code. Options: -n selects the near call convention (rts, no
- * .farcalls tag); the default is the far convention (rtl + .farcalls),
- * mirroring the oracle's D218 default. Input is read from fd 0, assembly
- * is written to fd 1, diagnostics to fd 2, exactly like the oracle.
+ * Slice B adds: locals (<=8, fixed 17-byte frame), params (<=8, int),
+ * expressions (binops with C precedence, unary - !, calls, && ||
+ * short-circuit), statements (block, decl, assign, expr, return,
+ * if/else, while, for), recursion. Deferred: globals, char, arrays,
+ * pointers, structs, 32-bit long, void functions. Emission mirrors the
+ * oracle's proven fragments (see doc). All parse_* functions return int
+ * so implicit declarations never mismatch; void helpers are defined
+ * before first use. Index expressions are always plain locals (pp_sub
+ * bug workaround: never write arr[st[...]] or arr2[arr1[i]]).
  *
- * Emitted output mirrors the oracle's fragment-for-fragment shape for the
- * supported subset (file header, .global/_name: header, _fp prologue,
- * lda #imm / tax / leave / txa / rtl|rts return sequence, fall-off-end
- * leave + lda #$0000 + ret, and the trailing DATA cells _fp/_tmp_rhs/
- * _tmp_rem/_sw_val). The oracle's runtime helper routines (_fpa, _mul16,
- * _udivmod, _divmod16s, _shl16, _shr16 and the pointer/32-bit/far helper
- * texts) are NOT emitted yet: nothing in the slice references them, and
- * helper emission grows with the slice (see doc/selfhost-c-port.MD section
- * 11 for the full partition plan).
- *
- * cc816 subset constraints respected (probed on target in D226/D227):
- * lowercase identifiers only, no ++/--, no for/goto/casts/ternary/sizeof,
- * locals only at the top of the outermost block, scalar state packed into
- * st[] (MAX_VARS=64 counts globals plus the current function's locals),
- * string literals <= 30 chars with only \n \t \0 \\ escapes (the double
- * quote is emitted through the quot[] cell instead of a \" escape),
- * single-literal array sizes, no digit-ending function names, no reserved
- * runtime names (fp, fpa, tmp_rhs, tmp_rem, sw_val, mul16, ...), and every
- * function is defined before its first call (implicit declarations are
- * int-returning, so void helpers are never called before their definition).
- * No hinit/heap: all tables are static, so the hinit even-alignment guard
- * is not applicable.
- *
- * ORACLE BUG WORKED AROUND (D228, found via generated-.s inspection):
- * a nested subscript used as an index, e.g. `inbuf[st[S_POS]]`, miscompiles
- * in the oracle: parsing the inner subscript `st[S_POS]` clobbers the
- * shared sub_ty/expr_ty cell, so the outer load takes the INNER array's
- * element type — `inbuf[st[S_POS]]` (char array) emits a scale-2
- * _deref_word load instead of scale-1 _deref_char (same clobber class as
- * the D227 pa_arr_as store-side fix, but on the pp_sub load path; the
- * oracle itself is unchanged in this PR). Workaround used throughout:
- * copy the index to a plain local first (`p = st[S_POS]; c = inbuf[p];`),
- * which compiles correctly (verified in the generated .s). Pointer
- * arithmetic (`inbuf + st[S_LEN]`) is unscaled and unaffected.
- *
- * Function budget: cc816 exports every definition and ld816's MAX_SYM=64
- * must also fit the pulled syscallfar members (sysio 8 + sysproc 5) and
- * crt0's exports, so this slice stays near 21 functions.
+ * NOTE: the oracle cc816 compacts its 4096-byte source window only at
+ * top-level declarations, so the text before the first declaration
+ * (this comment + defines) must stay well under 4 KB, and so must the
+ * gap between any two top-level declarations. Keep this header short.
  */
 
 #define T_END 0
 #define T_IDENT 1
 #define T_NUM 2
 #define T_PUNCT 3
+#define T_OP 4
+
+#define OP_LE 256
+#define OP_GE 257
+#define OP_EQ 258
+#define OP_NE 259
+#define OP_AND 260
+#define OP_OR 261
+#define OP_SHL 262
+#define OP_SHR 263
 
 #define S_POS 0
 #define S_LEN 1
@@ -68,14 +43,21 @@
 #define S_CH 3
 #define S_NUM 4
 #define S_NEAR 5
-#define S_RET 6
+#define S_LAB 6
+#define S_LC 7
+#define S_TPOS 8
+#define S_NP 9
 
-int st[8];
+int st[12];
 char inbuf[1024];
 char tok[32];
 char fname[32];
+char cname[32];
 char hexb[4];
+char decb[6];
 char quot[2] = {34, 0};
+char loc_names[256];
+int loc_offs[16];
 
 void outz(char *s) {
     int n;
@@ -123,6 +105,27 @@ void put_hex(int v) {
     _swrite(1, hexb, 4);
 }
 
+void put_dec(int v) {
+    int i;
+    int n;
+    i = 0;
+    n = v;
+    if (n == 0) {
+        decb[0] = 48;
+        i = 1;
+    } else {
+        while (n > 0) {
+            decb[i] = n % 10 + 48;
+            i = i + 1;
+            n = n / 10;
+        }
+    }
+    while (i > 0) {
+        i = i - 1;
+        _swrite(1, decb + i, 1);
+    }
+}
+
 int is_idst(int c) {
     if (c == 95) return 1;
     if (c >= 97) {
@@ -142,6 +145,110 @@ int is_idch(int c) {
     return 0;
 }
 
+void lex_op(int c) {
+    int p;
+    int c2;
+    st[S_CH] = c;
+    st[S_TOK] = T_PUNCT;
+    st[S_POS] = st[S_POS] + 1;
+    if (st[S_POS] < st[S_LEN]) {
+        p = st[S_POS];
+        c2 = inbuf[p];
+        if (c == 60) {
+            if (c2 == 60) {
+                st[S_TOK] = T_OP;
+                st[S_CH] = OP_SHL;
+                st[S_POS] = st[S_POS] + 1;
+            } else if (c2 == 61) {
+                st[S_TOK] = T_OP;
+                st[S_CH] = OP_LE;
+                st[S_POS] = st[S_POS] + 1;
+            }
+        } else if (c == 62) {
+            if (c2 == 62) {
+                st[S_TOK] = T_OP;
+                st[S_CH] = OP_SHR;
+                st[S_POS] = st[S_POS] + 1;
+            } else if (c2 == 61) {
+                st[S_TOK] = T_OP;
+                st[S_CH] = OP_GE;
+                st[S_POS] = st[S_POS] + 1;
+            }
+        } else if (c == 61) {
+            if (c2 == 61) {
+                st[S_TOK] = T_OP;
+                st[S_CH] = OP_EQ;
+                st[S_POS] = st[S_POS] + 1;
+            }
+        } else if (c == 33) {
+            if (c2 == 61) {
+                st[S_TOK] = T_OP;
+                st[S_CH] = OP_NE;
+                st[S_POS] = st[S_POS] + 1;
+            }
+        } else if (c == 38) {
+            if (c2 == 38) {
+                st[S_TOK] = T_OP;
+                st[S_CH] = OP_AND;
+                st[S_POS] = st[S_POS] + 1;
+            }
+        } else if (c == 124) {
+            if (c2 == 124) {
+                st[S_TOK] = T_OP;
+                st[S_CH] = OP_OR;
+                st[S_POS] = st[S_POS] + 1;
+            }
+        }
+    }
+}
+
+int skip_cmt(void) {
+    int p;
+    int c2;
+    int run;
+    /* st[S_POS] points at '/'; returns 1 if a comment was skipped, 0 if
+       this is a real division operator. */
+    p = st[S_POS] + 1;
+    if (p >= st[S_LEN]) return 0;
+    c2 = inbuf[p];
+    if (c2 == 47) {
+        st[S_POS] = p + 1;
+        run = 1;
+        while (run == 1) {
+            if (st[S_POS] >= st[S_LEN]) run = 0;
+            else {
+                p = st[S_POS];
+                c2 = inbuf[p];
+                if (c2 == 10) run = 0;
+                else st[S_POS] = st[S_POS] + 1;
+            }
+        }
+        return 1;
+    }
+    if (c2 == 42) {
+        st[S_POS] = p + 1;
+        run = 1;
+        while (run == 1) {
+            if (st[S_POS] >= st[S_LEN]) fatal_syn();
+            p = st[S_POS];
+            c2 = inbuf[p];
+            st[S_POS] = st[S_POS] + 1;
+            if (c2 == 42) {
+                if (st[S_POS] < st[S_LEN]) {
+                    p = st[S_POS];
+                    c2 = inbuf[p];
+                    if (c2 == 47) {
+                        st[S_POS] = st[S_POS] + 1;
+                        run = 0;
+                    }
+                }
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
 void next_tok(void) {
     int c;
     int n;
@@ -157,9 +264,13 @@ void next_tok(void) {
             else if (c == 9) st[S_POS] = st[S_POS] + 1;
             else if (c == 10) st[S_POS] = st[S_POS] + 1;
             else if (c == 13) st[S_POS] = st[S_POS] + 1;
+            else if (c == 47) {
+                if (skip_cmt() == 0) run = 0;
+            }
             else run = 0;
         }
     }
+    st[S_TPOS] = st[S_POS];
     if (st[S_POS] >= st[S_LEN]) st[S_TOK] = T_END;
     else {
         p = st[S_POS];
@@ -203,14 +314,10 @@ void next_tok(void) {
                     }
                 }
             } else {
-                st[S_CH] = c;
-                st[S_POS] = st[S_POS] + 1;
-                st[S_TOK] = T_PUNCT;
+                lex_op(c);
             }
         } else {
-            st[S_CH] = c;
-            st[S_POS] = st[S_POS] + 1;
-            st[S_TOK] = T_PUNCT;
+            lex_op(c);
         }
     }
 }
@@ -228,17 +335,140 @@ int tok_is(char *s) {
 
 int rd_all(void) {
     int n;
+    int p;
     st[S_LEN] = 0;
     n = 1;
     while (n > 0) {
         if (st[S_LEN] >= 1024) n = 0;
         else {
-            n = _sread(0, inbuf + st[S_LEN], 1024 - st[S_LEN]);
+            p = st[S_LEN];
+            n = _sread(0, inbuf + p, 1024 - p);
             if (n < 0) return 1;
             st[S_LEN] = st[S_LEN] + n;
         }
     }
     return 0;
+}
+
+int prec_of(void) {
+    if (st[S_TOK] == T_OP) {
+        if (st[S_CH] == OP_SHL) return 8;
+        if (st[S_CH] == OP_SHR) return 8;
+        if (st[S_CH] == OP_LE) return 7;
+        if (st[S_CH] == OP_GE) return 7;
+        if (st[S_CH] == OP_EQ) return 6;
+        if (st[S_CH] == OP_NE) return 6;
+        if (st[S_CH] == OP_AND) return 2;
+        if (st[S_CH] == OP_OR) return 1;
+        return 0;
+    }
+    if (st[S_TOK] != T_PUNCT) return 0;
+    if (st[S_CH] == 42) return 10;
+    if (st[S_CH] == 47) return 10;
+    if (st[S_CH] == 37) return 10;
+    if (st[S_CH] == 43) return 9;
+    if (st[S_CH] == 45) return 9;
+    if (st[S_CH] == 60) return 7;
+    if (st[S_CH] == 62) return 7;
+    if (st[S_CH] == 38) return 5;
+    if (st[S_CH] == 94) return 4;
+    if (st[S_CH] == 124) return 3;
+    return 0;
+}
+
+int new_label(void) {
+    st[S_LAB] = st[S_LAB] + 1;
+    return st[S_LAB];
+}
+
+void emit_lab(int id) {
+    outz("Lc");
+    put_dec(id);
+    outz(":\n");
+}
+
+void emit_jmp(int id) {
+    outz(" jmp Lc");
+    put_dec(id);
+    outz("\n");
+}
+
+void emit_jfalse(int id) {
+    int sk;
+    sk = new_label();
+    outz(" cmp #$0000\n");
+    outz(" bne Lc");
+    put_dec(sk);
+    outz("\n");
+    emit_jmp(id);
+    emit_lab(sk);
+}
+
+void emit_jtrue(int id) {
+    int sk;
+    sk = new_label();
+    outz(" cmp #$0000\n");
+    outz(" beq Lc");
+    put_dec(sk);
+    outz("\n");
+    emit_jmp(id);
+    emit_lab(sk);
+}
+
+void emit_loc(int off, int store) {
+    if (store == 0) {
+        outz(" lda #$");
+        put_hex(off);
+        outz("\n");
+        outz(" jsr _fpa\n");
+        outz(" tax\n");
+        outz(" lda a:$0000,x\n");
+    } else {
+        outz(" pha\n");
+        outz(" lda #$");
+        put_hex(off);
+        outz("\n");
+        outz(" jsr _fpa\n");
+        outz(" tax\n");
+        outz(" pla\n");
+        outz(" sta a:$0000,x\n");
+    }
+}
+
+int find_loc(void) {
+    int i;
+    int j;
+    int m;
+    i = 0;
+    while (i < st[S_LC]) {
+        m = 1;
+        j = 0;
+        while (loc_names[i * 16 + j] != 0) {
+            if (loc_names[i * 16 + j] != tok[j]) m = 0;
+            j = j + 1;
+        }
+        if (tok[j] != 0) m = 0;
+        if (m == 1) return i;
+        i = i + 1;
+    }
+    return -1;
+}
+
+void emit_call(int nargs) {
+    int c;
+    if (st[S_NEAR] == 0) outz(" jsl _");
+    else outz(" jsr _");
+    outz(cname);
+    outz("\n");
+    outz(" tax\n");
+    outz(" tsc\n");
+    outz(" clc\n");
+    outz(" adc #$");
+    c = nargs * 2;
+    put_hex(c);
+    outz("\n");
+    outz(" tcs\n");
+    outz(" txa\n");
 }
 
 void emit_head(void) {
@@ -267,6 +497,9 @@ void emit_fn(void) {
     outz(" pha\n");
     outz(" tsc\n");
     outz(" sta _fp & $ffff\n");
+    outz(" sec\n");
+    outz(" sbc #$0011\n");
+    outz(" tcs\n");
 }
 
 void emit_leave(void) {
@@ -281,23 +514,529 @@ void emit_ret(void) {
     else outz(" rts\n");
 }
 
-void emit_retnum(int v) {
-    outz(" lda #$");
-    put_hex(v);
-    outz("\n");
-    outz(" tax\n");
-    emit_leave();
-    outz(" txa\n");
-    emit_ret();
+void emit_cmp(int op) {
+    int l1;
+    int l2;
+    int l3;
+    outz(" plx\n");
+    outz(" stx _tmp_rhs & $ffff\n");
+    outz(" sec\n");
+    outz(" sbc _tmp_rhs & $ffff\n");
+    l1 = new_label();
+    l2 = new_label();
+    if (op == 60) {
+        outz(" bmi Lc");
+        put_dec(l1);
+        outz("\n");
+        outz(" beq Lc");
+        put_dec(l1);
+        outz("\n");
+        outz(" lda #$0001\n");
+        emit_jmp(l2);
+        emit_lab(l1);
+        outz(" lda #$0000\n");
+        emit_lab(l2);
+    } else if (op == OP_LE) {
+        outz(" bmi Lc");
+        put_dec(l1);
+        outz("\n");
+        outz(" lda #$0001\n");
+        emit_jmp(l2);
+        emit_lab(l1);
+        outz(" lda #$0000\n");
+        emit_lab(l2);
+    } else if (op == 62) {
+        outz(" bpl Lc");
+        put_dec(l1);
+        outz("\n");
+        outz(" lda #$0001\n");
+        emit_jmp(l2);
+        emit_lab(l1);
+        outz(" lda #$0000\n");
+        emit_lab(l2);
+    } else if (op == OP_GE) {
+        l3 = new_label();
+        outz(" bpl Lc");
+        put_dec(l1);
+        outz("\n");
+        emit_jmp(l3);
+        emit_lab(l1);
+        outz(" beq Lc");
+        put_dec(l3);
+        outz("\n");
+        outz(" lda #$0000\n");
+        emit_jmp(l2);
+        emit_lab(l3);
+        outz(" lda #$0001\n");
+        emit_lab(l2);
+    } else if (op == OP_EQ) {
+        outz(" bne Lc");
+        put_dec(l1);
+        outz("\n");
+        outz(" lda #$0001\n");
+        emit_jmp(l2);
+        emit_lab(l1);
+        outz(" lda #$0000\n");
+        emit_lab(l2);
+    } else if (op == OP_NE) {
+        outz(" beq Lc");
+        put_dec(l1);
+        outz("\n");
+        outz(" lda #$0001\n");
+        emit_jmp(l2);
+        emit_lab(l1);
+        outz(" lda #$0000\n");
+        emit_lab(l2);
+    } else {
+        fatal_syn();
+    }
 }
 
-void emit_fall(void) {
-    emit_leave();
-    outz(" lda #$0000\n");
-    emit_ret();
+void emit_binop(int op) {
+    if (op == 42) {
+        outz(" plx\n");
+        outz(" jsr _mul16\n");
+    } else if (op == 47) {
+        outz(" plx\n");
+        outz(" jsr _divmod16s\n");
+    } else if (op == 37) {
+        outz(" plx\n");
+        outz(" jsr _divmod16s\n");
+        outz(" lda _tmp_rem & $ffff\n");
+    } else if (op == OP_SHL) {
+        outz(" plx\n");
+        outz(" jsr _shl16\n");
+    } else if (op == OP_SHR) {
+        outz(" plx\n");
+        outz(" jsr _shr16\n");
+    } else if (op == 60) {
+        emit_cmp(op);
+    } else if (op == 62) {
+        emit_cmp(op);
+    } else if (op == OP_LE) {
+        emit_cmp(op);
+    } else if (op == OP_GE) {
+        emit_cmp(op);
+    } else if (op == OP_EQ) {
+        emit_cmp(op);
+    } else if (op == OP_NE) {
+        emit_cmp(op);
+    } else {
+        outz(" plx\n");
+        outz(" stx _tmp_rhs & $ffff\n");
+        if (op == 43) {
+            outz(" clc\n");
+            outz(" adc _tmp_rhs & $ffff\n");
+        } else if (op == 45) {
+            outz(" sec\n");
+            outz(" sbc _tmp_rhs & $ffff\n");
+            outz(" eor #$FFFF\n");
+            outz(" inc a\n");
+        } else if (op == 38) {
+            outz(" and _tmp_rhs & $ffff\n");
+        } else if (op == 124) {
+            outz(" ora _tmp_rhs & $ffff\n");
+        } else if (op == 94) {
+            outz(" eor _tmp_rhs & $ffff\n");
+        } else {
+            fatal_syn();
+        }
+    }
 }
 
-void emit_data(void) {
+int parse_expr(int min) {
+    int op;
+    int pr;
+    int lf;
+    int le;
+    parse_unary();
+    pr = prec_of();
+    while (pr >= min) {
+        op = st[S_CH];
+        next_tok();
+        if (op == OP_AND) {
+            lf = new_label();
+            le = new_label();
+            emit_jfalse(lf);
+            parse_expr(pr + 1);
+            emit_jfalse(lf);
+            outz(" lda #$0001\n");
+            emit_jmp(le);
+            emit_lab(lf);
+            outz(" lda #$0000\n");
+            emit_lab(le);
+        } else if (op == OP_OR) {
+            lf = new_label();
+            le = new_label();
+            emit_jtrue(lf);
+            parse_expr(pr + 1);
+            emit_jtrue(lf);
+            outz(" lda #$0000\n");
+            emit_jmp(le);
+            emit_lab(lf);
+            outz(" lda #$0001\n");
+            emit_lab(le);
+        } else {
+            outz(" pha\n");
+            parse_expr(pr + 1);
+            emit_binop(op);
+        }
+        pr = prec_of();
+    }
+    return 0;
+}
+
+int parse_unary(void) {
+    int l1;
+    int l2;
+    if (st[S_TOK] == T_PUNCT) {
+        if (st[S_CH] == 45) {
+            next_tok();
+            parse_unary();
+            outz(" eor #$FFFF\n");
+            outz(" inc a\n");
+        } else if (st[S_CH] == 33) {
+            next_tok();
+            parse_unary();
+            l1 = new_label();
+            l2 = new_label();
+            outz(" cmp #$0000\n");
+            outz(" bne Lc");
+            put_dec(l1);
+            outz("\n");
+            outz(" lda #$0001\n");
+            emit_jmp(l2);
+            emit_lab(l1);
+            outz(" lda #$0000\n");
+            emit_lab(l2);
+        } else {
+            parse_primary();
+        }
+    } else {
+        parse_primary();
+    }
+    return 0;
+}
+
+int parse_primary(void) {
+    int n;
+    int m;
+    int idx;
+    int run;
+    int namepos;
+    int afterpos;
+    if (st[S_TOK] == T_NUM) {
+        outz(" lda #$");
+        put_hex(st[S_NUM]);
+        outz("\n");
+        next_tok();
+    } else if (st[S_TOK] == T_PUNCT) {
+        if (st[S_CH] == 40) {
+            next_tok();
+            parse_expr(1);
+            if (st[S_TOK] != T_PUNCT) fatal_syn();
+            if (st[S_CH] != 41) fatal_syn();
+            next_tok();
+        } else {
+            fatal_syn();
+        }
+    } else if (st[S_TOK] == T_IDENT) {
+        namepos = st[S_TPOS];
+        n = 0;
+        while (tok[n] != 0) {
+            if (n < 31) cname[n] = tok[n];
+            n = n + 1;
+        }
+        if (n > 31) n = 31;
+        cname[n] = 0;
+        idx = find_loc();
+        next_tok();
+        if (st[S_TOK] == T_PUNCT) {
+            if (st[S_CH] == 40) {
+                next_tok();
+                n = 0;
+                run = 1;
+                while (run == 1) {
+                    if (st[S_TOK] == T_PUNCT) {
+                        if (st[S_CH] == 41) {
+                            next_tok();
+                            run = 0;
+                        }
+                    }
+                    if (run == 1) {
+                        parse_expr(1);
+                        outz(" pha\n");
+                        n = n + 1;
+                        if (st[S_TOK] != T_PUNCT) fatal_syn();
+                        if (st[S_CH] == 44) next_tok();
+                        else if (st[S_CH] == 41) {
+                            next_tok();
+                            run = 0;
+                        } else fatal_syn();
+                    }
+                }
+                /* argument expressions may have clobbered cname (nested
+                   calls, variable args): re-lex the function name from
+                   its saved source position, then restore the lexer to
+                   just past the closing paren. */
+                afterpos = st[S_TPOS];
+                st[S_POS] = namepos;
+                next_tok();
+                m = 0;
+                while (tok[m] != 0) {
+                    if (m < 31) cname[m] = tok[m];
+                    m = m + 1;
+                }
+                if (m > 31) m = 31;
+                cname[m] = 0;
+                st[S_POS] = afterpos;
+                next_tok();
+                emit_call(n);
+            } else {
+                if (idx >= 0) emit_loc(loc_offs[idx], 0);
+                else fatal_syn();
+            }
+        } else {
+            if (idx >= 0) emit_loc(loc_offs[idx], 0);
+            else fatal_syn();
+        }
+    } else {
+        fatal_syn();
+    }
+    return 0;
+}
+
+int parse_asgn(int term) {
+    int idx;
+    if (st[S_TOK] != T_IDENT) fatal_syn();
+    idx = find_loc();
+    if (idx < 0) fatal_syn();
+    next_tok();
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 61) fatal_syn();
+    next_tok();
+    parse_expr(1);
+    emit_loc(loc_offs[idx], 1);
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != term) fatal_syn();
+    next_tok();
+    return 0;
+}
+
+int parse_decl(void) {
+    int n;
+    int idx;
+    next_tok();
+    if (st[S_TOK] != T_IDENT) fatal_syn();
+    if (st[S_LC] >= 16) fatal_syn();
+    idx = st[S_LC];
+    if (idx - st[S_NP] >= 8) fatal_syn();
+    st[S_LC] = st[S_LC] + 1;
+    n = 0;
+    while (tok[n] != 0) {
+        if (n < 15) loc_names[idx * 16 + n] = tok[n];
+        n = n + 1;
+    }
+    if (n > 15) n = 15;
+    loc_names[idx * 16 + n] = 0;
+    loc_offs[idx] = 0 - 2 * (idx - st[S_NP] + 1);
+    next_tok();
+    if (st[S_TOK] == T_PUNCT) {
+        if (st[S_CH] == 61) {
+            next_tok();
+            parse_expr(1);
+            emit_loc(loc_offs[idx], 1);
+        }
+    }
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 59) fatal_syn();
+    next_tok();
+    return 0;
+}
+
+int parse_if(void) {
+    int le;
+    int lz;
+    next_tok();
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 40) fatal_syn();
+    next_tok();
+    parse_expr(1);
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 41) fatal_syn();
+    next_tok();
+    lz = new_label();
+    le = new_label();
+    emit_jfalse(lz);
+    parse_stmt();
+    if (st[S_TOK] == T_IDENT) {
+        if (tok_is("else")) {
+            next_tok();
+            emit_jmp(le);
+            emit_lab(lz);
+            parse_stmt();
+            emit_lab(le);
+            return 0;
+        }
+    }
+    emit_lab(lz);
+    return 0;
+}
+
+int parse_while(void) {
+    int lt;
+    int le;
+    next_tok();
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 40) fatal_syn();
+    next_tok();
+    lt = new_label();
+    le = new_label();
+    emit_lab(lt);
+    parse_expr(1);
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 41) fatal_syn();
+    next_tok();
+    emit_jfalse(le);
+    parse_stmt();
+    emit_jmp(lt);
+    emit_lab(le);
+    return 0;
+}
+
+int parse_for(void) {
+    int lt;
+    int le;
+    int sp;
+    int bp;
+    int ap;
+    int depth;
+    next_tok();
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 40) fatal_syn();
+    next_tok();
+    parse_asgn(59);
+    lt = new_label();
+    le = new_label();
+    emit_lab(lt);
+    parse_expr(1);
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 59) fatal_syn();
+    next_tok();
+    emit_jfalse(le);
+    sp = st[S_TPOS];
+    bp = 0;
+    depth = 0;
+    while (bp == 0) {
+        if (st[S_TOK] == T_END) fatal_syn();
+        if (st[S_TOK] == T_PUNCT) {
+            if (st[S_CH] == 40) depth = depth + 1;
+            else if (st[S_CH] == 41) {
+                if (depth == 0) bp = st[S_POS];
+                else depth = depth - 1;
+            }
+        }
+        if (bp == 0) next_tok();
+    }
+    st[S_POS] = bp;
+    next_tok();
+    parse_stmt();
+    ap = st[S_TPOS];
+    st[S_POS] = sp;
+    next_tok();
+    parse_asgn(41);
+    emit_jmp(lt);
+    emit_lab(le);
+    st[S_POS] = ap;
+    next_tok();
+    return 0;
+}
+
+int parse_stmt(void) {
+    int idx;
+    int savep;
+    if (st[S_TOK] == T_PUNCT) {
+        if (st[S_CH] == 123) {
+            parse_block();
+            return 0;
+        }
+        if (st[S_CH] == 59) {
+            next_tok();
+            return 0;
+        }
+        fatal_syn();
+    }
+    if (st[S_TOK] != T_IDENT) fatal_syn();
+    if (tok_is("int")) {
+        parse_decl();
+        return 0;
+    }
+    if (tok_is("return")) {
+        next_tok();
+        parse_expr(1);
+        outz(" tax\n");
+        emit_leave();
+        outz(" txa\n");
+        emit_ret();
+        if (st[S_TOK] != T_PUNCT) fatal_syn();
+        if (st[S_CH] != 59) fatal_syn();
+        next_tok();
+        return 0;
+    }
+    if (tok_is("if")) {
+        parse_if();
+        return 0;
+    }
+    if (tok_is("while")) {
+        parse_while();
+        return 0;
+    }
+    if (tok_is("for")) {
+        parse_for();
+        return 0;
+    }
+    savep = st[S_TPOS];
+    idx = find_loc();
+    next_tok();
+    if (st[S_TOK] == T_PUNCT) {
+        if (st[S_CH] == 61) {
+            if (idx < 0) fatal_syn();
+            next_tok();
+            parse_expr(1);
+            emit_loc(loc_offs[idx], 1);
+            if (st[S_TOK] != T_PUNCT) fatal_syn();
+            if (st[S_CH] != 59) fatal_syn();
+            next_tok();
+            return 0;
+        }
+    }
+    st[S_POS] = savep;
+    next_tok();
+    parse_expr(1);
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 59) fatal_syn();
+    next_tok();
+    return 0;
+}
+
+int parse_block(void) {
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 123) fatal_syn();
+    next_tok();
+    while (st[S_TOK] != T_END) {
+        if (st[S_TOK] == T_PUNCT) {
+            if (st[S_CH] == 125) {
+                next_tok();
+                return 0;
+            }
+        }
+        parse_stmt();
+    }
+    fatal_syn();
+    return 0;
+}
+
+void emit_help1(void) {
     outz(" .segment ");
     outz(quot);
     outz("DATA");
@@ -312,54 +1051,196 @@ void emit_data(void) {
     outz("CODE");
     outz(quot);
     outz("\n");
+    outz("_fpa:\n");
+    outz(" clc\n");
+    outz(" adc _fp & $ffff\n");
+    outz(" rts\n");
+    outz("_mul16:\n");
+    outz(" stx $20\n");
+    outz(" sta $22\n");
+    outz(" stz $24\n");
+    outz(" ldy #16\n");
+    outz("m16_l:  lsr $22\n");
+    outz(" bcc m16_s\n");
+    outz(" lda $24\n");
+    outz(" clc\n");
+    outz(" adc $20\n");
+    outz(" sta $24\n");
+    outz("m16_s:  asl $20\n");
+    outz(" dey\n");
+    outz(" bne m16_l\n");
+    outz(" lda $24\n");
+    outz(" rts\n");
+    outz("_udivmod:\n");
+    outz(" sta $32\n");
+    outz(" stx $30\n");
+    outz(" stz $34\n");
+    outz(" stz $36\n");
+    outz(" stz $38\n");
+    outz(" ldy #16\n");
+    outz("ud_l:   asl $30\n");
+    outz(" rol $34\n");
+    outz(" rol $36\n");
+    outz(" bcc ud_chk\n");
+    outz(" bra ud_sub\n");
+    outz("ud_chk: lda $36\n");
+    outz(" bne ud_sub\n");
+    outz(" lda $34\n");
+    outz(" cmp $32\n");
+    outz(" bcc ud_no\n");
+    outz("ud_sub: lda $34\n");
+    outz(" sec\n");
+    outz(" sbc $32\n");
+    outz(" sta $34\n");
+    outz(" lda $36\n");
+    outz(" sbc #$00\n");
+    outz(" sta $36\n");
+    outz(" sec\n");
+    outz(" bra ud_q\n");
+    outz("ud_no:  clc\n");
+    outz("ud_q:   rol $38\n");
+    outz(" dey\n");
+    outz(" bne ud_l\n");
+    outz(" lda $34\n");
+    outz(" sta _tmp_rem & $ffff\n");
+    outz(" lda $38\n");
+    outz(" rts\n");
 }
 
-int parse_func(void) {
-    int v;
+void emit_help2(void) {
+    outz("_divmod16s:\n");
+    outz(" stx $20\n");
+    outz(" sta $22\n");
+    outz(" stz $24\n");
+    outz(" lda $20\n");
+    outz(" bpl ds1\n");
+    outz(" inc $24\n");
+    outz(" eor #$FFFF\n");
+    outz(" inc a\n");
+    outz(" sta $20\n");
+    outz("ds1:    lda $22\n");
+    outz(" bpl ds2\n");
+    outz(" lda $24\n");
+    outz(" ora #2\n");
+    outz(" sta $24\n");
+    outz(" lda $22\n");
+    outz(" eor #$FFFF\n");
+    outz(" inc a\n");
+    outz(" sta $22\n");
+    outz("ds2:    ldx $20\n");
+    outz(" lda $22\n");
+    outz(" jsr _udivmod\n");
+    outz(" sta $26\n");
+    outz(" lda $24\n");
+    outz(" and #3\n");
+    outz(" cmp #1\n");
+    outz(" beq ds_qn\n");
+    outz(" cmp #2\n");
+    outz(" beq ds_qn\n");
+    outz(" bra ds_qok\n");
+    outz("ds_qn:  lda $26\n");
+    outz(" eor #$FFFF\n");
+    outz(" inc a\n");
+    outz(" sta $26\n");
+    outz("ds_qok: lda $24\n");
+    outz(" and #1\n");
+    outz(" beq ds_rok\n");
+    outz(" lda _tmp_rem & $ffff\n");
+    outz(" eor #$FFFF\n");
+    outz(" inc a\n");
+    outz(" sta _tmp_rem & $ffff\n");
+    outz("ds_rok: lda $26\n");
+    outz(" rts\n");
+    outz("_shl16:\n");
+    outz(" stx $20\n");
+    outz(" and #$000F\n");
+    outz(" beq shl_d\n");
+    outz(" tay\n");
+    outz("shl_l:  asl $20\n");
+    outz(" dey\n");
+    outz(" bne shl_l\n");
+    outz(" lda $20\n");
+    outz("shl_d:  rts\n");
+    outz("_shr16:\n");
+    outz(" stx $20\n");
+    outz(" and #$000F\n");
+    outz(" beq shr_d\n");
+    outz(" tay\n");
+    outz("shr_l:  lsr $20\n");
+    outz(" dey\n");
+    outz(" bne shr_l\n");
+    outz(" lda $20\n");
+    outz("shr_d:  rts\n");
+}
+
+void parse_func(void) {
     int n;
-    if (st[S_TOK] != T_IDENT) return 1;
-    if (tok_is("int") == 0) return 1;
+    int i;
+    int np;
+    int run;
+    if (st[S_TOK] != T_IDENT) fatal_syn();
+    if (tok_is("int") == 0) fatal_syn();
     next_tok();
-    if (st[S_TOK] != T_IDENT) return 1;
+    if (st[S_TOK] != T_IDENT) fatal_syn();
     n = 0;
     while (tok[n] != 0) {
-        fname[n] = tok[n];
+        if (n < 31) fname[n] = tok[n];
         n = n + 1;
     }
+    if (n > 31) n = 31;
     fname[n] = 0;
     next_tok();
-    if (st[S_TOK] != T_PUNCT) return 1;
-    if (st[S_CH] != 40) return 1;
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 40) fatal_syn();
     next_tok();
-    if (st[S_TOK] != T_IDENT) return 1;
-    if (tok_is("void") == 0) return 1;
-    next_tok();
-    if (st[S_TOK] != T_PUNCT) return 1;
-    if (st[S_CH] != 41) return 1;
-    next_tok();
-    if (st[S_TOK] != T_PUNCT) return 1;
-    if (st[S_CH] != 123) return 1;
-    emit_fn();
-    next_tok();
-    st[S_RET] = 0;
+    st[S_LC] = 0;
+    np = 0;
     if (st[S_TOK] == T_IDENT) {
-        if (tok_is("return") == 1) {
+        if (tok_is("void")) {
             next_tok();
-            if (st[S_TOK] != T_NUM) return 1;
-            v = st[S_NUM];
-            next_tok();
-            if (st[S_TOK] != T_PUNCT) return 1;
-            if (st[S_CH] != 59) return 1;
-            emit_retnum(v);
-            st[S_RET] = 1;
-            next_tok();
+        } else {
+            run = 1;
+            while (run == 1) {
+                if (st[S_TOK] != T_IDENT) fatal_syn();
+                if (tok_is("int") == 0) fatal_syn();
+                next_tok();
+                if (st[S_TOK] != T_IDENT) fatal_syn();
+                if (np >= 8) fatal_syn();
+                n = 0;
+                while (tok[n] != 0) {
+                    if (n < 15) loc_names[np * 16 + n] = tok[n];
+                    n = n + 1;
+                }
+                if (n > 15) n = 15;
+                loc_names[np * 16 + n] = 0;
+                np = np + 1;
+                st[S_LC] = np;
+                next_tok();
+                if (st[S_TOK] != T_PUNCT) fatal_syn();
+                if (st[S_CH] == 41) run = 0;
+                else {
+                    if (st[S_CH] != 44) fatal_syn();
+                    next_tok();
+                }
+            }
         }
     }
-    if (st[S_TOK] != T_PUNCT) return 1;
-    if (st[S_CH] != 125) return 1;
-    if (st[S_RET] == 0) emit_fall();
+    i = 0;
+    while (i < np) {
+        if (st[S_NEAR] == 0) loc_offs[i] = 6 + 2 * (np - 1 - i);
+        else loc_offs[i] = 5 + 2 * (np - 1 - i);
+        i = i + 1;
+    }
+    st[S_NP] = np;
+    if (st[S_TOK] != T_PUNCT) fatal_syn();
+    if (st[S_CH] != 41) fatal_syn();
     next_tok();
-    return 0;
+    emit_fn();
+    parse_block();
+    emit_leave();
+    outz(" lda #$0000\n");
+    emit_ret();
+    st[S_LC] = 0;
 }
 
 int arg_near(char *s) {
@@ -372,6 +1253,8 @@ int arg_near(char *s) {
 int main(int ac, char **av) {
     int i;
     st[S_NEAR] = 0;
+    st[S_LAB] = 0;
+    st[S_LC] = 0;
     i = 1;
     while (i < ac) {
         if (arg_near(av[i]) == 1) st[S_NEAR] = 1;
@@ -383,8 +1266,9 @@ int main(int ac, char **av) {
     emit_head();
     next_tok();
     while (st[S_TOK] != T_END) {
-        if (parse_func() != 0) fatal_syn();
+        parse_func();
     }
-    emit_data();
+    emit_help1();
+    emit_help2();
     return 0;
 }

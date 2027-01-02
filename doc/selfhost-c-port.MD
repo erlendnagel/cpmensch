@@ -514,3 +514,69 @@ compared. Initial matrix 8/8 PASS: constant returns (42, 7, 1000,
 32767 — shell $? truncates to 8 bits identically for both), multiple
 definitions, fall-off-end (0), `-n` near mode (255), two syntax-error
 programs (both exit 1). Deferred categories per stage plan above.
+
+### D229 result: Slice B - expressions, control flow, function calls
+
+**Scope delivered (src/applets/cc816.c, 44 functions, ~28.6 KB
+source):** locals (`int x;` / `int x = expr;`, <= 8 per function,
+fixed 17-byte frame emitted unconditionally), params (<= 8, int only;
+last param at `_fp+6` far / `_fp+5` near), expressions (constants,
+local/param refs, parens, calls, unary `-`/`!`, binops `* / % + -
+<< >> < <= > >= == != & ^ | && ||` with C precedence via recursive
+precedence climbing, `&&`/`||` short-circuit), statements (blocks,
+declarations, assignment, expression statements, `return expr;`,
+`if`/`else`, `while`, `for` with all three parts), calls (args pushed
+left-to-right, caller cleans `adc #2N`, `jsl`/`jsr` by mode),
+recursion. Runtime helpers (`_fpa`, `_mul16`, `_udivmod`,
+`_divmod16s`, `_shl16`, `_shr16` + DATA cells) always emitted,
+split across two functions for MAX_SRC.
+
+**Build:** `node tools/host/build-c-applets.js
+cc816c=src/applets/cc816.c` -> build/cc816c.x65 tlen **35,562 B**,
+**13,590 B free at $C000** (8,192 B gate PASS; Slice A was
+10,956 B / 38,196 B free), mode 0x8e00. Exports 57 of MAX_SYM=64
+(44 own + 13 syscallfar members); link success is the proof.
+
+**Four pipeline/oracle constraints discovered (oracle unchanged):**
+1. **4 KB source window:** the oracle compacts `src_buf` (MAX_SRC=
+   4096) only at top-level declarations, so text before the first
+   declaration and gaps between any two top-level declarations must
+   stay well under 4 KB. The first Slice B build failed with
+   "declaration exceeds source buffer" because a 62-line header
+   comment pushed the first declaration to byte 4166. Fix: compact
+   header; post-fix first decl at byte 1570, worst inter-decl gap
+   2,573 B (window 4096).
+2. **cpp preserves `/* */` block comments** in its output (verified
+   by dumping preprocessed ld816.c/cc816.c), so cc816c's lexer must
+   skip comments itself: added `skip_cmt` (`//` to newline, `/* */`
+   to close, fatal on unterminated).
+3. **`cname` clobber (port bug):** call-argument parsing overwrote
+   the global function-name buffer, emitting `jsl _n` instead of
+   `jsl _fact` (undefined symbol at link). Fixed by re-lexing the
+   name from saved source positions after args; nested calls safe
+   via per-frame locals.
+4. **Shell `filebuf` is 4096 B:** diffcc scripts larger than ~4 KB
+   truncate mid-line ("sh: not found"). diffcc.js now chunks cases
+   5 per boot (~2.4 KB scripts) with a 3,800-byte guard.
+
+**diffcc.js: 26/26 PASS** (behavioral differential, chunked boots):
+all 8 Slice A cases plus 18 Slice B cases - precedence (14),
+parens (20), locals+while (6), if/else (15), calls (9), calls near
+(9), recursion fact(5)=120, for (10), div/mod (16), shifts (32),
+logic (2), bitops (13), unary (6), while near (6), undeclared-ident
+error (both exit 1), bad-expression error (both exit 1), comments
+(3), nested calls (11).
+
+**Regressions:** probeB1 through the real cpp -> cc816c pipeline
+prints X20 (comment-skipping verified end-to-end), diffcpp.js 24/24,
+diffld.js 19/19, t07farheap, t07farlibc, t05cpp, t05cpp-stream,
+t05cc (-n pinned, 990 console bytes byte-exact) all PASS.
+
+**Deferred to later slices:** globals + initializers, char/arrays/
+pointers (Slice C), string literals (D), structs/typedef (E), 32-bit
+long (F); also void functions, bare `return;`, empty `for` parts,
+assignment-as-expression, signed-overflow-correct compares.
+
+**Files:** src/applets/cc816.c (Slice B rewrite), tools/host/
+diffcc.js (26 cases, chunked boots), doc/selfhost-c-port.MD (this
+section), src/LEDGER.md (D229).
