@@ -4854,7 +4854,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   `tools/host/shim/shim_ld816_main.c`, `tools/host/shim/run_tests.sh`,
   `src/LEDGER.md`.
 
-## D231 — cc816.c Slice C: globals, 8-bit char, arrays, and pointers (2027-01-02, PR #XXX)
+## D231 — cc816.c Slice C: globals, 8-bit char, arrays, and pointers (2027-01-02, PR #152)
 
 - Task: advance the C compiler port from Slice B (PR #149/D229) to Slice C
   while preserving cc816.asm as oracle, MAX_SYM=64, MAX_SRC=4096,
