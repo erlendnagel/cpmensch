@@ -4753,7 +4753,7 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   only, .asm oracle stays /bin/cc816 — same convention as cpp.c/ld816.c),
   doc/selfhost-c-port.MD (section 11 + D228 result), src/LEDGER.md.
 
-## D229 — C self-hosting milestone 4: cc816.c Slice B (expressions, control flow, calls) + diffcc.js 26/26 (2027-01-02, PR #NNN)
+## D229 — C self-hosting milestone 4: cc816.c Slice B (expressions, control flow, calls) + diffcc.js 26/26 (2027-01-02, PR #149)
 
 - Task: advance src/applets/cc816.c from Slice A (D228) to Slice B —
   expressions, control flow, function calls — keeping cc816.asm as
