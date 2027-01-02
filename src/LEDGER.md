@@ -4853,3 +4853,57 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   `tools/host/shim/shim_cc816_main.c`,
   `tools/host/shim/shim_ld816_main.c`, `tools/host/shim/run_tests.sh`,
   `src/LEDGER.md`.
+
+## D231 — cc816.c Slice C: globals, 8-bit char, arrays, and pointers (2027-01-02, PR #XXX)
+
+- Task: advance the C compiler port from Slice B (PR #149/D229) to Slice C
+  while preserving cc816.asm as oracle, MAX_SYM=64, MAX_SRC=4096,
+  MAX_VARS=64, the 8,192 B $C000 headroom gate, and all existing ABI and
+  golden behavior. Added Slice C host-shim assertions before target gates;
+  no rebuild.sh loop and no oracle/golden changes.
+- Language scope: global zero-init and decimal/unary-signed scalar
+  initializers; 8-bit char scalars, arrays, parameters, and returns;
+  word-sized parameter slots; int/word and char/byte-packed arrays;
+  nested subscripts and destination-typed stores; array parameter decay;
+  integer pointer arithmetic; near address-of, dereference, and assignment
+  in default far and `-n` modes. Frames retain the 17-byte prologue plus
+  bounded extra allocation above 16 bytes, with a 64-byte cap and eight
+  word-sized parameter slots.
+- Budgets: 50 function definitions, 56 global objects, maximum 7
+  signature/local slots (63/64 MAX_VARS estimate), and 50 own + 13
+  syscallfar exports (63/64 MAX_SYM), with three undefined syscall imports
+  and a successful link. Final cc816c.x65 mode 0x8e00, tlen 40,767 B,
+  dlen/blen zero, **8,385 B free at $C000** (gate PASS, 193 B margin).
+  Slice B was 35,562 B / 13,590 B free: delta +5,205 B / -5,205 B free.
+  Final source first declaration byte 1,430 and worst raw declaration gap
+  2,989 B; pure ASCII and no nested-subscript implementation pattern.
+- Size work: scalar hot state, dead-store removal, shared declarator/name/
+  comparison/operator paths, packed precedence/operator/helper tables,
+  frequent-string deduplication, and original-prologue preservation.
+  These changes were required to fit both the export and image gates;
+  MAX_SYM was not raised and no archive split was needed.
+- Host verification: `node tests/t08shim.js` passes static caps,
+  prototypes, export/name-truncation, ASCII, forbidden-construct,
+  nested-subscript, and source-window checks plus ASan/UBSan runners:
+  **28 cc816 + 11 ld816 checks**. Covers reset/zero-init, 300->44,
+  -1->0xFF, 200->0x00C8, char parameter slots, array packing/store type,
+  nested subscripts, frame/MAX_VARS caps, reserved names, 15/16-character
+  names, pointer DBR/tags, far-heap bounds, and leak counters.
+- Target verification: final targeted build completed in 2,490,000,000
+  steps. `tools/host/diffcc.js --diff-only` passes **41/41**: 26 legacy,
+  13 common Slice C differential, and two Slice C-only star-assignment
+  cases. `c-probeC-pipeline` runs real cpp -> cc816c and exits 9;
+  pointer arithmetic exits 5, array params 9, char return 44, near
+  pointers 7, and far/near star assignment both exit 7. The oracle
+  intentionally rejects near `*p = v`, so common cases use `p[0] = v`;
+  the Slice C-only cases cover the extension explicitly.
+- Regressions: diffld.js 19/19, diffcpp.js 24/24, t07farheap, t07farlibc,
+  t05cpp, t05cpp-stream, and t05cc (-n pinned, 990 console bytes
+  byte-exact) all PASS. MEM_FREAD/MEM_FWRITE, P_FBASE/P_FLEN, li_patch,
+  exit_sweep, cc816.asm, existing goldens, and `-n` behavior are unchanged.
+- Deferred: input strings/array initializers, structs/typedef, long, void
+  functions, pointer-to-pointer/far pointers, bare return;, empty for
+  parts, assignment-as-expression, and signed-overflow-correct compares.
+- Files: src/applets/cc816.c, tools/host/diffcc.js,
+  tools/host/shim/cc816_protos.h, tools/host/shim/shim_cc816_main.c,
+  tests/t08shim.js, doc/selfhost-c-port.MD section 13, src/LEDGER.md.

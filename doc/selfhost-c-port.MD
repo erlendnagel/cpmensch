@@ -593,8 +593,8 @@ replace the `.asm` oracles, the differential harnesses, or the target build.
 `MAX_MOD=8`, `MAX_SYM=64`, `MAX_VARS=64`, `NAME_CAP=12`, `MAX_SRC=4096`,
 and 1,024-entry patch-list caps. The runners include the real applet C
 sources without editing them; entry points are renamed, and the cc816 runner
-supplies the Slice B parser prototypes needed by host C's stricter type
-checking. `syscall_shim.c` supplies memory-backed standard I/O, host-file
+uses the checked-in exact prototypes in `tools/host/shim/cc816_protos.h`
+for host C's stricter type checking. `syscall_shim.c` supplies memory-backed standard I/O, host-file
 descriptors, far-heap read/write stubs, relocation-width instrumentation,
 fatal-exit capture, and descriptor / far-block leak counters. Host pointers
 are scaffolding, not a model of the target's tagged 16-bit pointer layout;
@@ -609,11 +609,12 @@ node tests/t08shim.js
 ```
 
 The script compiles both runners with `-fsanitize=address,undefined` and
-`-funsigned-char`, then runs the cc816 Slice A-subset token/budget, far/near
-emission, syntax-error, ld816 bank-0 `$C000`, `MAX_SYM`, patch-list,
-far-heap, reloc-stub, and leak checks. The same suite passes against the
-merged Slice B source (PR #149). It also checks the distiller with a
-synthetic raw log. Generated runners and logs stay in ignored `.artifacts/`;
+`-funsigned-char`, then runs the cc816 token/budget, Slice C global/char/
+array/pointer, reset, reserved-name, far/near emission, syntax-error,
+ld816 bank-0 `$C000`, `MAX_SYM`, patch-list, far-heap, reloc-stub, and leak
+checks. The Slice C suite has 28 cc816 checks plus 11 ld816 checks; the
+same suite passes against the source in this section. It also checks the
+distiller with a synthetic raw log. Generated runners and logs stay in ignored `.artifacts/`;
 no emulator is started.
 
 **Two-tier workflow:**
@@ -645,3 +646,85 @@ lower the cap. Raw logs, temporary summaries, and shim binaries are ignored
 by git. **Allow at most one retry per hypothesis: record the hypothesis and
 result, change one variable, and never blindly re-run an unchanged failing
 command.**
+
+## 13. Slice C result (D231): globals, 8-bit char, arrays, and pointers
+
+**Scope delivered in `src/applets/cc816.c`:** global scalars and arrays
+with zero-initialized storage, decimal/unary-signed global scalar
+initializers, 8-bit `char` scalars/arrays/parameters/returns, word-sized
+parameter ABI slots, int and byte-packed char array indexing, nested
+subscripts, array-to-pointer parameter decay, integer pointer arithmetic,
+and near pointer address-of/dereference/assignment. Default far calls
+retain `JSL`/`RTL`; `-n` retains `JSR`/`RTS`. Local frames retain the
+Slice B 17-byte prologue and emit bounded extra allocation only above 16
+bytes; the frame cap is 64 bytes and the parameter cap is eight.
+
+The implementation has **50 function definitions** and **56 global
+objects**. The largest function signature plus outermost locals is seven
+slots, giving a static **63/64 MAX_VARS** estimate; the host suite also
+verifies rejection at 65 globals. The link has **50 own exports + 13
+syscallfar exports = 63/64 MAX_SYM**, with three undefined syscall imports
+and a successful link as the target proof. Export-name truncation
+collisions are checked explicitly rather than imposing an unverified
+blanket 11-character rule.
+
+**Target build:**
+
+```sh
+node tools/host/build-c-applets.js cc816c=src/applets/cc816.c
+```
+
+The final build completed in 2,490,000,000 emulated steps and produced
+`build/cc816c.x65` with mode `0x8e00`, **tlen 40,767 B**, `dlen=0`,
+`blen=0`, and **8,385 B free at $C000**. The 8,192 B gate passes with
+193 B margin. Slice B was 35,562 B / 13,590 B free, so the Slice C delta
+is +5,205 B and -5,205 B free respectively.
+
+**Size and source-window controls:** scalar hot state avoids generic
+array-dereference expansion; dead stores were removed; declarator parsing,
+name copying, comparison tails, and operator dispatch are shared;
+precedence/operator tables and fixed helper text are packed; frequent
+emit strings are deduplicated. The original prologue is retained for old
+code paths. The final source is pure ASCII, with first top-level
+declaration at byte **1,430** and worst raw inter-declaration gap
+**2,989 B**, below the 4,096 B oracle window. The successful on-target
+build is the preprocessed-window proof. Numeric initializer tables are
+implementation data for the oracle-built compiler; input string literals
+and input array initializers remain deferred.
+
+**Host verification:** `node tests/t08shim.js` passes static definition,
+global, local-slot, export, prototype, name-truncation, ASCII,
+forbidden-construct, nested-subscript, and source-window checks, followed
+by ASan/UBSan runners: **28 cc816 checks + 11 ld816 checks**. Coverage
+includes zero-init and reset between invocations, `300 -> 44`,
+`-1 -> 0xFF`, `200 -> 0x00C8`, word-sized char parameter slots,
+destination-element array stores, byte/word packing, nested subscripts, frame and
+MAX_VARS caps, reserved names, 15/16-character names, pointer DBR/tagged
+stack emission, far-heap bounds, and descriptor/heap leak counters.
+
+**Target behavioral verification:** `node tools/host/diffcc.js
+--diff-only` passes **41/41 cases**: all 26 Slice A/B cases, 13 common
+Slice C differential cases, and two explicit Slice C-only cases.
+`c-probeC-pipeline` exercises real `cpp -> cc816c` preprocessing and exits
+9. Pointer arithmetic exits 5, array parameters 9, char return 44, and
+near pointers 7. The oracle intentionally rejects near `*p = value`, so
+common differential cases use `p[0] = value`; `c-star-assign-far` and
+`c-star-assign-near` independently verify the requested Slice C extension
+and both exit 7.
+
+**Regressions:** diffld.js **19/19**, diffcpp.js **24/24**, t07farheap,
+t07farlibc, t05cpp, t05cpp-stream, and pinned t05cc all pass. t05cc remains
+**990 console bytes byte-exact**. `MEM_FREAD`/`MEM_FWRITE`, `P_FBASE`/
+`P_FLEN`, `li_patch`, `exit_sweep`, the oracle `cc816.asm`, existing
+goldens, and `-n` behavior were not changed.
+
+**Deferred:** input strings and array initializers, structs/typedef,
+32-bit long, void functions, pointer-to-pointer/far-pointer types, bare
+`return;`, empty `for` parts, assignment-as-expression, and
+signed-overflow-correct compares. Full self-hosting still requires the
+later slices and potentially multi-bank linking described in section 11.
+
+**Files:** `src/applets/cc816.c`, `tools/host/diffcc.js`,
+`tools/host/shim/cc816_protos.h`,
+`tools/host/shim/shim_cc816_main.c`, `tests/t08shim.js`, this document,
+and `src/LEDGER.md` D231.
