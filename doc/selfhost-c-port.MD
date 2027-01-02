@@ -398,3 +398,119 @@ offload triggered).
 (D226) is now redundant — direct `st[K] = (buf[i] & 255) | ...`
 assignments store the full word — but it is retained (harmless), and
 diffld.js stays 19/19. cpp.c is unaffected (no scalar chars).
+
+## 11. cc816.c scoping (D228): inventory, partition analysis, vertical slice
+
+**Oracle inventory (src/applets/cc816.asm, post-D227):** 9,788 lines /
+249,813 B source; **186 distinct JSR-target routines** (1,604 column-0
+labels including data and tiny locals); BSS `.res` tables total
+**12,339 B** (src_buf 4,096, func_names 2,048, memb_names 2,048,
+var_names 1,024, sig_bounce 512 + sig_stage 64, lab_names 512,
+call_names 256, param/var/typedef/struct parallel tables, scalars);
+emit/helper text constants total **~5,410 B** (as_* fragments ~1,568 B
+in ~110 pieces, hlp_text 1,291 B always emitted, hlp_text32 2,551 B
+when `long` is used, plus conditional hlp_text_ptr / hlp_text_far).
+Oracle binary: tlen **38,826 B**, **10,326 B free at $C000** (gate
+8,192 B). Subsystem map (line numbers): parse_params 485,
+parse_typedef 1044, get_type_size 1156, parse_struct_spec 1194,
+parse_struct_member 1366, parse_global_decl 1490, emit_global_decl
+1645, skip_decl 2280, parse_block 2435, parse_decl 2463, parse_expr /
+parse_assign 3475, parse_unary 4322, parse_primary / pp_var 4585,
+emit_load_var 5783, emit_store_var 5866, emit_ret 6050, kw_match 8125,
+source_compact 8330, emit_hex16 8506, emit_file_header 8580,
+emit_fn_header 8606, emit_prologue 8623, emit_store_var_pb 8782,
+emit_helpers 8837, rsv_tbl 8962, data tables 9062+, src_buf 9289,
+hdr1-7 9309, as_* 9329-9635, hlp_text 9638, hlp_text32 9751.
+
+**Partition constraints (the central tension):**
+1. **MAX_SYM=64 at link** — cc816 exports every function definition;
+   syscallfar pulls whole archive members (sysio 8 + sysproc 5, plus
+   syspath 8 if `_sopen` is used) and crt0 adds its exports, leaving a
+   budget of roughly **38-46 functions for the entire port across all
+   modules**. The oracle's 186 routines force ~4-5:1 merging.
+2. **MAX_SRC=4096** — each function *definition's* source text must
+   stay under ~4 KB (the two-pass parse re-reads the definition into
+   src_buf), capping merged functions at ~120-150 lines. 186 routines
+   at ~40 lines each need >= 50 functions at that cap — over budget.
+   Resolution: stage the port (section below) and, only when actually
+   observed as a blocker, consider a minimal ld816 MAX_SYM raise as an
+   enabling tweak.
+3. **MAX_MOD=8** — crt0 + k cc816.c modules + 2-3 pulled syscallfar
+   members per link, so k <= 4-5 source modules.
+4. **MAX_VARS=64** per function (globals + locals) — pack compiler
+   state into `st[]` arrays with `#define` indices (ld816.c pattern).
+5. **ld816 NAME_CAP=12** — exported symbol names <= 11 chars; all
+   cc816.c function names must comply (the D228 slice's longest is
+   `emit_retnum` / `fatal_usage`, 11).
+6. **Size** — observed C expansion: cpp.c 1.49x (22,516 -> 33,541 B),
+   ld816.c 4.0x (9,562 -> 38,270 B incl. syscallfar + crt0). At even
+   1.5x the full cc816.c is ~58 KB > the 49,152 B bank-0 `$C000` cap
+   for C images. Far-heap offload (MEM_FREAD/MEM_FWRITE) of the big
+   static tables (src_buf + func_names + memb_names + var_names +
+   hlp_text* ~ 13 KB, cf. the cpp `mac_bodies` and cc816 signature
+   offloads) brings it to ~45-49 KB — still above the 8,192 B free
+   gate. **Conclusion: the full port requires multi-bank `@N` linking
+   (Phase 4.1/4.2 TLV type-2 + li_patch rebasing); the D228 slice stays
+   single-bank.**
+7. **Oracle cpp limits** when preprocessing cc816.c: MAX_MAC=96 macro
+   slots (the slice uses 12 `#define`s), LINE_CAP=512 line length.
+8. **sh.asm 61-char** command lines in every build/test driver.
+
+**Proposed port stages (each re-runs diffcc.js + core regressions;
+SKIP_C_WIP flips only at full parity):**
+- **A (D228, this entry):** vertical slice — `int name(void) { return
+  <decimal 0..32767>; }` and empty-body definitions, multiple
+  definitions per file, `-n` near-mode flag vs default far mode
+  (`.farcalls` + `rtl`), syntax-error path (exit 1, fd 2). 21
+  functions, ~9.8 KB source, fragment-mirroring emitter.
+- **B:** expressions (binops/precedence), locals, calls — enables
+  t05cc/t05cd-scale programs; triggers `_mul16`/`_udivmod` helper
+  emission.
+- **C:** char (D227 semantics), arrays, pointers — triggers
+  hlp_text_ptr.
+- **D:** globals + initializers, string literals.
+- **E:** structs, typedef, control flow (if/while/switch/goto).
+- **F:** 32-bit `long` (hlp_text32) — likely descoped or far-heap
+  offloaded; decide when reached.
+
+**Parity notion for diffcc.js:** behavioral differential, NOT
+byte-parity of the `.s` text. cpp.c and ld816.c could be byte-parity
+ports because their wire formats (preprocessed text, o65 objects) are
+format-defined; the compiler's assembly output is hand-optimized
+codegen that a from-scratch C port cannot reproduce byte-for-byte.
+diffcc.js therefore compiles each matrix program with both compilers,
+assembles, links and runs both outputs, and compares exit codes and
+console output. Deferred matrix categories (activate as stages land):
+8-bit char truncation/zero-extension (stage C), struct members
+(stage E), expressions/calls/locals (stage B).
+
+### D228 result: vertical slice built, diffcc.js 8/8 behavioral parity
+
+**Slice (src/applets/cc816.c, 21 functions):** builds on-target via
+`node tools/host/build-c-applets.js cc816c=src/applets/cc816.c` into
+build/cc816c.x65 — tlen **10,956 B**, **38,196 B free at $C000**
+(gate 8,192 B: PASS, no offload needed), mode 0x8e00 (far-call default).
+Grammar: `int name(void) { return <decimal 0..32767>; }` and empty-body
+definitions, multiple definitions per file, `-n` near flag vs default
+far mode, syntax errors exit 1 on fd 2.
+
+**Oracle bug found and worked around (oracle unchanged):** a nested
+subscript used as an index — `inbuf[st[S_POS]]` — miscompiles: parsing
+the inner subscript clobbers the shared sub_ty/expr_ty cell, so the
+outer load takes the INNER array's element type (scale-2 `_deref_word`
+instead of scale-1 `_deref_char` for a char array). Same clobber class
+as the D227 pa_arr_as store-side fix, but on the pp_sub load path.
+Found by dumping the generated .s on-target and comparing the
+`tok[i]` (local index: correct) vs `inbuf[st[S_POS]]` (array-element
+index: wrong) codegen. Workaround in cc816.c: copy the index to a
+plain local first (`p = st[S_POS]; c = inbuf[p];`). Pointer arithmetic
+(`inbuf + st[S_LEN]`) is unscaled and unaffected. **The full port must
+keep this workaround pattern (or fix pp_sub in a dedicated oracle PR).**
+
+**diffcc.js (tools/host/diffcc.js):** behavioral differential — each
+matrix program is compiled by both compilers, assembled, linked
+(far/near crt0 as appropriate) and run; compile and run exit codes
+compared. Initial matrix 8/8 PASS: constant returns (42, 7, 1000,
+32767 — shell $? truncates to 8 bits identically for both), multiple
+definitions, fall-off-end (0), `-n` near mode (255), two syntax-error
+programs (both exit 1). Deferred categories per stage plan above.

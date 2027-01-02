@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+/* diffcc.js — D228 behavioral differential harness: src/applets/cc816.c
+ * (C port vertical slice, built on-target as build/cc816c.x65) vs the
+ * src/applets/cc816.asm oracle (build/cc816.x65).
+ *
+ * Parity notion is BEHAVIORAL, not byte-parity of the .s text (the asm
+ * oracle's codegen is hand-optimized; see doc/selfhost-c-port.MD section
+ * 11): each matrix program is compiled by BOTH compilers, then each
+ * output is assembled (asm816), linked (ld816 + far or near crt0) and
+ * run; the harness compares the compile exit codes and the run exit
+ * codes. Syntax-error cases compare the compile exit codes only.
+ *
+ * Matrix (slice-supported, stage A per doc/selfhost-c-port.MD section
+ * 11): constant returns in far (default) and -n near mode, multiple
+ * function definitions, fall-off-end returns 0, hex digit coverage
+ * (1000 = $03E8, 32767 = $7FFF), and two syntax-error programs.
+ * Deferred until the slice grows: 8-bit char truncation/zero-extension
+ * (stage C), struct members (stage E), expressions/calls/locals
+ * (stage B).
+ *
+ * NOT auto-run by CI (lives in tools/host, not tests/). Run manually:
+ *   node tools/host/diffcc.js              (build + diff)
+ *   node tools/host/diffcc.js --build-only (just build build/cc816c.x65)
+ *   node tools/host/diffcc.js --diff-only  (use existing build/cc816c.x65)
+ * Shell command lines are limited to 61 chars (sh.asm expbuf cap); the
+ * harness validates every line before packing.
+ */
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { execFileSync } = require("child_process");
+const root = path.join(__dirname, "../..");
+const { Machine, loadIncludes } = require(path.join(root, "emu/mensch.js"));
+
+const args = process.argv.slice(2);
+const buildOnly = args.includes("--build-only");
+const diffOnly = args.includes("--diff-only");
+
+const CASES = [
+  { name: "ret42-far", src: "int main(void) { return 42; }\n", flag: "" },
+  { name: "multi-far", src: "int aux(void) { return 100; }\nint main(void) { return 7; }\n", flag: "" },
+  { name: "fall-far", src: "int main(void) { }\n", flag: "" },
+  { name: "ret255-near", src: "int main(void) { return 255; }\n", flag: "-n" },
+  { name: "ret1000-far", src: "int main(void) { return 1000; }\n", flag: "" },
+  { name: "retmax-far", src: "int main(void) { return 32767; }\n", flag: "" },
+  { name: "bad-missing-brace", src: "int main(void) { return 42;\n", flag: "", expectFail: true },
+  { name: "bad-missing-semi", src: "int main(void) { return 42 }\n", flag: "", expectFail: true },
+];
+
+function boot(pack, scriptLines, doneMark, maxSteps) {
+  const work = fs.mkdtempSync(path.join(root, "build/diffcc-"));
+  try {
+    for (const l of scriptLines) {
+      if (l.length > 61) throw new Error("shell line too long (" + l.length + "): " + l);
+    }
+    const cmdPath = path.join(work, "run.cmd");
+    fs.writeFileSync(cmdPath, scriptLines.join("\n") + "\n");
+    const img = path.join(work, "d.img");
+    execFileSync("python3", ["tools/host/mksd.py", img, "8192"]
+      .concat(pack).concat(["tmp/run.cmd=" + cmdPath]), { cwd: root, stdio: "pipe" });
+    const m = new Machine(loadIncludes(root), new Uint8Array(fs.readFileSync(img)));
+    m.loadFlashPage0(fs.readFileSync(path.join(root, "build/kernel.bin")));
+    m.uart.inject(Buffer.from("/tmp/run.cmd\n"));
+    m.reset();
+    let steps = 0;
+    while (steps < maxSteps && !m.halted &&
+           !Buffer.from(m.uart.console).includes(Buffer.from(doneMark + "\r\n"))) {
+      steps += m.run(10000000, 10000000);
+    }
+    return { m, console: Buffer.from(m.uart.console).toString("latin1"), steps, work };
+  } catch (e) {
+    fs.rmSync(work, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+function mark(transcript, letter, k) {
+  const re = new RegExp(letter + k + "=(-?\\d+)\\r");
+  const m = transcript.match(re);
+  return m ? Number(m[1]) : null;
+}
+
+function main() {
+  if (!diffOnly) {
+    execFileSync("node", ["tools/host/build-c-applets.js", "cc816c=src/applets/cc816.c"],
+      { cwd: root, stdio: "inherit" });
+  }
+  if (buildOnly) return;
+
+  const work = fs.mkdtempSync(path.join(root, "build/diffcc-src-"));
+  const pack = [
+    "bin/main.x65=build/sh.x65", "bin/sh.x65=build/sh.x65",
+    "bin/cc816.x65=build/cc816.x65", "bin/cc816c.x65=build/cc816c.x65",
+    "bin/asm816.x65=build/asm816.x65", "bin/ld816.x65=build/ld816.x65",
+    "bin/cpp.x65=build/cpp.x65",
+    "/crt0.asm=src/libc/crt0.asm",
+    "include/syscalls.inc=src/include/syscalls.inc",
+    "include/farcalls.inc=src/include/farcalls.inc",
+  ];
+  const lines = [
+    "cpp -x asm -D__FAR_CALLS -I /include -o /tmp/cf.s /crt0.asm",
+    "asm816 < /tmp/cf.s > /tmp/cf.o", "echo Y=$?",
+    "cpp -x asm -I /include -o /tmp/cn.s /crt0.asm",
+    "asm816 < /tmp/cn.s > /tmp/cn.o", "echo Z=$?",
+  ];
+  CASES.forEach((c, k) => {
+    const srcPath = path.join(work, "c" + k + ".c");
+    fs.writeFileSync(srcPath, c.src);
+    pack.push("tmp/c" + k + ".c=" + srcPath);
+    const flag = c.flag ? " " + c.flag : "";
+    const crt = c.flag === "-n" ? "cn" : "cf";
+    if (c.expectFail) {
+      lines.push("cc816" + flag + " < /tmp/c" + k + ".c > /tmp/o" + k + ".s",
+        "echo E" + k + "=$?",
+        "cc816c" + flag + " < /tmp/c" + k + ".c > /tmp/s" + k + ".s",
+        "echo F" + k + "=$?");
+      return;
+    }
+    lines.push(
+      "cc816" + flag + " < /tmp/c" + k + ".c > /tmp/o" + k + ".s", "echo P" + k + "=$?",
+      "asm816 < /tmp/o" + k + ".s > /tmp/o" + k + ".o", "echo Q" + k + "=$?",
+      "ld816 /tmp/" + crt + ".o /tmp/o" + k + ".o > /bin/r" + k + ".x65", "echo L" + k + "=$?",
+      "r" + k, "echo R" + k + "=$?",
+      "cc816c" + flag + " < /tmp/c" + k + ".c > /tmp/s" + k + ".s", "echo U" + k + "=$?",
+      "asm816 < /tmp/s" + k + ".s > /tmp/s" + k + ".o", "echo V" + k + "=$?",
+      "ld816 /tmp/" + crt + ".o /tmp/s" + k + ".o > /bin/w" + k + ".x65", "echo M" + k + "=$?",
+      "w" + k, "echo S" + k + "=$?");
+  });
+  lines.push("echo CEND", "");
+
+  const r = boot(pack, lines, "CEND", Number(process.env.MAX_STEPS || 3000000000));
+  try {
+    const t = r.console;
+    if (r.m.halted) throw new Error("machine halted; tail: " + t.slice(-800));
+    let fails = 0;
+    const chk = (cond, msg) => {
+      if (!cond) { fails = fails + 1; console.error("  FAIL " + msg); }
+    };
+    chk(mark(t, "Y", "") === 0, "far crt0 build (Y=" + mark(t, "Y", "") + ")");
+    chk(mark(t, "Z", "") === 0, "near crt0 build (Z=" + mark(t, "Z", "") + ")");
+    CASES.forEach((c, k) => {
+      if (c.expectFail) {
+        const e = mark(t, "E", k), f = mark(t, "F", k);
+        chk(e !== null && f !== null && e === f && e !== 0,
+          c.name + ": compile exit codes oracle=" + e + " slice=" + f + " (want equal, nonzero)");
+        console.log((e === f && e !== 0 ? "PASS " : "FAIL ") + c.name +
+          " (oracle exit " + e + ", slice exit " + f + ")");
+        return;
+      }
+      const steps = [["P", "oracle compile"], ["Q", "oracle asm"], ["L", "oracle link"],
+        ["U", "slice compile"], ["V", "slice asm"], ["M", "slice link"]];
+      for (const [letter, what] of steps) {
+        chk(mark(t, letter, k) === 0, c.name + ": " + what + " exit " + mark(t, letter, k));
+      }
+      const ro = mark(t, "R", k), rs = mark(t, "S", k);
+      chk(ro !== null && rs !== null && ro === rs,
+        c.name + ": run exit oracle=" + ro + " slice=" + rs);
+      console.log((ro === rs && ro !== null ? "PASS " : "FAIL ") + c.name +
+        " (run exit oracle=" + ro + ", slice=" + rs + ")");
+    });
+    console.log("diffcc: " + (fails === 0 ? "ALL PASS" : fails + " FAILURES") +
+      " (" + CASES.length + " cases, " + r.steps + " steps)");
+    if (fails !== 0) {
+      console.error("--- console tail ---");
+      console.error(t.slice(-1500));
+      process.exit(1);
+    }
+  } finally {
+    fs.rmSync(r.work, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+main();
