@@ -2,12 +2,9 @@
 #define CPM_HOST_CC816_PROTOS_H
 
 void outz(char *s);
-void errz(char *s);
 void fatal_syn(void);
 void put_hex(int v);
 void put_dec(int v);
-int is_idst(int c);
-int is_idch(int c);
 void lex_op(int c);
 int skip_cmt(void);
 void next_tok(void);
@@ -28,8 +25,6 @@ void set_name(void);
 int parse_type(void);
 int add_var(char *name);
 void emit_call(int nargs);
-void emit_head(void);
-void emit_fn(void);
 void emit_cmp(int op);
 void emit_binop(int op);
 int parse_expr(int min);
@@ -40,14 +35,10 @@ int parse_asgn(int term);
 int is_assign(void);
 int decl_prefix(int mode);
 int parse_decl(void);
-int parse_if(void);
-int parse_while(void);
+int parse_cond(int kind);
 int parse_for(void);
 int parse_stmt(void);
 int parse_block(void);
-int emit_ptr(void);
-void emit_help1(void);
-void emit_help2(void);
 int parse_global(void);
 void parse_func(void);
 int main(int ac, char **av);

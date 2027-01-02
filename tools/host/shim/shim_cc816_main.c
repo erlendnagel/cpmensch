@@ -24,15 +24,12 @@ static void cc816_reset_state(void)
     g_near = 0;
     g_lab = 0;
     g_tpos = 0;
-    g_io_d = 0;
     g_io_t = 0;
     g_io_n = 0;
-    g_lx_c = 0;
+    g_c = 0;
     g_lx_run = 0;
-    g_cm_c = 0;
     g_cm_run = 0;
     g_rd_n = 0;
-    g_em_sk = 0;
     g_em_l1 = 0;
     g_em_l2 = 0;
     g_em_l3 = 0;
@@ -46,7 +43,7 @@ static void cc816_reset_state(void)
     g_frame = 0;
     g_useptr = 0;
     memset(inbuf, 0, sizeof(inbuf));
-    memset(tok, 0, sizeof(tok));
+    memset(tok, 0, STR_CAP + 1);
     memset(numbuf, 0, sizeof(numbuf));
     memset(var_names, 0, sizeof(var_names));
     memset(var_offs, 0, sizeof(var_offs));
@@ -146,7 +143,8 @@ static void cc816_self_test(void)
     shim_stdio_memory();
     rc = shim_invoke(cc816_token_probe, 0, NULL);
     cc816_check(rc == 0, "token stream");
-    cc816_check(sizeof(inbuf) == 1024 && sizeof(tok) == 32, "input buffer caps");
+    cc816_check(sizeof(inbuf) == 1024 && sizeof(tok) == 352 && STR_CAP == 127,
+                "input and string buffer caps");
     cc816_check(sizeof(var_names) == 1024 && sizeof(var_offs) / sizeof(var_offs[0]) == 64,
                 "variable table caps");
     cc816_check(FRAME_CAP == 64, "frame cap");

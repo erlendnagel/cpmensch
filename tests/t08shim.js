@@ -12,7 +12,7 @@ const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, 
 const fail = message => { throw new Error("t08shim static check: " + message); };
 const definitions = [...source.matchAll(/^(?:int|void)\s+([a-z_][a-z0-9_]*)\([^\n]*\)\s*\{/gm)];
 const globals = [...source.matchAll(/^(?:int|char)\s+([a-z_][a-z0-9_]*)(?:\[\d+\])?\s*(?:=|;)/gm)];
-if (definitions.length !== 50) fail(`expected 50 definitions, got ${definitions.length}`);
+if (definitions.length !== 41) fail(`expected 41 definitions, got ${definitions.length}`);
 if (definitions.length + 13 > 64) fail("MAX_SYM export ceiling exceeded");
 
 let maxLocals = 0;
