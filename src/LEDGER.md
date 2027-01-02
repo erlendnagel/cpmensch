@@ -4749,4 +4749,6 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
 - Regressions: diffcpp.js 24/24, diffld.js 19/19, t07farheap,
   t07farlibc, t05cpp, t05cpp-stream, t05cc (-n pinned) all PASS.
 - Files: src/applets/cc816.c (new), tools/host/diffcc.js (new),
+  tools/host/build.sh (SKIP_C_WIP += cc816: WIP C port ships as source
+  only, .asm oracle stays /bin/cc816 — same convention as cpp.c/ld816.c),
   doc/selfhost-c-port.MD (section 11 + D228 result), src/LEDGER.md.
