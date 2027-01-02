@@ -4752,3 +4752,58 @@ Currently o65asm assumes 16-bit M/X after the prologue's rep #$30.
   tools/host/build.sh (SKIP_C_WIP += cc816: WIP C port ships as source
   only, .asm oracle stays /bin/cc816 — same convention as cpp.c/ld816.c),
   doc/selfhost-c-port.MD (section 11 + D228 result), src/LEDGER.md.
+
+## D229 — C self-hosting milestone 4: cc816.c Slice B (expressions, control flow, calls) + diffcc.js 26/26 (2027-01-02, PR #149)
+
+- Task: advance src/applets/cc816.c from Slice A (D228) to Slice B —
+  expressions, control flow, function calls — keeping cc816.asm as
+  the oracle, inside MAX_SYM=64 and MAX_SRC=4096; no rebuild.sh
+  loops; oracle and -n golden parity preserved.
+- Slice B scope (src/applets/cc816.c, 44 functions, ~28.6 KB
+  source): locals (`int x;` / `int x = expr;`, <= 8 per function,
+  fixed 17-byte frame), params (<= 8, int only; last at _fp+6 far /
+  _fp+5 near), expressions (constants, local/param refs, parens,
+  calls, unary -/!, binops * / % + - << >> < <= > >= == != & ^ |
+  && || with C precedence via recursive precedence climbing,
+  &&/|| short-circuit), statements (blocks, declarations,
+  assignment, expr statements, return expr;, if/else, while, for
+  with all three parts), calls (args left-to-right, caller cleans,
+  jsl/jsr by mode), recursion. Runtime helpers (_fpa, _mul16,
+  _udivmod, _divmod16s, _shl16, _shr16 + DATA cells) always emitted,
+  split across emit_help1/emit_help2 for MAX_SRC.
+- Build: `node tools/host/build-c-applets.js
+  cc816c=src/applets/cc816.c` -> build/cc816c.x65 tlen 35,562 B,
+  13,590 B free at $C000 (8,192 B gate PASS; Slice A was 10,956 B /
+  38,196 B free), mode 0x8e00. Exports 57 of MAX_SYM=64 (44 own +
+  13 syscallfar); link success is the proof. SKIP_C_WIP unchanged —
+  the .asm oracle stays /bin/cc816.
+- Four pipeline/oracle constraints discovered (oracle unchanged):
+  (1) the oracle compacts its 4096-byte src_buf only at top-level
+  declarations, so text before the first declaration and inter-decl
+  gaps must stay well under 4 KB — first build failed "declaration
+  exceeds source buffer" with a 62-line header (first decl at byte
+  4166); compacted header gives first decl at byte 1570, worst gap
+  2,573 B. (2) cpp preserves /* */ block comments in output, so
+  cc816c's lexer skips comments itself (skip_cmt). (3) port bug:
+  call-arg parsing clobbered the global cname buffer (jsl _n
+  instead of jsl _fact) — fixed by re-lexing the name from saved
+  source positions, nested-call safe. (4) shell filebuf is 4096 B —
+  diffcc scripts chunk 5 cases per boot with a 3,800-byte guard.
+- Harness: tools/host/diffcc.js extended to 26 cases, ALL PASS
+  (behavioral differential, chunked boots): all 8 Slice A cases plus
+  precedence 14, parens 20, locals+while 6, if/else 15, calls 9,
+  calls-near 9, recursion fact(5)=120, for 10, div/mod 16, shifts
+  32, logic 2, bitops 13, unary 6, while-near 6, undeclared-ident
+  and bad-expression errors (both exit 1), comments 3, nested calls
+  11.
+- Regressions: probeB1 through the real cpp -> cc816c pipeline
+  prints X20 (comment-skipping end-to-end), diffcpp.js 24/24,
+  diffld.js 19/19, t07farheap, t07farlibc, t05cpp, t05cpp-stream,
+  t05cc (-n pinned, 990 console bytes byte-exact) all PASS.
+- Deferred: globals + initializers, char/arrays/pointers (Slice C),
+  string literals (D), structs/typedef (E), 32-bit long (F); void
+  functions, bare return;, empty for parts, assignment-as-
+  expression, signed-overflow-correct compares.
+- Files: src/applets/cc816.c (Slice B rewrite), tools/host/diffcc.js
+  (26 cases, chunked boots), doc/selfhost-c-port.MD (D229 result
+  section), src/LEDGER.md.
