@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* diffcc.js — D228 behavioral differential harness: src/applets/cc816.c
+/* diffcc.js — D228-D231 behavioral differential harness: src/applets/cc816.c
  * (C port vertical slice, built on-target as build/cc816c.x65) vs the
  * src/applets/cc816.asm oracle (build/cc816.x65).
  *
@@ -10,13 +10,12 @@
  * run; the harness compares the compile exit codes and the run exit
  * codes. Syntax-error cases compare the compile exit codes only.
  *
- * Matrix (slice-supported, stage A per doc/selfhost-c-port.MD section
- * 11): constant returns in far (default) and -n near mode, multiple
- * function definitions, fall-off-end returns 0, hex digit coverage
- * (1000 = $03E8, 32767 = $7FFF), and two syntax-error programs.
- * Deferred until the slice grows: 8-bit char truncation/zero-extension
- * (stage C), struct members (stage E), expressions/calls/locals
- * (stage B).
+ * Matrix: Slice A constants/errors, Slice B expressions/control flow/
+ * calls, and Slice C globals, 8-bit char, arrays, and pointers. Most
+ * cases compare both compilers. `sliceOnly` cases cover near `*p = v`,
+ * which the oracle intentionally rejects; `cpp: true` routes both sides
+ * through the real preprocessor first (including c-probeC-pipeline).
+ * Structs, strings, and 32-bit long remain deferred.
  *
  * NOT auto-run by CI (lives in tools/host, not tests/). Run manually:
  *   node tools/host/diffcc.js              (build + diff)
@@ -68,6 +67,22 @@ const CASES = [
   { name: "b-bad-expr", src: "int main(void) { return 1 +; }\n", flag: "", expectFail: true },
   { name: "b-comments", src: "int main(void) { /* block */ int r; // line\n r = 3; /* multi\nline */ return r; }\n", flag: "" },
   { name: "b-nested-calls", src: "int f(int a) { return a + 1; }\nint g(int b) { return b * 2; }\nint main(void) { return f(g(3)) + g(f(1)); }\n", flag: "" },
+  /* Slice C (D231): globals, char, arrays, and pointers. */
+  { name: "c-globals", src: "int g; char c; int a[2]; int main(void) { g = 3; c = 4; a[1] = 5; return g + c + a[1]; }\n", flag: "" },
+  { name: "c-global-init", src: "int g = 2; char c = 300; int a[2]; int main(void) { return g + c + a[1]; }\n", flag: "" },
+  { name: "c-char-scalar", src: "int main(void) { char c; c = 300; return c; }\n", flag: "" },
+  { name: "c-char-param", src: "int f(char c) { return c; } int main(void) { return f(200); }\n", flag: "" },
+  { name: "c-char-array", src: "int main(void) { char a[3]; a[1] = 300; return a[1]; }\n", flag: "" },
+  { name: "c-nested-subscript", src: "int main(void) { int a[2]; int b[2]; int i; i = 1; a[0] = 5; a[1] = 6; b[1] = 1; return a[b[i]]; }\n", flag: "" },
+  { name: "c-pointer-local", src: "int main(void) { int x; int *p; x = 4; p = &x; p[0] = *p + 3; return *p; }\n", flag: "" },
+  { name: "c-pointer-global-char", src: "char c; int main(void) { char *p; c = 200; p = &c; p[0] = *p + 1; return *p; }\n", flag: "" },
+  { name: "c-pointer-arith", src: "int main(void) { int a[3]; int *p; a[0] = 2; a[1] = 5; a[2] = 7; p = a; p = p + 1; return *p; }\n", flag: "" },
+  { name: "c-array-param", src: "int f(int a[]) { return a[1]; } int main(void) { int x[2]; x[1] = 9; return f(x); }\n", flag: "" },
+  { name: "c-char-return", src: "char f(void) { return 300; } int main(void) { return f(); }\n", flag: "" },
+  { name: "c-near-pointer", src: "int main(void) { int x; int *p; x = 4; p = &x; p[0] = *p + 3; return *p; }\n", flag: "-n" },
+  { name: "c-probeC-pipeline", src: "/* pipeline comment */ int g; char c; int main(void) { int x; int *p; g = 2; c = 3; x = 4; p = &x; p[0] = *p + g; return *p + c; }\n", flag: "", cpp: true },
+  { name: "c-star-assign-far", src: "int main(void) { int x; int *p; x = 4; p = &x; *p = *p + 3; return *p; }\n", flag: "", cpp: true, sliceOnly: 7 },
+  { name: "c-star-assign-near", src: "int main(void) { int x; int *p; x = 4; p = &x; *p = *p + 3; return *p; }\n", flag: "-n", sliceOnly: 7 },
 ];
 
 function boot(pack, scriptLines, doneMark, maxSteps) {
@@ -143,19 +158,32 @@ function main() {
       pack.push("tmp/c" + k + ".c=" + srcPath);
       const flag = c.flag ? " " + c.flag : "";
       const crt = c.flag === "-n" ? "cn" : "cf";
+      const input = c.cpp ? "/tmp/i" + k + ".i" : "/tmp/c" + k + ".c";
+      if (c.cpp) {
+        lines.push("cpp -x c -I /include -o /tmp/i" + k + ".i /tmp/c" + k + ".c",
+          "echo J" + k + "=$?");
+      }
+      if (c.sliceOnly !== undefined) {
+        lines.push(
+          "cc816c" + flag + " < " + input + " > /tmp/s" + k + ".s", "echo U" + k + "=$?",
+          "asm816 < /tmp/s" + k + ".s > /tmp/s" + k + ".o", "echo V" + k + "=$?",
+          "ld816 /tmp/" + crt + ".o /tmp/s" + k + ".o > /bin/w" + k + ".x65", "echo M" + k + "=$?",
+          "w" + k, "echo S" + k + "=$?");
+        continue;
+      }
       if (c.expectFail) {
-        lines.push("cc816" + flag + " < /tmp/c" + k + ".c > /tmp/o" + k + ".s",
+        lines.push("cc816" + flag + " < " + input + " > /tmp/o" + k + ".s",
           "echo E" + k + "=$?",
-          "cc816c" + flag + " < /tmp/c" + k + ".c > /tmp/s" + k + ".s",
+          "cc816c" + flag + " < " + input + " > /tmp/s" + k + ".s",
           "echo F" + k + "=$?");
         continue;
       }
       lines.push(
-        "cc816" + flag + " < /tmp/c" + k + ".c > /tmp/o" + k + ".s", "echo P" + k + "=$?",
+        "cc816" + flag + " < " + input + " > /tmp/o" + k + ".s", "echo P" + k + "=$?",
         "asm816 < /tmp/o" + k + ".s > /tmp/o" + k + ".o", "echo Q" + k + "=$?",
         "ld816 /tmp/" + crt + ".o /tmp/o" + k + ".o > /bin/r" + k + ".x65", "echo L" + k + "=$?",
         "r" + k, "echo R" + k + "=$?",
-        "cc816c" + flag + " < /tmp/c" + k + ".c > /tmp/s" + k + ".s", "echo U" + k + "=$?",
+        "cc816c" + flag + " < " + input + " > /tmp/s" + k + ".s", "echo U" + k + "=$?",
         "asm816 < /tmp/s" + k + ".s > /tmp/s" + k + ".o", "echo V" + k + "=$?",
         "ld816 /tmp/" + crt + ".o /tmp/s" + k + ".o > /bin/w" + k + ".x65", "echo M" + k + "=$?",
         "w" + k, "echo S" + k + "=$?");
@@ -176,6 +204,16 @@ function main() {
       for (const k of group) {
         const c = CASES[k];
         done = done + 1;
+        if (c.sliceOnly !== undefined) {
+          const marks = ["J", "U", "V", "M"].map(letter => mark(t, letter, k));
+          const rs = mark(t, "S", k);
+          const ok = (c.cpp ? marks[0] === 0 : true) && marks[1] === 0 && marks[2] === 0 &&
+            marks[3] === 0 && rs === c.sliceOnly;
+          chk(ok, c.name + ": slice-only compile/run marks " + marks.join(",") + " run=" + rs);
+          console.log((ok ? "PASS " : "FAIL ") + c.name + " (slice run exit " + rs +
+            ", expected " + c.sliceOnly + ")");
+          continue;
+        }
         if (c.expectFail) {
           const e = mark(t, "E", k), f = mark(t, "F", k);
           chk(e !== null && f !== null && e === f && e !== 0,
@@ -186,6 +224,7 @@ function main() {
         }
         const steps = [["P", "oracle compile"], ["Q", "oracle asm"], ["L", "oracle link"],
           ["U", "slice compile"], ["V", "slice asm"], ["M", "slice link"]];
+        if (c.cpp) steps.unshift(["J", "cpp preprocessing"]);
         for (const [letter, what] of steps) {
           chk(mark(t, letter, k) === 0, c.name + ": " + what + " exit " + mark(t, letter, k));
         }
